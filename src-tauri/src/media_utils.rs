@@ -184,7 +184,7 @@ pub fn write_text_to_clipboard(text: &str, guard: &SelfCopyGuard) -> Result<(), 
         }
         let res = SetClipboardData(
             CF_UNICODETEXT_FMT,
-            windows::Win32::Foundation::HANDLE(hmem.0),
+            Some(windows::Win32::Foundation::HANDLE(hmem.0)),
         );
         let _ = CloseClipboard();
         if res.is_err() {
@@ -221,7 +221,7 @@ pub fn write_image_to_clipboard(img: &DynamicImage, guard: &SelfCopyGuard) -> Re
         }
         let res = SetClipboardData(
             CF_DIB_FMT,
-            windows::Win32::Foundation::HANDLE(hmem.0),
+            Some(windows::Win32::Foundation::HANDLE(hmem.0)),
         );
         let _ = CloseClipboard();
         if res.is_err() {

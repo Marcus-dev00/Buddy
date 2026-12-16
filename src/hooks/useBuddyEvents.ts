@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type React from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { logUiError, onUiError } from "../utils/log";
 import { listen } from "@tauri-apps/api/event";
 import type { FloatingBubble } from "../components/FloatingBubbleOverlay";
 import { getStrings } from "../i18n";
@@ -105,7 +106,6 @@ export interface UseBuddyEventsParams {
   setMemoryRefresh: React.Dispatch<React.SetStateAction<number>>;
   setRecentMemory: React.Dispatch<React.SetStateAction<MemoryItem | null>>;
   setAttachments: React.Dispatch<React.SetStateAction<AttachmentPayload[]>>;
-  setDroppedPathsHint: React.Dispatch<React.SetStateAction<string[]>>;
   setActiveTab: React.Dispatch<React.SetStateAction<TabId>>;
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   setIsThinking: React.Dispatch<React.SetStateAction<boolean>>;
@@ -113,8 +113,6 @@ export interface UseBuddyEventsParams {
   setAvailableUpdate: React.Dispatch<React.SetStateAction<UpdateInfo | null>>;
   setUpdateProgress: React.Dispatch<React.SetStateAction<number | null>>;
   setPluginProgress: React.Dispatch<React.SetStateAction<Record<string, PluginProgressPayload>>>;
-  setLastPickedColor: React.Dispatch<React.SetStateAction<ColorPickedPayload | null>>;
-  setFocusedPluginId: React.Dispatch<React.SetStateAction<string | null>>;
   setTimerState: React.Dispatch<React.SetStateAction<TimerTickPayload | null>>;
   loadConversationMessages: (convId: number, langOverride?: UiLang) => Promise<void>;
   refreshConversations: () => Promise<void>;
@@ -143,8 +141,8 @@ export function useBuddyEvents(params: UseBuddyEventsParams): void {
         const dims = await invoke<LayoutDims>("get_expanded_bounds");
         p0.layoutDimsRef.current = dims;
         p0.setLayoutDims(dims);
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       try {
         const dock = await invoke<DockStatePayload>("get_dock_state");
@@ -157,54 +155,54 @@ export function useBuddyEvents(params: UseBuddyEventsParams): void {
         const side = isSideDock(edge);
         p0.springRef.current.w = side ? 42 : 152;
         p0.springRef.current.h = side ? 152 : 42;
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       try {
         const ver = await invoke<string>("get_app_version");
         p0.setAppVersion(ver);
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       try {
         const pl = await invoke<PluginListResponse>("list_plugins");
         p0.setPluginsData(pl);
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       try {
         const sk = await invoke<SkillInfo[]>("list_skills");
         p0.setSkills(sk);
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       try {
         const sh = await invoke<ShareStatePayload>("get_share_state");
         p0.shareStateRef.current = sh;
         p0.setShareState(sh);
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       try {
         const bs = await invoke<BrowserStatePayload>("get_browser_state");
         p0.setBrowserState(bs.active ? bs : null);
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       let loadedLang: UiLang = "en";
       try {
         const cfg = await invoke<AppSettings>("get_settings");
         p0.setSettings(cfg);
         loadedLang = cfg.ui_language === "zh" ? "zh" : "en";
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       try {
         const convId = await invoke<number>("ensure_fresh_startup_conversation");
         await paramsRef.current.loadConversationMessages(convId, loadedLang);
         await paramsRef.current.refreshConversations();
-      } catch {
-        // ignore
+      } catch (err) {
+        logUiError("bootstrap", err);
       }
       paramsRef.current.applyVisualTargets("idle");
     })();
@@ -305,10 +303,6 @@ export function useBuddyEvents(params: UseBuddyEventsParams): void {
       listen<AttachmentPayload[]>("buddy://files-dropped", (event) => {
         const ctx = paramsRef.current;
         ctx.setAttachments((prev) => [...prev, ...event.payload].slice(0, 6));
-        const paths = event.payload
-          .map((a) => a.file_path)
-          .filter((p): p is string => Boolean(p));
-        if (paths.length > 0) ctx.setDroppedPathsHint(paths);
         ctx.activeTabRef.current = "chat";
         ctx.setActiveTab("chat");
         if (ctx.stateRef.current !== "expanded") {
@@ -481,14 +475,22 @@ export function useBuddyEvents(params: UseBuddyEventsParams): void {
         }));
       }),
       listen("buddy://skills-updated", () => {
-        void invoke<SkillInfo[]>("list_skills").then((sk) => paramsRef.current.setSkills(sk)).catch(() => {});
+        void invoke<SkillInfo[]>("list_skills").then((sk) => paramsRef.current.setSkills(sk)).catch(onUiError("events"));
       }),
       listen<ColorPickedPayload>("buddy://color-picked", (e) => {
         const ctx = paramsRef.current;
-        ctx.setLastPickedColor(e.payload);
-        ctx.activeTabRef.current = "plugins";
-        ctx.setActiveTab("plugins");
-        ctx.setFocusedPluginId("color_picker");
+        void navigator.clipboard?.writeText(e.payload.hex).catch(onUiError("events"));
+        const isZh = ctx.langRef.current === "zh";
+        ctx.setMessages((prev) => [
+          ...prev,
+          {
+            id: Date.now(),
+            role: "assistant",
+            text: isZh
+              ? `**屏幕取色完成**（已复制 \`${e.payload.hex}\`）\n- HEX: \`${e.payload.hex}\`\n- RGB: \`${e.payload.rgb}\`\n- HSL: \`${e.payload.hsl}\``
+              : `**Color Picked** (copied \`${e.payload.hex}\`)\n- HEX: \`${e.payload.hex}\`\n- RGB: \`${e.payload.rgb}\`\n- HSL: \`${e.payload.hsl}\``,
+          },
+        ]);
         if (ctx.stateRef.current !== "expanded") {
           ctx.transitionTo("expanded");
         }

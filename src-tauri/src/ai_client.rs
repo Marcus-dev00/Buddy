@@ -19,6 +19,7 @@ use crate::mcp::McpManager;
 use crate::plugins::{run_media_download, run_offline_ocr, PluginManager};
 use crate::prompts::PromptsManager;
 use crate::reminders::{format_local_datetime, local_utc_offset_ms, parse_fire_at_ms};
+use crate::screen_share::ScreenShareManager;
 use crate::settings::{ResolvedModelConfig, SettingsManager};
 use crate::skills::{search_github_skills, SkillsManager};
 use crate::thinking::{
@@ -33,7 +34,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AttachmentPayload {
@@ -1094,8 +1095,19 @@ impl Drop for StreamCleanupGuard {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_chat_stream(
+/// Unified chat send request shared by both Desktop (`commands/chat.rs`) and Mobile (`mobile_bridge`).
+pub struct ChatSendRequest {
+    pub conversation_id: i64,
+    pub stream_id: String,
+    pub prompt: String,
+    pub attachments: Vec<AttachmentPayload>,
+    pub is_retry: bool,
+    /// When set (e.g. `Some("mobile")`), emits `buddy://conversations-changed` after persisting.
+    pub notify_conversations_source: Option<&'static str>,
+}
+
+/// Internal bundled parameters for `spawn_chat_stream` (replaces 20 positional arguments).
+struct ChatStreamParams {
     app: AppHandle,
     settings_mgr: Arc<SettingsManager>,
     prompts_mgr: Arc<PromptsManager>,
@@ -1116,7 +1128,108 @@ pub fn spawn_chat_stream(
     live_frames: Vec<InlineImageFrame>,
     screen_goal: Option<String>,
     watch_profile_override: Option<String>,
-) {
+}
+
+/// Single source of truth for preparing history, fallback prompt text, retry truncation,
+/// screen-share frame grabbing, persistence, and launching the streaming chat turn.
+pub fn dispatch_chat_send(app: &AppHandle, req: ChatSendRequest) {
+    let db = app.state::<Arc<MemoryDb>>().inner().clone();
+    let share_mgr = app.state::<Arc<ScreenShareManager>>().inner().clone();
+
+    if req.is_retry {
+        let _ = db.delete_last_assistant_message(req.conversation_id);
+    }
+
+    let (summary_opt, prior_msgs) = db
+        .list_chat_context(req.conversation_id, 20)
+        .unwrap_or_default();
+    let mut prior = prior_msgs
+        .into_iter()
+        .map(|m| (m.role, m.content))
+        .collect::<Vec<_>>();
+
+    let att_json = if req.attachments.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&req.attachments).ok()
+    };
+    let stored_prompt = if req.prompt.trim().is_empty() {
+        "Analyze attached item".to_string()
+    } else {
+        req.prompt
+    };
+
+    if req.is_retry {
+        if prior.last().map(|(r, _)| r == "user").unwrap_or(false) {
+            prior.pop();
+        }
+    } else {
+        let _ = db.append_chat_message(
+            req.conversation_id,
+            "user",
+            &stored_prompt,
+            att_json.as_deref(),
+            None,
+            None,
+        );
+    }
+
+    if let Some(source) = req.notify_conversations_source {
+        let _ = app.emit(
+            "buddy://conversations-changed",
+            json!({ "conversation_id": req.conversation_id, "source": source }),
+        );
+    }
+
+    let (live_frames, screen_goal, watch_override) = share_mgr.grab_frames_for_chat();
+
+    spawn_chat_stream(ChatStreamParams {
+        app: app.clone(),
+        settings_mgr: app.state::<Arc<SettingsManager>>().inner().clone(),
+        prompts_mgr: app.state::<Arc<PromptsManager>>().inner().clone(),
+        skills_mgr: app.state::<Arc<SkillsManager>>().inner().clone(),
+        plugin_mgr: app.state::<Arc<PluginManager>>().inner().clone(),
+        browser_mgr: app.state::<Arc<BrowserManager>>().inner().clone(),
+        mcp_mgr: app.state::<Arc<McpManager>>().inner().clone(),
+        sensor_state: app.state::<Arc<AppSensorState>>().inner().clone(),
+        db,
+        controller: app.state::<Arc<AiStreamController>>().inner().clone(),
+        approval_mgr: app.state::<Arc<AgentApprovalManager>>().inner().clone(),
+        conversation_id: req.conversation_id,
+        stream_id: req.stream_id,
+        prompt: stored_prompt,
+        attachments: req.attachments,
+        history: prior,
+        conversation_summary: summary_opt,
+        live_frames,
+        screen_goal,
+        watch_profile_override: watch_override,
+    });
+}
+
+fn spawn_chat_stream(params: ChatStreamParams) {
+    let ChatStreamParams {
+        app,
+        settings_mgr,
+        prompts_mgr,
+        skills_mgr,
+        plugin_mgr,
+        browser_mgr,
+        mcp_mgr,
+        sensor_state,
+        db,
+        controller,
+        approval_mgr,
+        conversation_id,
+        stream_id,
+        prompt,
+        attachments,
+        history,
+        conversation_summary,
+        live_frames,
+        screen_goal,
+        watch_profile_override,
+    } = params;
     controller.cancel_flag.store(false, Ordering::Relaxed);
     controller.clear_steers();
     controller.is_streaming.store(true, Ordering::Release);
@@ -1157,13 +1270,16 @@ pub fn spawn_chat_stream(
         let media_dl_ready = plugin_mgr.is_engine_ready("media_downloader");
         let active_mcp_tools = mcp_mgr.list_active_tools();
         let thinking_lang = detect_thinking_lang(&prompt, &history, &cfg.ui_language);
-        let mut sys_prompt = if thinking_lang == ThinkingLang::Zh {
-            format!(
-                "【全局最高优先级语言规则】用户当前使用简体中文交流。你在原生思考区（`reasoning_content` / `thinking`）以及 `<buddy_thought>` 中的每一句内部推理，都必须从第一句话开始全程使用自然、口语化、接地气的简体中文，严禁使用英文自言自语或英文思维模板（仅路径、命令与代码标识保留原样）。\n\n{}",
+        let mut sys_prompt = match thinking_lang {
+            ThinkingLang::Zh => format!(
+                "【全局最高优先级语言规则】用户当前使用简体中文交流。你在原生思考区（`reasoning_content` / `thinking`）以及 `<buddy_thought>` 中的每一句内部推理，以及最终回复，都必须从第一句话开始全程使用自然、口语化、接地气的简体中文，严禁使用英文自言自语或英文思维模板（仅路径、命令与代码标识保留原样）。\n\n{}",
                 prompts_mgr.build_system_prompt(&cfg.persona_id)
-            )
-        } else {
-            prompts_mgr.build_system_prompt(&cfg.persona_id)
+            ),
+            ThinkingLang::En => format!(
+                "[HIGHEST-PRIORITY LANGUAGE RULE] The user's latest message is in English. You MUST write EVERY word of both your internal reasoning (`reasoning_content` / `thinking` / `<buddy_thought>`) AND your final reply strictly in natural English. NEVER switch to or mix in Chinese, even if earlier conversation turns, saved user facts, or summaries contain Chinese.\n\n{}",
+                prompts_mgr.build_system_prompt(&cfg.persona_id)
+            ),
+            _ => prompts_mgr.build_system_prompt(&cfg.persona_id),
         };
         if let Ok(facts) = db.list_active_facts(8) {
             if !facts.is_empty() {
@@ -1237,8 +1353,18 @@ pub fn spawn_chat_stream(
         let mut effective_prompt = prompt.clone();
         if thinking_lang == ThinkingLang::Zh && thinking_level != "off" {
             effective_prompt.push_str(
-                "\n\n[内部思考语言提示：请从第一句思考起全程使用自然、接地气的简体中文推演，禁止英文内部思考。]",
+                "\n\n[内部思考语言提示：请从第一句思考到最终回复全程使用自然、接地气的简体中文推演，禁止英文内部思考。]",
             );
+        } else if thinking_lang == ThinkingLang::En {
+            if thinking_level != "off" {
+                effective_prompt.push_str(
+                    "\n\n[Language reminder: Think AND reply 100% in natural English from the very first word. Do not use Chinese anywhere in reasoning or output.]",
+                );
+            } else {
+                effective_prompt.push_str(
+                    "\n\n[Language reminder: Reply 100% in natural English. Do not use Chinese.]",
+                );
+            }
         }
         let effective_live_frames = if !live_frames.is_empty() && !chat_model.supports_vision {
             let (watch_model, watch_key) =

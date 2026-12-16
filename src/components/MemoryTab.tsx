@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { logUiError, onUiError } from "../utils/log";
 import { listen } from "@tauri-apps/api/event";
 import {
   Bell,
@@ -66,7 +67,7 @@ function MemoryImageView({
       .then((url) => {
         if (active) setSrc(url);
       })
-      .catch(() => {});
+      .catch(onUiError("memory"));
     return () => {
       active = false;
     };
@@ -114,13 +115,13 @@ export default function MemoryTab({
       limit: 80,
     })
       .then(setItems)
-      .catch(() => {});
+      .catch(onUiError("memory"));
   };
 
   const loadReminders = () => {
     void invoke<ReminderItem[]>("list_reminders", { includeCompleted: true })
       .then(setReminders)
-      .catch(() => {});
+      .catch(onUiError("memory"));
   };
 
   useEffect(() => {
@@ -186,7 +187,7 @@ export default function MemoryTab({
         text: selectedItem.content_text,
       })
         .then(setSelectedParsed)
-        .catch(() => {});
+        .catch(onUiError("memory"));
     }
   }, [selectedItem, enabledPlugins.clipboard_parser]);
 
@@ -197,8 +198,8 @@ export default function MemoryTab({
         prev.map((m) => (m.id === id ? { ...m, is_starred: starred } : m))
       );
       setSelectedItem((prev) => (prev && prev.id === id ? { ...prev, is_starred: starred } : prev));
-    } catch {
-      // ignore
+    } catch (err) {
+      logUiError("memory", err);
     }
   };
 
@@ -207,8 +208,8 @@ export default function MemoryTab({
       await invoke("delete_memory", { id });
       setItems((prev) => prev.filter((m) => m.id !== id));
       setSelectedItem((prev) => (prev && prev.id === id ? null : prev));
-    } catch {
-      // ignore
+    } catch (err) {
+      logUiError("memory", err);
     }
   };
 
@@ -217,8 +218,8 @@ export default function MemoryTab({
       await invoke("copy_memory_to_clipboard", { id });
       setCopiedId(id);
       window.setTimeout(() => setCopiedId(null), 1200);
-    } catch {
-      // ignore
+    } catch (err) {
+      logUiError("memory", err);
     }
   };
 
@@ -228,7 +229,7 @@ export default function MemoryTab({
       .then((res) => {
         const extracted = res.text?.trim() || "";
         if (extracted) {
-          void navigator.clipboard?.writeText(extracted).catch(() => {});
+          void navigator.clipboard?.writeText(extracted).catch(onUiError("memory"));
         }
         if (onOcrExtracted) {
           onOcrExtracted(
@@ -458,7 +459,7 @@ export default function MemoryTab({
                                   prev.map((x) => (x.id === upd.id ? upd : x))
                                 )
                               )
-                              .catch(() => {});
+                              .catch(onUiError("memory"));
                           }}
                           className={`relative w-7 h-4 rounded-full transition-colors ${
                             rem.enabled ? "bg-sky-500" : "bg-white/20"
@@ -477,7 +478,7 @@ export default function MemoryTab({
                               .then(() =>
                                 setReminders((prev) => prev.filter((x) => x.id !== rem.id))
                               )
-                              .catch(() => {});
+                              .catch(onUiError("memory"));
                           }}
                           title={s.deleteTip}
                           className="p-1.5 rounded-lg opacity-60 group-hover:opacity-100 text-white/45 hover:text-rose-300 hover:bg-rose-500/20 transition"
@@ -577,7 +578,7 @@ export default function MemoryTab({
                                   onClick={() => {
                                     void invoke("plugin_pin_image", {
                                       source: item.file_path,
-                                    }).catch(() => {});
+                                    }).catch(onUiError("memory"));
                                   }}
                                   title={sp.pinAction}
                                   className="p-1 rounded-md hover:bg-white/15 text-white/55 hover:text-amber-300 transition"
@@ -792,7 +793,7 @@ export default function MemoryTab({
                         <button
                           type="button"
                           onClick={() => {
-                            void navigator.clipboard?.writeText(it.value).catch(() => {});
+                            void navigator.clipboard?.writeText(it.value).catch(onUiError("memory"));
                           }}
                           className="p-1 text-white/55 hover:text-white shrink-0"
                         >
@@ -851,7 +852,7 @@ export default function MemoryTab({
                         onClick={() => {
                           void invoke("plugin_pin_image", {
                             source: selectedItem.file_path,
-                          }).catch(() => {});
+                          }).catch(onUiError("memory"));
                         }}
                         className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/15 text-[10.5px] text-white/85 flex items-center gap-1"
                       >
@@ -880,7 +881,7 @@ export default function MemoryTab({
                       onClick={() => {
                         void invoke("plugin_clean_paste", {
                           text: selectedItem.content_text,
-                        }).catch(() => {});
+                        }).catch(onUiError("memory"));
                       }}
                       className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/15 text-[10.5px] text-white/85 flex items-center gap-1"
                     >

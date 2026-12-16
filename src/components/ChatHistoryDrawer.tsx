@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Download, Monitor, Pencil, Search, Smartphone, Trash2, X } from "lucide-react";
 import { formatRelativeTime, getStrings } from "../i18n";
+import { logUiError } from "../utils/log";
 import type { ConversationSummary, UiLang } from "../types";
 
 export interface ChatHistoryDrawerProps {
@@ -41,8 +42,8 @@ export function ChatHistoryDrawer({
         setExportedId(id);
         window.setTimeout(() => setExportedId((cur) => (cur === id ? null : cur)), 1600);
       }
-    } catch {
-      // Ignore cancelled or failed export
+    } catch (err) {
+      logUiError("export_conversation_markdown", err);
     }
   };
 

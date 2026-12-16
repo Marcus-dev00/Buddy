@@ -275,7 +275,7 @@ impl BrowserManager {
                     let by = wy + top_reserve;
                     let _ = SetWindowPos(
                         hwnd,
-                        HWND_TOP,
+                        Some(HWND_TOP),
                         bx,
                         by,
                         bw,
@@ -292,7 +292,7 @@ impl BrowserManager {
                     let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
                     let _ = SetWindowPos(
                         hwnd,
-                        HWND_TOP,
+                        Some(HWND_TOP),
                         -24000,
                         -24000,
                         0,

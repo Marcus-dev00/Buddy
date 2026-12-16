@@ -7,7 +7,7 @@ export type BuddyState =
   | "expanded"
   | "stealth";
 
-export type TabId = "chat" | "memory" | "plugins" | "settings";
+export type TabId = "chat" | "memory" | "settings";
 export type MusicStyle = "lofi" | "pop" | "edm" | "vocal";
 export type UiLang = "en" | "zh";
 export type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
@@ -364,6 +364,8 @@ export interface McpServerStatus {
 export interface MobileBridgeStatus {
   enabled: boolean;
   running: boolean;
+  allow_lan: boolean;
+  bind_addr: string;
   port: number;
   token: string;
   pair_id: string;

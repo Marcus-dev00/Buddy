@@ -14,13 +14,14 @@ import {
   Zap,
 } from "lucide-react";
 import { getStrings } from "../i18n";
+import { useThinkingCapability } from "../hooks/useThinkingCapability";
 import {
   clampThinkingLevel,
   formatThinkingBadge,
-  getModelThinkingCapability,
   normalizeThinkingLevel,
   resolveActiveChatModel,
 } from "../thinking";
+import { onUiError } from "../utils/log";
 import { getStepDisplay, ThinkingSlider } from "./ChatTab";
 import { McpSection } from "./McpSection";
 import { MobileLinkCard } from "./MobileLinkCard";
@@ -71,11 +72,13 @@ export default function SettingsTab({
   const [browserCleared, setBrowserCleared] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [mcpError, setMcpError] = useState<string | null>(null);
+  const activeDraftChatModel = resolveActiveChatModel(draft);
+  const draftThinkingCap = useThinkingCapability(activeDraftChatModel);
 
   useEffect(() => {
     void invoke<McpServerStatus[]>("list_mcp_servers")
       .then(setMcpServers)
-      .catch(() => {});
+      .catch(onUiError("list_mcp_servers"));
   }, []);
 
   useEffect(() => {
@@ -211,8 +214,7 @@ export default function SettingsTab({
 
             {/* Thinking Effort (Dynamically adapts to active LLM) */}
             {(() => {
-              const activeChatModel = resolveActiveChatModel(draft);
-              const thinkingCap = getModelThinkingCapability(activeChatModel);
+              const thinkingCap = draftThinkingCap;
               const rawThinking = normalizeThinkingLevel(draft.thinking_level);
               const effectiveThinking = clampThinkingLevel(rawThinking, thinkingCap);
               const stepDisplay = getStepDisplay(effectiveThinking, lang, thinkingCap);
@@ -404,7 +406,7 @@ export default function SettingsTab({
                       setBrowserCleared(true);
                       window.setTimeout(() => setBrowserCleared(false), 2000);
                     })
-                    .catch(() => {})
+                    .catch(onUiError("settings"))
                 }
                 className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-rose-500/25 border border-white/10 text-[10.5px] text-white/85 transition"
               >

@@ -7,23 +7,22 @@
 pub mod http;
 pub mod tunnel;
 
-use crate::agent_tools::{check_path_allowed, AgentApprovalManager, ApprovalDecision};
-use crate::ai_client::{spawn_chat_stream, AiStreamController, AttachmentPayload};
+use crate::agent_tools::{
+    is_mobile_file_allowed, user_home_dir, AgentApprovalManager, ApprovalDecision,
+};
+use crate::ai_client::{dispatch_chat_send, AiStreamController, AttachmentPayload, ChatSendRequest};
 use crate::browser::BrowserManager;
 use crate::db::{now_ms as db_now_ms, MemoryDb};
-use crate::mcp::McpManager;
 use crate::media_utils::text_sha256;
 use crate::plugins::PluginManager;
-use crate::prompts::PromptsManager;
 use crate::reminders::{local_utc_offset_ms, parse_fire_at_ms};
-use crate::screen_share::{capture_primary_desktop_jpeg_b64, ScreenShareManager};
+use crate::screen_share::capture_primary_desktop_jpeg_b64;
 use crate::settings::SettingsManager;
-use crate::skills::SkillsManager;
 use crate::win32_sensors::AppSensorState;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use http::{
-    parse_http_request, write_cors_preflight, write_error, write_file_response, write_json,
-    write_sse_event, write_sse_headers, HttpRequest,
+    parse_http_request, resolve_allowed_cors_origin, write_cors_preflight, write_error,
+    write_file_response, write_json, write_sse_event, write_sse_headers, HttpRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -54,6 +53,8 @@ fn default_directory_url() -> String {
 pub struct MobileBridgeConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub allow_lan: bool,
     #[serde(default = "default_port")]
     pub port: u16,
     #[serde(default)]
@@ -72,6 +73,7 @@ impl Default for MobileBridgeConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            allow_lan: false,
             port: DEFAULT_BRIDGE_PORT,
             token: generate_random_hex(32),
             pair_id: generate_random_hex(8),
@@ -86,6 +88,8 @@ impl Default for MobileBridgeConfig {
 pub struct MobileBridgeStatus {
     pub enabled: bool,
     pub running: bool,
+    pub allow_lan: bool,
+    pub bind_addr: String,
     pub port: u16,
     pub token: String,
     pub pair_id: String,
@@ -135,6 +139,10 @@ pub struct MobileBridgeManager {
     runtime: Mutex<BridgeRuntime>,
     sse_tx: broadcast::Sender<(String, String)>,
     connected_clients: Arc<AtomicUsize>,
+    /// Short-lived scoped tickets `(ticket_hex, expires_at_ms)` issued via Bearer-authenticated
+    /// `POST /api/auth/ticket` exclusively for browser `EventSource` and `<img>`/`<audio>` URLs,
+    /// keeping the long-lived pairing token out of URLs and proxy access logs.
+    media_tickets: Mutex<Vec<(String, u64)>>,
 }
 
 fn generate_random_hex(byte_len: usize) -> String {
@@ -227,6 +235,7 @@ impl MobileBridgeManager {
             runtime: Mutex::new(BridgeRuntime::default()),
             sse_tx,
             connected_clients: Arc::new(AtomicUsize::new(0)),
+            media_tickets: Mutex::new(Vec::new()),
         }
     }
 
@@ -264,8 +273,21 @@ impl MobileBridgeManager {
     pub fn get_status(&self) -> MobileBridgeStatus {
         let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
         let (lan_ip, ts_ip) = detect_local_ips();
-        let lan_url = lan_ip.map(|ip| format!("http://{ip}:{}", cfg.port));
-        let tailscale_url = ts_ip.map(|ip| format!("http://{ip}:{}", cfg.port));
+        let lan_url = if cfg.allow_lan {
+            lan_ip.map(|ip| format!("http://{ip}:{}", cfg.port))
+        } else {
+            None
+        };
+        let tailscale_url = if cfg.allow_lan {
+            ts_ip.map(|ip| format!("http://{ip}:{}", cfg.port))
+        } else {
+            None
+        };
+        let bind_addr = if cfg.allow_lan {
+            format!("0.0.0.0:{}", cfg.port)
+        } else {
+            format!("127.0.0.1:{}", cfg.port)
+        };
 
         let (running, tunnel_url, tunnel_running, tunnel_downloading, tunnel_progress, last_error) =
             self.runtime
@@ -305,6 +327,8 @@ impl MobileBridgeManager {
         MobileBridgeStatus {
             enabled: cfg.enabled,
             running,
+            allow_lan: cfg.allow_lan,
+            bind_addr,
             port: cfg.port,
             token: cfg.token,
             pair_id: cfg.pair_id,
@@ -360,6 +384,39 @@ impl MobileBridgeManager {
         Ok(self.get_status())
     }
 
+    pub fn set_allow_lan(self: &Arc<Self>, app: &AppHandle, allow_lan: bool) -> Result<MobileBridgeStatus, String> {
+        let was_running = self
+            .runtime
+            .lock()
+            .map(|rt| rt.running)
+            .unwrap_or(false);
+        if let Ok(mut cfg) = self.config.lock() {
+            if cfg.allow_lan == allow_lan {
+                return Ok(self.get_status());
+            }
+            cfg.allow_lan = allow_lan;
+            self.persist_config(&cfg);
+        }
+        if was_running {
+            self.stop_http_listener();
+            // Brief yield so the previous listener socket releases the port cleanly
+            std::thread::sleep(Duration::from_millis(60));
+            self.start_server(app)?;
+        } else {
+            self.emit_status(app);
+        }
+        Ok(self.get_status())
+    }
+
+    fn stop_http_listener(&self) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.running = false;
+            if let Some(flag) = rt.stop_flag.take() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     pub fn update_remote_settings(
         self: &Arc<Self>,
         app: &AppHandle,
@@ -383,16 +440,17 @@ impl MobileBridgeManager {
             cfg.pair_id = generate_random_hex(8);
             self.persist_config(&cfg);
         }
+        self.clear_media_tickets();
         self.emit_status(app);
         self.get_status()
     }
 
     pub fn start_server(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
-        let port = self
+        let (port, allow_lan) = self
             .config
             .lock()
-            .map(|c| c.port)
-            .unwrap_or(DEFAULT_BRIDGE_PORT);
+            .map(|c| (c.port, c.allow_lan))
+            .unwrap_or((DEFAULT_BRIDGE_PORT, false));
 
         if let Ok(rt) = self.runtime.lock() {
             if rt.running {
@@ -400,8 +458,9 @@ impl MobileBridgeManager {
             }
         }
 
-        let listener = TcpListener::bind(("0.0.0.0", port))
-            .map_err(|e| format!("Failed to bind Mobile Bridge port {port}: {e}"))?;
+        let bind_host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
+        let listener = TcpListener::bind((bind_host, port))
+            .map_err(|e| format!("Failed to bind Mobile Bridge on {bind_host}:{port}: {e}"))?;
         let _ = listener.set_nonblocking(true);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -435,7 +494,7 @@ impl MobileBridgeManager {
             }
         });
 
-        crate::logger::log_info("mobile", &format!("Mobile Bridge listening on 0.0.0.0:{port}"));
+        crate::logger::log_info("mobile", &format!("Mobile Bridge listening on {bind_host}:{port}"));
         self.emit_status(app);
         Ok(())
     }
@@ -563,25 +622,86 @@ impl MobileBridgeManager {
         self.emit_status(app);
     }
 
-    fn verify_auth(&self, req: &HttpRequest) -> bool {
+    /// Issues a short-lived ticket (TTL 15 min) strictly for browser SSE / media URLs.
+    fn issue_media_ticket(&self) -> (String, u64) {
+        const TTL_SECS: u64 = 15 * 60;
+        const MAX_TICKETS: usize = 32;
+        let now = db_now_ms().max(0) as u64;
+        let expires_at = now.saturating_add(TTL_SECS * 1000);
+        let ticket = generate_random_hex(32);
+        if let Ok(mut list) = self.media_tickets.lock() {
+            list.retain(|(_, exp)| *exp > now);
+            while list.len() >= MAX_TICKETS {
+                list.remove(0);
+            }
+            list.push((ticket.clone(), expires_at));
+        }
+        (ticket, TTL_SECS)
+    }
+
+    fn clear_media_tickets(&self) {
+        if let Ok(mut list) = self.media_tickets.lock() {
+            list.clear();
+        }
+    }
+
+    fn verify_media_ticket(&self, candidate: &str) -> bool {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let now = db_now_ms().max(0) as u64;
+        if let Ok(mut list) = self.media_tickets.lock() {
+            list.retain(|(_, exp)| *exp > now);
+            return list.iter().any(|(t, _)| constant_time_eq(trimmed, t));
+        }
+        false
+    }
+
+    /// Strict Bearer header authentication required for all JSON API & mutating endpoints.
+    /// Never accepts `?token=` query strings so the long-lived pairing token stays out of URLs/logs.
+    fn verify_bearer_auth(&self, req: &HttpRequest) -> bool {
         let expected = self
             .config
             .lock()
             .map(|c| c.token.clone())
             .unwrap_or_default();
         if let Some(auth) = req.headers.get("authorization") {
-            if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+            if let Some(bearer) = auth
+                .strip_prefix("Bearer ")
+                .or_else(|| auth.strip_prefix("bearer "))
+            {
                 if constant_time_eq(bearer.trim(), &expected) {
                     return true;
                 }
             }
         }
-        if let Some(qt) = req.query.get("token") {
-            if constant_time_eq(qt.trim(), &expected) {
+        false
+    }
+
+    /// Auth check for read-only browser streaming/media routes (`/api/events`, `/api/memory-image`,
+    /// `/api/file`) where browsers cannot attach custom `Authorization` headers.
+    /// Accepts either `Authorization: Bearer <token>` or a valid short-lived `?ticket=<hex>`.
+    fn verify_stream_or_media_auth(&self, req: &HttpRequest) -> bool {
+        if self.verify_bearer_auth(req) {
+            return true;
+        }
+        if let Some(ticket) = req.query.get("ticket") {
+            if self.verify_media_ticket(ticket) {
                 return true;
             }
         }
         false
+    }
+
+    fn cors_origin_for(&self, req: &HttpRequest) -> Option<String> {
+        let origin = req.headers.get("origin").map(|s| s.as_str());
+        let (dir_url, custom_url, allow_lan) = self
+            .config
+            .lock()
+            .map(|c| (c.directory_url.clone(), c.custom_remote_url.clone(), c.allow_lan))
+            .unwrap_or_else(|_| (default_directory_url(), String::new(), false));
+        resolve_allowed_cors_origin(origin, &dir_url, &custom_url, allow_lan)
     }
 
     fn handle_connection(&self, app: AppHandle, mut stream: TcpStream) {
@@ -589,35 +709,58 @@ impl MobileBridgeManager {
             Ok(r) => r,
             Err(_) => return,
         };
+        let cors_opt = self.cors_origin_for(&req);
+        let cors = cors_opt.as_deref();
 
         if req.method == "OPTIONS" {
-            write_cors_preflight(&mut stream);
+            write_cors_preflight(&mut stream, cors);
             return;
         }
 
         // Public unauthenticated health probe (leaks no private data)
         if req.method == "GET" && req.path == "/health" {
-            write_json(&mut stream, 200, &json!({ "ok": true, "app": "Buddy" }));
+            write_json(&mut stream, 200, &json!({ "ok": true, "app": "Buddy" }), cors);
             return;
         }
 
-        if !self.verify_auth(&req) {
-            write_error(&mut stream, 401, "Unauthorized: invalid pairing token");
+        let is_stream_or_media = req.method == "GET"
+            && matches!(
+                req.path.as_str(),
+                "/api/events" | "/api/memory-image" | "/api/file"
+            );
+
+        if is_stream_or_media {
+            if !self.verify_stream_or_media_auth(&req) {
+                write_error(
+                    &mut stream,
+                    401,
+                    "Unauthorized: valid Bearer token or media ticket required",
+                    cors,
+                );
+                return;
+            }
+        } else if !self.verify_bearer_auth(&req) {
+            write_error(
+                &mut stream,
+                401,
+                "Unauthorized: invalid Bearer pairing token",
+                cors,
+            );
             return;
         }
 
         if req.method == "GET" && req.path == "/api/events" {
-            self.handle_sse(stream);
+            self.handle_sse(stream, cors);
             return;
         }
 
         if req.method == "GET" && req.path == "/api/memory-image" {
             let Some(id_str) = req.query.get("id") else {
-                write_error(&mut stream, 400, "Missing `id` query parameter");
+                write_error(&mut stream, 400, "Missing `id` query parameter", cors);
                 return;
             };
             let Ok(mem_id) = id_str.trim().parse::<i64>() else {
-                write_error(&mut stream, 400, "Invalid `id` query parameter");
+                write_error(&mut stream, 400, "Invalid `id` query parameter", cors);
                 return;
             };
             let full = req
@@ -627,7 +770,7 @@ impl MobileBridgeManager {
                 .unwrap_or(false);
             let db = app.state::<Arc<MemoryDb>>();
             let Ok(item) = db.get_memory_by_id(mem_id) else {
-                write_error(&mut stream, 404, "Memory not found");
+                write_error(&mut stream, 404, "Memory not found", cors);
                 return;
             };
             let chosen = if full {
@@ -636,7 +779,7 @@ impl MobileBridgeManager {
                 item.thumb_path.as_deref().or(item.file_path.as_deref())
             };
             let Some(raw_path) = chosen.filter(|s| !s.trim().is_empty()) else {
-                write_error(&mut stream, 404, "Memory has no image");
+                write_error(&mut stream, 404, "Memory has no image", cors);
                 return;
             };
             let p = PathBuf::from(raw_path);
@@ -645,45 +788,48 @@ impl MobileBridgeManager {
             } else if let Some(fb) = item.file_path.as_deref().map(PathBuf::from).filter(|x| x.is_file()) {
                 fb
             } else {
-                write_error(&mut stream, 404, "Image file not found on disk");
+                write_error(&mut stream, 404, "Image file not found on disk", cors);
                 return;
             };
             let as_dl = req.query.get("download").map(|v| v == "1" || v == "true").unwrap_or(false);
             let range = req.headers.get("range").map(|s| s.as_str());
-            write_file_response(&mut stream, &resolved, range, as_dl);
+            write_file_response(&mut stream, &resolved, range, as_dl, cors);
             return;
         }
 
         if req.method == "GET" && req.path == "/api/file" {
             let Some(raw_path) = req.query.get("path").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                write_error(&mut stream, 400, "Missing `path` query parameter");
+                write_error(&mut stream, 400, "Missing `path` query parameter", cors);
                 return;
             };
             let p = PathBuf::from(raw_path);
-            let in_buddy_data = p
-                .canonicalize()
-                .ok()
-                .and_then(|cp| self.data_dir.canonicalize().ok().map(|rd| cp.starts_with(&rd)))
-                .unwrap_or(false);
-            if (!in_buddy_data && check_path_allowed(&p, false).is_err()) || !p.is_file() {
-                write_error(&mut stream, 403, "File path not permitted or missing");
+            let mut extra_roots = vec![user_home_dir().join("Downloads")];
+            if let Some(settings_mgr) = app.try_state::<Arc<SettingsManager>>() {
+                let ws = settings_mgr.get().agent_workspace;
+                let ws_trimmed = ws.trim();
+                if !ws_trimmed.is_empty() {
+                    extra_roots.push(PathBuf::from(ws_trimmed));
+                }
+            }
+            if !is_mobile_file_allowed(&p, &self.data_dir, &extra_roots) {
+                write_error(&mut stream, 403, "File path not permitted or missing", cors);
                 return;
             }
             let as_dl = req.query.get("download").map(|v| v == "1" || v == "true").unwrap_or(false);
             let range = req.headers.get("range").map(|s| s.as_str());
-            write_file_response(&mut stream, &p, range, as_dl);
+            write_file_response(&mut stream, &p, range, as_dl, cors);
             return;
         }
 
         let res = tauri::async_runtime::block_on(self.dispatch_api(&app, &req));
         match res {
-            Ok(val) => write_json(&mut stream, 200, &val),
-            Err((code, msg)) => write_error(&mut stream, code, &msg),
+            Ok(val) => write_json(&mut stream, 200, &val, cors),
+            Err((code, msg)) => write_error(&mut stream, code, &msg, cors),
         }
     }
 
-    fn handle_sse(&self, mut stream: TcpStream) {
-        if write_sse_headers(&mut stream).is_err() {
+    fn handle_sse(&self, mut stream: TcpStream, cors_origin: Option<&str>) {
+        if write_sse_headers(&mut stream, cors_origin).is_err() {
             return;
         }
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -728,13 +874,8 @@ impl MobileBridgeManager {
     ) -> Result<Value, (u16, String)> {
         let db = app.state::<Arc<MemoryDb>>();
         let settings_mgr = app.state::<Arc<SettingsManager>>();
-        let prompts_mgr = app.state::<Arc<PromptsManager>>();
-        let skills_mgr = app.state::<Arc<SkillsManager>>();
-        let plugin_mgr = app.state::<Arc<PluginManager>>();
         let browser_mgr = app.state::<Arc<BrowserManager>>();
-        let mcp_mgr = app.state::<Arc<McpManager>>();
         let sensor_state = app.state::<Arc<AppSensorState>>();
-        let share_mgr = app.state::<Arc<ScreenShareManager>>();
         let controller = app.state::<Arc<AiStreamController>>();
         let approval_mgr = app.state::<Arc<AgentApprovalManager>>();
 
@@ -743,6 +884,14 @@ impl MobileBridgeManager {
         };
 
         match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/auth/ticket") => {
+                let (ticket, expires_in_sec) = self.issue_media_ticket();
+                Ok(json!({
+                    "ok": true,
+                    "ticket": ticket,
+                    "expires_in_sec": expires_in_sec
+                }))
+            }
             ("GET", "/api/ping") => {
                 let st = self.get_status();
                 let bstate = browser_mgr.get_state();
@@ -807,59 +956,18 @@ impl MobileBridgeManager {
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| db_now_ms().to_string());
+                let is_retry = b["is_retry"].as_bool().unwrap_or(false);
 
-                let (summary_opt, prior_msgs) = db
-                    .list_chat_context(conv_id, 20)
-                    .unwrap_or_default();
-                let prior = prior_msgs
-                    .into_iter()
-                    .map(|m| (m.role, m.content))
-                    .collect::<Vec<_>>();
-                let att_json = if attachments.is_empty() {
-                    None
-                } else {
-                    serde_json::to_string(&attachments).ok()
-                };
-                let stored_prompt = if prompt.is_empty() {
-                    "Analyze attached item".to_string()
-                } else {
-                    prompt
-                };
-                let _ = db.append_chat_message(
-                    conv_id,
-                    "user",
-                    &stored_prompt,
-                    att_json.as_deref(),
-                    None,
-                    None,
-                );
-                let _ = app.emit(
-                    "buddy://conversations-changed",
-                    json!({ "conversation_id": conv_id, "source": "mobile" }),
-                );
-
-                let (live_frames, screen_goal, watch_override) = share_mgr.grab_frames_for_chat();
-                spawn_chat_stream(
-                    app.clone(),
-                    settings_mgr.inner().clone(),
-                    prompts_mgr.inner().clone(),
-                    skills_mgr.inner().clone(),
-                    plugin_mgr.inner().clone(),
-                    browser_mgr.inner().clone(),
-                    mcp_mgr.inner().clone(),
-                    sensor_state.inner().clone(),
-                    db.inner().clone(),
-                    controller.inner().clone(),
-                    approval_mgr.inner().clone(),
-                    conv_id,
-                    stream_id.clone(),
-                    stored_prompt,
-                    attachments,
-                    prior,
-                    summary_opt,
-                    live_frames,
-                    screen_goal,
-                    watch_override,
+                dispatch_chat_send(
+                    app,
+                    ChatSendRequest {
+                        conversation_id: conv_id,
+                        stream_id: stream_id.clone(),
+                        prompt,
+                        attachments,
+                        is_retry,
+                        notify_conversations_source: Some("mobile"),
+                    },
                 );
                 Ok(json!({ "ok": true, "conversation_id": conv_id, "stream_id": stream_id }))
             }
@@ -1170,6 +1278,121 @@ mod tests {
         assert_eq!(
             http::percent_decode("C%3A%5CUsers%5CMarcus%5CMy%20Song.mp3"),
             "C:\\Users\\Marcus\\My Song.mp3"
+        );
+    }
+
+    #[test]
+    fn cloudflared_release_info_requires_sha256_digest() {
+        let hex = "0123456789abcdef".repeat(4);
+        let with_digest = json!({
+            "assets": [{
+                "name": "cloudflared-windows-amd64.exe",
+                "browser_download_url": "https://github.com/cloudflare/cloudflared/releases/download/2026.1.0/cloudflared-windows-amd64.exe",
+                "digest": format!("sha256:{hex}")
+            }]
+        });
+        let (url, got) = tunnel::extract_cloudflared_release_info(&with_digest).unwrap();
+        assert!(url.contains("cloudflared-windows-amd64.exe"));
+        assert_eq!(got, hex);
+
+        let with_body = json!({
+            "body": format!("Checksums:\ncloudflared-windows-amd64.exe: {hex}\n"),
+            "assets": [{
+                "name": "cloudflared-windows-amd64.exe",
+                "browser_download_url": "https://github.com/cloudflare/cloudflared/releases/download/2026.1.0/cloudflared-windows-amd64.exe"
+            }]
+        });
+        assert_eq!(tunnel::extract_cloudflared_release_info(&with_body).unwrap().1, hex);
+
+        let missing_hash = json!({
+            "body": "No checksums here",
+            "assets": [{
+                "name": "cloudflared-windows-amd64.exe",
+                "browser_download_url": "https://github.com/cloudflare/cloudflared/releases/download/2026.1.0/cloudflared-windows-amd64.exe"
+            }]
+        });
+        assert!(tunnel::extract_cloudflared_release_info(&missing_hash).is_err());
+    }
+
+    #[test]
+    fn auth_rejects_query_token_and_scopes_short_lived_tickets() {
+        let dir = std::env::temp_dir().join(format!("buddy_bridge_auth_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr = MobileBridgeManager::init(&dir);
+        let token = mgr.config.lock().unwrap().token.clone();
+
+        // Query ?token= must be rejected everywhere
+        let query_token_req = HttpRequest {
+            method: "GET".into(),
+            path: "/api/ping".into(),
+            query: std::collections::HashMap::from([("token".into(), token.clone())]),
+            headers: std::collections::HashMap::new(),
+            body: Vec::new(),
+        };
+        assert!(!mgr.verify_bearer_auth(&query_token_req));
+        assert!(!mgr.verify_stream_or_media_auth(&query_token_req));
+
+        // Bearer header is accepted
+        let bearer_req = HttpRequest {
+            method: "POST".into(),
+            path: "/api/chat/send".into(),
+            query: std::collections::HashMap::new(),
+            headers: std::collections::HashMap::from([("authorization".into(), format!("Bearer {token}"))]),
+            body: Vec::new(),
+        };
+        assert!(mgr.verify_bearer_auth(&bearer_req));
+
+        // Short-lived ticket works for stream/media auth, NOT for Bearer-only endpoints, and clears cleanly
+        let (ticket, ttl) = mgr.issue_media_ticket();
+        assert!(ttl >= 60);
+        let ticket_req = HttpRequest {
+            method: "GET".into(),
+            path: "/api/events".into(),
+            query: std::collections::HashMap::from([("ticket".into(), ticket)]),
+            headers: std::collections::HashMap::new(),
+            body: Vec::new(),
+        };
+        assert!(!mgr.verify_bearer_auth(&ticket_req));
+        assert!(mgr.verify_stream_or_media_auth(&ticket_req));
+
+        mgr.clear_media_tickets();
+        assert!(!mgr.verify_stream_or_media_auth(&ticket_req));
+
+        // Default bind is loopback-only (`allow_lan == false`)
+        let st = mgr.get_status();
+        assert!(!st.allow_lan);
+        assert!(st.bind_addr.starts_with("127.0.0.1:"));
+        assert!(st.lan_url.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cors_allowlist_blocks_unknown_public_origins_and_gates_lan() {
+        let dir = "https://buddy-companion.marcus-dev00.workers.dev";
+        assert_eq!(
+            resolve_allowed_cors_origin(Some(dir), dir, "", false).as_deref(),
+            Some(dir)
+        );
+        assert_eq!(
+            resolve_allowed_cors_origin(Some("null"), dir, "", false).as_deref(),
+            Some("null")
+        );
+        assert_eq!(
+            resolve_allowed_cors_origin(Some("https://abc.trycloudflare.com"), dir, "", false).as_deref(),
+            Some("https://abc.trycloudflare.com")
+        );
+        assert_eq!(
+            resolve_allowed_cors_origin(Some("http://localhost:5175"), dir, "", false).as_deref(),
+            Some("http://localhost:5175")
+        );
+        assert!(resolve_allowed_cors_origin(Some("https://evil.example.com"), dir, "", true).is_none());
+        // LAN origin only allowed when allow_lan is enabled
+        assert!(resolve_allowed_cors_origin(Some("http://192.168.1.50:5175"), dir, "", false).is_none());
+        assert_eq!(
+            resolve_allowed_cors_origin(Some("http://192.168.1.50:5175"), dir, "", true).as_deref(),
+            Some("http://192.168.1.50:5175")
         );
     }
 }

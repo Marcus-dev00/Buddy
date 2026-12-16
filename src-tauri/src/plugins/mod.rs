@@ -519,7 +519,7 @@ impl PluginManager {
         pct_start: u32,
         pct_span: u32,
     ) -> Result<(), String> {
-        let (download_url, version_tag) = if engine_id == "pdf_suite" {
+        let (download_url, version_tag, expected_sha) = if engine_id == "pdf_suite" {
             resolve_qpdf_asset(client).await?
         } else {
             resolve_ffmpeg_asset(client).await?
@@ -540,6 +540,11 @@ impl PluginManager {
                 label,
             )
             .await?;
+
+        if let Err(err) = verify_download_sha256(&sha_hex, expected_sha.as_deref(), label) {
+            let _ = fs::remove_file(&temp_zip);
+            return Err(err);
+        }
 
         let _ = app.emit(
             "buddy://plugin-progress",
@@ -625,7 +630,7 @@ impl PluginManager {
         if id == "media_downloader" {
             let need_ffmpeg = self.resolve_ffmpeg_path().is_none();
             let yt_span = if need_ffmpeg { 42 } else { 88 };
-            let (dl_url, ver_tag) = resolve_ytdlp_asset(&client).await?;
+            let (dl_url, ver_tag, expected_sha) = resolve_ytdlp_asset(&client).await?;
             let final_url = apply_mirror(&dl_url, &mirror);
             let dest_dir = self.plugins_dir.join("media_downloader");
             fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
@@ -642,6 +647,11 @@ impl PluginManager {
                     "yt-dlp.exe",
                 )
                 .await?;
+
+            if let Err(err) = verify_download_sha256(&sha_hex, expected_sha.as_deref(), "yt-dlp.exe") {
+                let _ = fs::remove_file(&temp_exe);
+                return Err(err);
+            }
 
             // Validate Windows PE signature ("MZ") and reasonable size before committing
             let valid_pe = File::open(&temp_exe)
@@ -789,7 +799,89 @@ fn apply_mirror(url: &str, mirror_prefix: &str) -> String {
     }
 }
 
-async fn resolve_qpdf_asset(client: &reqwest::Client) -> Result<(String, String), String> {
+fn parse_asset_sha256_digest(asset: &serde_json::Value) -> Option<String> {
+    let raw = asset["digest"].as_str()?.trim();
+    let hex = raw
+        .strip_prefix("sha256:")
+        .or_else(|| raw.strip_prefix("SHA256:"))
+        .unwrap_or(raw)
+        .trim();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn parse_checksums_file_for_asset(text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.to_ascii_lowercase();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains(&target) {
+            continue;
+        }
+        for tok in line.split(|c: char| !c.is_ascii_hexdigit()) {
+            if tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(tok.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_checksum_from_release_assets(
+    client: &reqwest::Client,
+    assets: &[serde_json::Value],
+    target_name: &str,
+    checksum_candidates: &[&str],
+) -> Option<String> {
+    for a in assets {
+        let name = a["name"].as_str().unwrap_or("");
+        let matches_candidate = checksum_candidates
+            .iter()
+            .any(|c| name.eq_ignore_ascii_case(c) || name.ends_with(c));
+        if !matches_candidate {
+            continue;
+        }
+        let Some(url) = a["browser_download_url"].as_str() else {
+            continue;
+        };
+        if let Ok(resp) = client.get(url).send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.text().await {
+                    if let Some(hex) = parse_checksums_file_for_asset(&body, target_name) {
+                        return Some(hex);
+                    }
+                    // Single-hash .sha256 sidecar file
+                    for tok in body.split_whitespace() {
+                        if tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Some(tok.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn verify_download_sha256(actual: &str, expected: Option<&str>, label: &str) -> Result<(), String> {
+    let Some(exp) = expected.map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() == 64) else {
+        return Err(format!(
+            "Refusing to install `{label}`: upstream release did not provide a valid SHA-256 digest"
+        ));
+    };
+    if actual.to_ascii_lowercase() != exp {
+        return Err(format!(
+            "SHA-256 verification failed for `{label}` (expected {exp}, got {actual})"
+        ));
+    }
+    Ok(())
+}
+
+async fn resolve_qpdf_asset(
+    client: &reqwest::Client,
+) -> Result<(String, String, Option<String>), String> {
     let rel: serde_json::Value = client
         .get("https://api.github.com/repos/qpdf/qpdf/releases/latest")
         .send()
@@ -809,71 +901,100 @@ async fn resolve_qpdf_asset(client: &reqwest::Client) -> Result<(String, String)
         let name = a["name"].as_str().unwrap_or("");
         if name.ends_with("msvc64.zip") || name.ends_with("mingw64.zip") {
             if let Some(url) = a["browser_download_url"].as_str() {
-                return Ok((url.to_string(), tag));
+                let mut expected_sha = parse_asset_sha256_digest(a);
+                if expected_sha.is_none() {
+                    let sidecar = format!("{name}.sha256");
+                    expected_sha = fetch_checksum_from_release_assets(
+                        client,
+                        assets,
+                        name,
+                        &[sidecar.as_str(), ".sha256", "sha256"],
+                    )
+                    .await;
+                }
+                return Ok((url.to_string(), tag, expected_sha));
             }
         }
     }
     Err("No Windows x64 zip found in latest qpdf release".into())
 }
 
-async fn resolve_ffmpeg_asset(client: &reqwest::Client) -> Result<(String, String), String> {
-    if let Ok(resp) = client
+async fn resolve_ffmpeg_asset(
+    client: &reqwest::Client,
+) -> Result<(String, String, Option<String>), String> {
+    let rel: serde_json::Value = client
         .get("https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest")
         .send()
         .await
-    {
-        if let Ok(rel) = resp.json::<serde_json::Value>().await {
-            if let Some(assets) = rel["assets"].as_array() {
-                // Prefer lighter gpl-shared archive (~91 MB) before 202 MB static archive
-                for preferred in [
-                    "ffmpeg-master-latest-win64-gpl-shared.zip",
-                    "ffmpeg-master-latest-win64-gpl.zip",
-                ] {
-                    if let Some(url) = assets.iter().find_map(|a| {
-                        let name = a["name"].as_str().unwrap_or("");
-                        if name == preferred {
-                            a["browser_download_url"].as_str().map(str::to_string)
-                        } else {
-                            None
-                        }
-                    }) {
-                        return Ok((url, "latest".into()));
-                    }
+        .map_err(|e| format!("Failed querying FFmpeg release: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid FFmpeg release metadata: {e}"))?;
+
+    let assets = rel["assets"]
+        .as_array()
+        .ok_or("No assets in FFmpeg release")?;
+    for preferred in [
+        "ffmpeg-master-latest-win64-gpl-shared.zip",
+        "ffmpeg-master-latest-win64-gpl.zip",
+    ] {
+        if let Some(a) = assets
+            .iter()
+            .find(|a| a["name"].as_str().unwrap_or("") == preferred)
+        {
+            if let Some(url) = a["browser_download_url"].as_str() {
+                let mut expected_sha = parse_asset_sha256_digest(a);
+                if expected_sha.is_none() {
+                    expected_sha = fetch_checksum_from_release_assets(
+                        client,
+                        assets,
+                        preferred,
+                        &["checksums.sha256"],
+                    )
+                    .await;
                 }
+                return Ok((url.to_string(), "latest".into(), expected_sha));
             }
         }
     }
-    Ok((
-        "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
-            .into(),
-        "latest".into(),
-    ))
+    Err("No Windows x64 zip found in latest FFmpeg release".into())
 }
 
-async fn resolve_ytdlp_asset(client: &reqwest::Client) -> Result<(String, String), String> {
-    if let Ok(resp) = client
+async fn resolve_ytdlp_asset(
+    client: &reqwest::Client,
+) -> Result<(String, String, Option<String>), String> {
+    let rel: serde_json::Value = client
         .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
         .send()
         .await
-    {
-        if let Ok(rel) = resp.json::<serde_json::Value>().await {
-            let tag = rel["tag_name"].as_str().unwrap_or("latest").to_string();
-            if let Some(assets) = rel["assets"].as_array() {
-                for a in assets {
-                    let name = a["name"].as_str().unwrap_or("");
-                    if name == "yt-dlp.exe" {
-                        if let Some(url) = a["browser_download_url"].as_str() {
-                            return Ok((url.to_string(), tag));
-                        }
-                    }
+        .map_err(|e| format!("Failed querying yt-dlp release: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid yt-dlp release metadata: {e}"))?;
+
+    let tag = rel["tag_name"].as_str().unwrap_or("latest").to_string();
+    let assets = rel["assets"]
+        .as_array()
+        .ok_or("No assets in yt-dlp release")?;
+    for a in assets {
+        let name = a["name"].as_str().unwrap_or("");
+        if name == "yt-dlp.exe" {
+            if let Some(url) = a["browser_download_url"].as_str() {
+                let mut expected_sha = parse_asset_sha256_digest(a);
+                if expected_sha.is_none() {
+                    expected_sha = fetch_checksum_from_release_assets(
+                        client,
+                        assets,
+                        "yt-dlp.exe",
+                        &["SHA2-256SUMS"],
+                    )
+                    .await;
                 }
+                return Ok((url.to_string(), tag, expected_sha));
             }
         }
     }
-    Ok((
-        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe".into(),
-        "latest".into(),
-    ))
+    Err("No yt-dlp.exe asset found in latest yt-dlp release".into())
 }
 
 fn extract_engine_zip(id: &str, zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
@@ -990,4 +1111,27 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn plugin_sha256_verification_parses_and_rejects_mismatches() {
+        let valid_hex = "a".repeat(64);
+        let asset = serde_json::json!({
+            "name": "yt-dlp.exe",
+            "digest": format!("sha256:{valid_hex}")
+        });
+        assert_eq!(parse_asset_sha256_digest(&asset).as_deref(), Some(valid_hex.as_str()));
+
+        let sums = format!(
+            "{}  other.zip\n{}  yt-dlp.exe\n",
+            "b".repeat(64),
+            valid_hex
+        );
+        assert_eq!(
+            parse_checksums_file_for_asset(&sums, "yt-dlp.exe").as_deref(),
+            Some(valid_hex.as_str())
+        );
+
+        assert!(verify_download_sha256(&valid_hex, Some(&valid_hex), "yt-dlp.exe").is_ok());
+        assert!(verify_download_sha256(&"b".repeat(64), Some(&valid_hex), "yt-dlp.exe").is_err());
+        assert!(verify_download_sha256(&valid_hex, None, "yt-dlp.exe").is_err());
+    }
 }

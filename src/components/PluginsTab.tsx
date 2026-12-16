@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import {
   Braces,
   ChevronDown,
@@ -462,7 +463,7 @@ export default function PluginsTab({
             onBlur={() => {
               void invoke<PluginListResponse>("set_plugin_mirror", { prefix: mirrorInput })
                 .then(onRefreshPlugins)
-                .catch(() => {});
+                .catch(onUiError("plugins"));
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") e.currentTarget.blur();

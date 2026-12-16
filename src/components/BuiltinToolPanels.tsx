@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import {
   Check,
   Copy,
@@ -113,7 +114,7 @@ export function BuiltinToolPanels({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
-    void invoke<boolean>("plugin_get_keep_awake").then(setKeepAwake).catch(() => {});
+    void invoke<boolean>("plugin_get_keep_awake").then(setKeepAwake).catch(onUiError("tools"));
   }, []);
 
   useEffect(() => {

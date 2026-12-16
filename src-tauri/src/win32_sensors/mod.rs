@@ -219,7 +219,7 @@ pub fn show_window_no_activate(window: &tauri::WebviewWindow) {
             }
             let _ = SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                Some(HWND_TOPMOST),
                 0,
                 0,
                 0,
@@ -257,7 +257,7 @@ fn demote_and_hide_window(window: &tauri::WebviewWindow) {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
-                HWND_BOTTOM,
+                Some(HWND_BOTTOM),
                 0,
                 0,
                 0,
@@ -325,7 +325,7 @@ pub fn start_sensor_loops(app: AppHandle, state: Arc<AppSensorState>) {
                     let wd_anchor = state_track.window_dock.lock().ok().and_then(|g| g.clone());
                     if let Some(anchor) = wd_anchor {
                         let h = windows::Win32::Foundation::HWND(anchor.target_hwnd as *mut c_void);
-                        if unsafe { IsWindow(h).as_bool() } {
+                        if unsafe { IsWindow(Some(h)).as_bool() } {
                             let is_min = unsafe { IsIconic(h).as_bool() };
                             if is_min != last_was_iconic {
                                 last_was_iconic = is_min;

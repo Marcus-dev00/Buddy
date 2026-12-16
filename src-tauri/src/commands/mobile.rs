@@ -19,6 +19,15 @@ pub fn set_mobile_bridge_enabled(
 }
 
 #[tauri::command]
+pub fn set_mobile_allow_lan(
+    app: AppHandle,
+    mgr: tauri::State<'_, Arc<MobileBridgeManager>>,
+    allow_lan: bool,
+) -> Result<MobileBridgeStatus, String> {
+    mgr.inner().set_allow_lan(&app, allow_lan)
+}
+
+#[tauri::command]
 pub async fn start_mobile_tunnel(
     app: AppHandle,
     mgr: tauri::State<'_, Arc<MobileBridgeManager>>,

@@ -316,9 +316,9 @@ pub fn start_clipboard_watcher(app: AppHandle, db: Arc<MemoryDb>, guard: Arc<Sel
             0,
             0,
             0,
-            HWND_MESSAGE,
+            Some(HWND_MESSAGE),
             None,
-            HINSTANCE(hinst.0),
+            Some(HINSTANCE(hinst.0)),
             None,
         ) else {
             return;

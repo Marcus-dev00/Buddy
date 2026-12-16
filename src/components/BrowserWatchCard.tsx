@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import {
   ArrowLeft,
   ArrowRight,
@@ -81,7 +82,7 @@ export function BrowserWatchCard({
     const target = urlDraft.trim();
     if (!target) return;
     setEditingUrl(false);
-    void invoke("browser_navigate", { url: target }).catch(() => {});
+    void invoke("browser_navigate", { url: target }).catch(onUiError("browser"));
   };
 
   return (
@@ -99,7 +100,7 @@ export function BrowserWatchCard({
           {!browserState.watching && preview?.data_url ? (
             <button
               type="button"
-              onClick={() => void invoke("set_browser_watching", { watching: true }).catch(() => {})}
+              onClick={() => void invoke("set_browser_watching", { watching: true }).catch(onUiError("browser"))}
               title={s.browserWatchBtn}
               className="relative w-14 h-9 rounded-lg overflow-hidden border border-white/15 shrink-0 bg-black/50 group"
             >
@@ -149,7 +150,7 @@ export function BrowserWatchCard({
           <button
             type="button"
             onClick={() =>
-              void invoke("set_browser_watching", { watching: !browserState.watching }).catch(() => {})
+              void invoke("set_browser_watching", { watching: !browserState.watching }).catch(onUiError("browser"))
             }
             className={`px-2 py-1 rounded-full text-[10.5px] font-medium inline-flex items-center gap-1 border transition ${
               browserState.watching
@@ -173,7 +174,7 @@ export function BrowserWatchCard({
           <button
             type="button"
             title={s.browserCloseBtn}
-            onClick={() => void invoke("close_builtin_browser").catch(() => {})}
+            onClick={() => void invoke("close_builtin_browser").catch(onUiError("browser"))}
             className="w-6 h-6 rounded-full bg-white/[0.06] hover:bg-rose-500/30 text-white/60 hover:text-rose-100 flex items-center justify-center transition"
           >
             <X className="w-3 h-3" />
@@ -200,7 +201,7 @@ export function BrowserWatchCard({
             <button
               type="button"
               title={s.browserBackTip}
-              onClick={() => void invoke("browser_nav_action", { action: "back" }).catch(() => {})}
+              onClick={() => void invoke("browser_nav_action", { action: "back" }).catch(onUiError("browser"))}
               className="p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-white/75 transition"
             >
               <ArrowLeft className="w-3 h-3" />
@@ -209,7 +210,7 @@ export function BrowserWatchCard({
               type="button"
               title={s.browserForwardTip}
               onClick={() =>
-                void invoke("browser_nav_action", { action: "forward" }).catch(() => {})
+                void invoke("browser_nav_action", { action: "forward" }).catch(onUiError("browser"))
               }
               className="p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-white/75 transition"
             >
@@ -219,7 +220,7 @@ export function BrowserWatchCard({
               type="button"
               title={s.browserReloadTip}
               onClick={() =>
-                void invoke("browser_nav_action", { action: "reload" }).catch(() => {})
+                void invoke("browser_nav_action", { action: "reload" }).catch(onUiError("browser"))
               }
               className="p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-white/75 transition"
             >
@@ -258,7 +259,7 @@ export function BrowserWatchCard({
               onClick={() =>
                 void invoke("set_browser_takeover", {
                   takeover: !browserState.user_takeover,
-                }).catch(() => {})
+                }).catch(onUiError("browser"))
               }
               className={`shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium inline-flex items-center gap-1 border transition ${
                 browserState.user_takeover

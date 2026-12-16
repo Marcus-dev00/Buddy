@@ -49,11 +49,11 @@ fn capture_virtual_screen() -> Option<(i32, i32, i32, i32, DynamicImage)> {
         if hdc_screen.is_invalid() {
             return None;
         }
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
         let hbm = CreateCompatibleBitmap(hdc_screen, vw, vh);
-        let old = SelectObject(hdc_mem, hbm);
+        let old = SelectObject(hdc_mem, hbm.into());
 
-        let blt_ok = BitBlt(hdc_mem, 0, 0, vw, vh, hdc_screen, vx, vy, SRCCOPY).is_ok();
+        let blt_ok = BitBlt(hdc_mem, 0, 0, vw, vh, Some(hdc_screen), vx, vy, SRCCOPY).is_ok();
 
         let mut bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -84,7 +84,7 @@ fn capture_virtual_screen() -> Option<(i32, i32, i32, i32, DynamicImage)> {
         };
 
         SelectObject(hdc_mem, old);
-        let _ = DeleteObject(hbm);
+        let _ = DeleteObject(hbm.into());
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
 

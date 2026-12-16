@@ -1,5 +1,6 @@
 import type React from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import { Maximize2, Pause, Play, Square, X } from "lucide-react";
 import type { BuddyState, DockEdge, ShareStatePayload } from "../types";
 
@@ -226,7 +227,7 @@ export function BuddyPillFace({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    void invoke("toggle_screen_share_pause").catch(() => {});
+                    void invoke("toggle_screen_share_pause").catch(onUiError("pill"));
                   }}
                   title={shareState.paused ? shareResumeLabel : sharePauseLabel}
                   className="w-5 h-5 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
@@ -241,7 +242,7 @@ export function BuddyPillFace({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    void invoke("stop_screen_share").catch(() => {});
+                    void invoke("stop_screen_share").catch(onUiError("pill"));
                   }}
                   title={shareStopLabel}
                   className="w-5 h-5 rounded-full bg-rose-500/25 hover:bg-rose-500/45 text-rose-200 flex items-center justify-center transition"

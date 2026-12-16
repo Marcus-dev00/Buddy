@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  ALL_THINKING_LEVELS,
+  DEFAULT_THINKING_CAPABILITY,
   clampThinkingLevel,
   formatThinkingBadge,
-  getModelThinkingCapability,
+  hydrateThinkingCapability,
   normalizeThinkingLevel,
   normalizeThinkingMode,
   resolveActiveChatModel,
@@ -19,34 +21,40 @@ test("normalizeThinkingMode & normalizeThinkingLevel fall back cleanly", () => {
   assert.equal(normalizeThinkingLevel(null), "medium");
 });
 
-test("getModelThinkingCapability matches model families and manual overrides", () => {
-  const g35 = getModelThinkingCapability({
-    api_provider: "gemini",
-    base_url: "https://generativelanguage.googleapis.com",
-    model_id: "gemini-3.5-flash-lite",
+test("hydrateThinkingCapability maps backend DTOs and step overrides cleanly", () => {
+  const g35 = hydrateThinkingCapability({
+    levels: ["off", "low", "medium", "high"],
+    is_native: true,
+    family_name: "Gemini 3/3.5",
+    step_override: "minimal_gemini",
   });
   assert.equal(g35.isNative, true);
   assert.deepEqual(g35.levels, ["off", "low", "medium", "high"]);
+  assert.equal(g35.stepOverrides?.off?.label, "Minimal");
   assert.equal(clampThinkingLevel("max", g35), "high");
 
-  const mimo = getModelThinkingCapability({
-    api_provider: "openai",
-    base_url: "https://token-plan-sgp.xiaomimimo.com/v1",
-    model_id: "mimo-v2.6-flash",
+  const mimo = hydrateThinkingCapability({
+    levels: ["off", "high"],
+    is_native: true,
+    family_name: "MiMo",
+    step_override: "mimo_binary",
   });
   assert.equal(mimo.isNative, true);
   assert.deepEqual(mimo.levels, ["off", "high"]);
+  assert.equal(mimo.stepOverrides?.high?.label, "Think");
   assert.equal(clampThinkingLevel("low", mimo), "high");
   assert.equal(clampThinkingLevel("off", mimo), "off");
 
-  const forcedPrompt = getModelThinkingCapability({
-    api_provider: "gemini",
-    base_url: "https://generativelanguage.googleapis.com",
-    model_id: "gemini-3.5-flash-lite",
-    thinking_mode: "prompt",
+  const fallback = hydrateThinkingCapability(null);
+  assert.deepEqual(fallback, DEFAULT_THINKING_CAPABILITY);
+
+  const sanitized = hydrateThinkingCapability({
+    levels: ["bogus", "INVALID"],
+    is_native: false,
+    family_name: "",
   });
-  assert.equal(forcedPrompt.isNative, false);
-  assert.equal(forcedPrompt.levels.length, 5);
+  assert.deepEqual(sanitized.levels, ALL_THINKING_LEVELS);
+  assert.equal(sanitized.familyName, "Prompt");
 });
 
 test("resolveActiveChatModel & formatThinkingBadge work consistently", () => {
@@ -93,19 +101,16 @@ test("resolveActiveChatModel & formatThinkingBadge work consistently", () => {
   );
   assert.equal(badgeZh, "MiMo · 原生");
 
-  const claude = getModelThinkingCapability({
-    api_provider: "anthropic",
-    base_url: "https://api.anthropic.com",
-    model_id: "claude-sonnet-4-5",
-  });
-  assert.equal(claude.isNative, true);
-  assert.ok(claude.levels.includes("high"));
+  const badgeEnPrompt = formatThinkingBadge(
+    { levels: ALL_THINKING_LEVELS, isNative: false, familyName: "Prompt" },
+    "en"
+  );
+  assert.equal(badgeEnPrompt, "Prompt · Prompt");
 
-  const o3 = getModelThinkingCapability({
-    api_provider: "openai",
-    base_url: "https://api.openai.com/v1",
-    model_id: "o3-mini",
+  const o3 = hydrateThinkingCapability({
+    levels: ["low", "medium", "high"],
+    is_native: true,
+    family_name: "OpenAI Reasoning",
   });
-  assert.equal(o3.isNative, true);
-  assert.equal(clampThinkingLevel("off", o3), o3.levels[0]);
+  assert.equal(clampThinkingLevel("off", o3), "low");
 });

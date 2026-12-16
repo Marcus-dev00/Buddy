@@ -262,7 +262,7 @@ fn show_com_open_dialog(owner_raw: isize, cfg: OpenDialogConfig) -> Result<Vec<S
 
         let owner = HWND(owner_raw as *mut c_void);
 
-        if let Err(err) = dialog.Show(owner) {
+        if let Err(err) = dialog.Show(Some(owner)) {
             if err.code() == ERROR_CANCELLED.to_hresult() {
                 return Ok(Vec::new());
             }
@@ -366,7 +366,7 @@ fn show_com_save_dialog(owner_raw: isize, cfg: SaveDialogConfig) -> Result<Optio
             };
 
         let owner = HWND(owner_raw as *mut c_void);
-        if let Err(err) = dialog.Show(owner) {
+        if let Err(err) = dialog.Show(Some(owner)) {
             if err.code() == ERROR_CANCELLED.to_hresult() {
                 return Ok(None);
             }

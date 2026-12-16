@@ -121,27 +121,128 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-pub fn write_cors_preflight(stream: &mut TcpStream) {
-    let resp = concat!(
-        "HTTP/1.1 204 No Content\r\n",
-        "Access-Control-Allow-Origin: *\r\n",
-        "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n",
-        "Access-Control-Allow-Headers: Authorization, Content-Type, Range\r\n",
-        "Access-Control-Max-Age: 86400\r\n",
-        "Content-Length: 0\r\n",
-        "Connection: close\r\n\r\n"
+fn extract_url_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    match parsed.port() {
+        Some(p) => Some(format!("{scheme}://{host}:{p}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
+
+fn is_lan_or_tailscale_host(host: &str) -> bool {
+    host.starts_with("192.168.")
+        || host.starts_with("10.")
+        || host.starts_with("100.")
+        || host.starts_with("172.16.")
+        || host.starts_with("172.17.")
+        || host.starts_with("172.18.")
+        || host.starts_with("172.19.")
+        || host.starts_with("172.2")
+        || host.starts_with("172.30.")
+        || host.starts_with("172.31.")
+}
+
+/// Validates a browser `Origin` header against Buddy's strict allowlist (replacing wildcard `*`).
+/// Allows: Android WebView local origin (`null` / `appassets.androidplatform.net`),
+/// `localhost` / `127.0.0.1`, Cloudflare quick tunnels (`*.trycloudflare.com`),
+/// Buddy's official or user-configured directory/remote origin, and private LAN/Tailscale
+/// origins ONLY when `allow_lan` is enabled.
+pub fn resolve_allowed_cors_origin(
+    req_origin: Option<&str>,
+    directory_url: &str,
+    custom_remote_url: &str,
+    allow_lan: bool,
+) -> Option<String> {
+    let raw = req_origin?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    // Android WebView `file:///android_asset/...` sends `Origin: null`
+    if raw == "null" {
+        return Some("null".to_string());
+    }
+    let normalized = extract_url_origin(raw)?;
+    let parsed = reqwest::Url::parse(&normalized).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+
+    if host == "localhost"
+        || host == "127.0.0.1"
+        || host == "appassets.androidplatform.net"
+        || host == "buddy-companion.marcus-dev00.workers.dev"
+        || (parsed.scheme() == "https" && host.ends_with(".trycloudflare.com"))
+    {
+        return Some(normalized);
+    }
+
+    if let Some(dir_origin) = extract_url_origin(directory_url) {
+        if normalized == dir_origin {
+            return Some(normalized);
+        }
+    }
+    if let Some(custom_origin) = extract_url_origin(custom_remote_url) {
+        if normalized == custom_origin {
+            return Some(normalized);
+        }
+    }
+
+    if allow_lan && is_lan_or_tailscale_host(&host) {
+        return Some(normalized);
+    }
+
+    None
+}
+
+fn cors_header_block(cors_origin: Option<&str>) -> String {
+    match cors_origin {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\n\
+             Vary: Origin\r\n"
+        ),
+        None => "Vary: Origin\r\n".to_string(),
+    }
+}
+
+pub fn write_cors_preflight(stream: &mut TcpStream, cors_origin: Option<&str>) {
+    let Some(origin) = cors_origin else {
+        write_error(stream, 403, "Origin not allowed", None);
+        return;
+    };
+    let resp = format!(
+        "HTTP/1.1 204 No Content\r\n\
+         Access-Control-Allow-Origin: {origin}\r\n\
+         Vary: Origin\r\n\
+         Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Authorization, Content-Type, Range\r\n\
+         Access-Control-Max-Age: 86400\r\n\
+         Content-Length: 0\r\n\
+         Connection: close\r\n\r\n"
     );
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
 }
 
-pub fn write_json(stream: &mut TcpStream, status: u16, body: &serde_json::Value) {
+pub fn write_json(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &serde_json::Value,
+    cors_origin: Option<&str>,
+) {
     let payload = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_string());
     let reason = status_reason(status);
+    let cors = cors_header_block(cors_origin);
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json; charset=utf-8\r\n\
-         Access-Control-Allow-Origin: *\r\n\
+         {cors}\
          Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
          Cache-Control: no-store\r\n\
          Content-Length: {}\r\n\
@@ -153,18 +254,32 @@ pub fn write_json(stream: &mut TcpStream, status: u16, body: &serde_json::Value)
     let _ = stream.flush();
 }
 
-pub fn write_error(stream: &mut TcpStream, status: u16, message: &str) {
-    write_json(stream, status, &serde_json::json!({ "ok": false, "error": message }));
+pub fn write_error(
+    stream: &mut TcpStream,
+    status: u16,
+    message: &str,
+    cors_origin: Option<&str>,
+) {
+    write_json(
+        stream,
+        status,
+        &serde_json::json!({ "ok": false, "error": message }),
+        cors_origin,
+    );
 }
 
-pub fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {
-    let head = concat!(
-        "HTTP/1.1 200 OK\r\n",
-        "Content-Type: text/event-stream; charset=utf-8\r\n",
-        "Cache-Control: no-cache\r\n",
-        "Connection: keep-alive\r\n",
-        "X-Accel-Buffering: no\r\n",
-        "Access-Control-Allow-Origin: *\r\n\r\n"
+pub fn write_sse_headers(
+    stream: &mut TcpStream,
+    cors_origin: Option<&str>,
+) -> std::io::Result<()> {
+    let cors = cors_header_block(cors_origin);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/event-stream; charset=utf-8\r\n\
+         Cache-Control: no-cache\r\n\
+         Connection: keep-alive\r\n\
+         X-Accel-Buffering: no\r\n\
+         {cors}\r\n"
     );
     stream.write_all(head.as_bytes())?;
     stream.flush()
@@ -181,13 +296,15 @@ pub fn write_file_response(
     path: &Path,
     range_header: Option<&str>,
     as_download: bool,
+    cors_origin: Option<&str>,
 ) {
     let Ok(bytes) = std::fs::read(path) else {
-        write_error(stream, 404, "File not found");
+        write_error(stream, 404, "File not found", cors_origin);
         return;
     };
     let total = bytes.len();
     let mime = guess_mime_type(path);
+    let cors = cors_header_block(cors_origin);
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -208,7 +325,7 @@ pub fn write_file_response(
                  Content-Disposition: {disp}\r\n\
                  Accept-Ranges: bytes\r\n\
                  Content-Range: bytes {start}-{end}/{total}\r\n\
-                 Access-Control-Allow-Origin: *\r\n\
+                 {cors}\
                  Content-Length: {}\r\n\
                  Connection: close\r\n\r\n",
                 slice.len()
@@ -225,7 +342,7 @@ pub fn write_file_response(
          Content-Type: {mime}\r\n\
          Content-Disposition: {disp}\r\n\
          Accept-Ranges: bytes\r\n\
-         Access-Control-Allow-Origin: *\r\n\
+         {cors}\
          Content-Length: {total}\r\n\
          Connection: close\r\n\r\n"
     );

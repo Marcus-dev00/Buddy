@@ -331,42 +331,21 @@ export function ModelProfilesSection({
   return (
     <div className="flex-1 flex flex-col justify-between min-h-0 gap-1.5">
       <div className="flex-1 overflow-y-auto pr-0.5 space-y-2 min-h-0">
-        {/* Chat / Watch Role Selectors */}
-        <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-2.5 grid grid-cols-2 gap-2">
-          <div className="space-y-1">
-            <label className="text-[10px] text-white/55 flex items-center gap-1">
-              <MessageSquare className="w-2.5 h-2.5 text-sky-300" />
-              <span className="truncate">{s.roleChatModel}</span>
-            </label>
-            <DarkSelect
-              compact
-              value={activeChatId}
-              options={profiles.map((p) => ({
-                id: p.id,
-                label: `${p.name || p.model_id}`,
-              }))}
-              onChange={(id) => void handleRoleChange(id, null)}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[10px] text-white/55 flex items-center gap-1">
-              <Eye className="w-2.5 h-2.5 text-rose-300" />
-              <span className="truncate">{s.roleWatchModel}</span>
-            </label>
-            <DarkSelect
-              compact
-              value={activeWatchId || "follow_chat"}
-              options={[
-                { id: "follow_chat", label: s.followChat },
-                ...profiles.map((p) => ({
-                  id: p.id,
-                  label: `${p.name || p.model_id}${p.supports_vision ? "" : " (Text)"}`,
-                })),
-              ]}
-              onChange={(id) => void handleRoleChange(null, id)}
-            />
-          </div>
+        {/* Active Model Selector */}
+        <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-2.5 space-y-1">
+          <label className="text-[10px] text-white/55 flex items-center gap-1">
+            <MessageSquare className="w-2.5 h-2.5 text-sky-300" />
+            <span className="truncate">{s.roleChatModel}</span>
+          </label>
+          <DarkSelect
+            compact
+            value={activeChatId}
+            options={profiles.map((p) => ({
+              id: p.id,
+              label: `${p.name || p.model_id}`,
+            }))}
+            onChange={(id) => void handleRoleChange(id, null)}
+          />
         </div>
 
         {/* Saved Profiles Chips */}

@@ -667,7 +667,7 @@ impl SettingsManager {
 
             let cipher =
                 std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-            let _ = LocalFree(windows::Win32::Foundation::HLOCAL(output.pbData as *mut _));
+            let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(output.pbData as *mut _)));
             let encoded = B64.encode(&cipher);
             std::fs::write(path, encoded).map_err(|e| e.to_string())?;
         }
@@ -694,7 +694,7 @@ impl SettingsManager {
             }
             let plain =
                 std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-            let _ = LocalFree(windows::Win32::Foundation::HLOCAL(output.pbData as *mut _));
+            let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(output.pbData as *mut _)));
             String::from_utf8(plain).ok()
         }
     }
@@ -727,7 +727,7 @@ fn remove_legacy_run_key() {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_WRITE,
             &mut hkey,
         )
@@ -750,7 +750,7 @@ fn write_legacy_run_key(exe_path: &Path) -> Result<(), String> {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_WRITE,
             &mut hkey,
         )
@@ -760,7 +760,7 @@ fn write_legacy_run_key(exe_path: &Path) -> Result<(), String> {
         let cmd = format!("\"{}\"", exe_path.to_string_lossy());
         let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
         let byte_slice = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-        let res = RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(byte_slice));
+        let res = RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), Some(0), REG_SZ, Some(byte_slice));
         let _ = RegCloseKey(hkey);
         res.ok().map_err(|e| format!("Write Run registry failed: {e}"))
     }

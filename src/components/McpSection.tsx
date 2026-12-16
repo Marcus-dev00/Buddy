@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import {
   ChevronDown,
   Code2,
@@ -65,7 +66,7 @@ export function McpSection({
   useEffect(() => {
     void invoke<McpServerStatus[]>("list_mcp_servers")
       .then(onRefreshServers)
-      .catch(() => {});
+      .catch(onUiError("mcp"));
   }, []);
 
   const handleSaveForm = async (e: React.FormEvent) => {

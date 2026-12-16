@@ -136,7 +136,7 @@ fn render_pin_layered(hwnd: HWND, st: &PinWindowState) {
         };
 
         let hdc_screen = GetDC(None);
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
 
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -152,7 +152,7 @@ fn render_pin_layered(hwnd: HWND, st: &PinWindowState) {
         };
 
         let mut bits_ptr: *mut c_void = std::ptr::null_mut();
-        let Ok(hbm) = CreateDIBSection(hdc_screen, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) else {
+        let Ok(hbm) = CreateDIBSection(Some(hdc_screen), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) else {
             let _ = DeleteDC(hdc_mem);
             ReleaseDC(None, hdc_screen);
             return;
@@ -183,7 +183,7 @@ fn render_pin_layered(hwnd: HWND, st: &PinWindowState) {
             }
         }
 
-        let old_bm = SelectObject(hdc_mem, hbm);
+        let old_bm = SelectObject(hdc_mem, hbm.into());
         let pt_src = POINT { x: 0, y: 0 };
         let sz = SIZE {
             cx: target_w,
@@ -198,7 +198,7 @@ fn render_pin_layered(hwnd: HWND, st: &PinWindowState) {
 
         let _ = SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            Some(HWND_TOPMOST),
             0,
             0,
             target_w,
@@ -207,10 +207,10 @@ fn render_pin_layered(hwnd: HWND, st: &PinWindowState) {
         );
         let _ = UpdateLayeredWindow(
             hwnd,
-            hdc_screen,
+            Some(hdc_screen),
             None,
             Some(&sz),
-            hdc_mem,
+            Some(hdc_mem),
             Some(&pt_src),
             COLORREF(0),
             Some(&blend),
@@ -218,7 +218,7 @@ fn render_pin_layered(hwnd: HWND, st: &PinWindowState) {
         );
 
         SelectObject(hdc_mem, old_bm);
-        let _ = DeleteObject(hbm);
+        let _ = DeleteObject(hbm.into());
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
     }
@@ -234,7 +234,7 @@ unsafe extern "system" fn pin_wnd_proc(
     match msg {
         WM_LBUTTONDOWN => {
             let _ = ReleaseCapture();
-            SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK | WM_RBUTTONUP => {
@@ -340,7 +340,7 @@ pub fn pin_image_to_screen(source: &str) -> Result<(), String> {
                 h,
                 None,
                 None,
-                hinst,
+                Some(hinst.into()),
                 None,
             )
             .unwrap_or_default();
@@ -373,7 +373,7 @@ pub fn close_all_pins() {
     if let Ok(list) = ACTIVE_PINS.lock() {
         for &raw in list.iter() {
             unsafe {
-                let _ = PostMessageW(HWND(raw as *mut c_void), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
     }
@@ -404,7 +404,7 @@ unsafe extern "system" fn picker_wnd_proc(
                 let st = &mut *ptr;
                 st.cursor_x = (lparam.0 & 0xffff) as i16 as i32;
                 st.cursor_y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             LRESULT(0)
         }
@@ -414,9 +414,9 @@ unsafe extern "system" fn picker_wnd_proc(
             let hdc = windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps);
             if !ptr.is_null() {
                 let st = &*ptr;
-                let hdc_buf = CreateCompatibleDC(hdc);
+                let hdc_buf = CreateCompatibleDC(Some(hdc));
                 let hbm_buf = CreateCompatibleBitmap(hdc, st.vw, st.vh);
-                let old_buf = SelectObject(hdc_buf, hbm_buf);
+                let old_buf = SelectObject(hdc_buf, hbm_buf.into());
 
                 let bmi = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
@@ -455,13 +455,13 @@ unsafe extern "system" fn picker_wnd_proc(
 
                 let dark_brush: HBRUSH = CreateSolidBrush(COLORREF(0x00120F0E));
                 let border_pen: HPEN = CreatePen(PS_SOLID, 1, COLORREF(0x0055504E));
-                let old_br = SelectObject(hdc_buf, dark_brush);
-                let old_pen = SelectObject(hdc_buf, border_pen);
+                let old_br = SelectObject(hdc_buf, dark_brush.into());
+                let old_pen = SelectObject(hdc_buf, border_pen.into());
                 let _ = Rectangle(hdc_buf, hx, hy, hx + hud_w, hy + hud_h);
                 SelectObject(hdc_buf, old_br);
                 SelectObject(hdc_buf, old_pen);
-                let _ = DeleteObject(dark_brush);
-                let _ = DeleteObject(border_pen);
+                let _ = DeleteObject(dark_brush.into());
+                let _ = DeleteObject(border_pen.into());
 
                 let zoom_box = 114;
                 let _ = StretchBlt(
@@ -470,7 +470,7 @@ unsafe extern "system" fn picker_wnd_proc(
                     hy + 9,
                     zoom_box,
                     zoom_box,
-                    hdc_buf,
+                    Some(hdc_buf),
                     (cx - 5).max(0),
                     (cy - 5).max(0),
                     11,
@@ -480,7 +480,7 @@ unsafe extern "system" fn picker_wnd_proc(
 
                 // Crosshair center pixel indicator inside zoom box
                 let mid_pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FFFFFF));
-                let op2 = SelectObject(hdc_buf, mid_pen);
+                let op2 = SelectObject(hdc_buf, mid_pen.into());
                 let px_box = hx + 9 + (zoom_box / 2) - 5;
                 let py_box = hy + 9 + (zoom_box / 2) - 5;
                 let null_br = windows::Win32::Graphics::Gdi::GetStockObject(
@@ -490,7 +490,7 @@ unsafe extern "system" fn picker_wnd_proc(
                 let _ = Rectangle(hdc_buf, px_box, py_box, px_box + 10, py_box + 10);
                 SelectObject(hdc_buf, ob2);
                 SelectObject(hdc_buf, op2);
-                let _ = DeleteObject(mid_pen);
+                let _ = DeleteObject(mid_pen.into());
 
                 // Sample RGB at exact cursor pixel
                 let idx = ((cy as usize) * (st.vw as usize) + (cx as usize)) * 4;
@@ -510,7 +510,7 @@ unsafe extern "system" fn picker_wnd_proc(
                     },
                     sw_brush,
                 );
-                let _ = DeleteObject(sw_brush);
+                let _ = DeleteObject(sw_brush.into());
 
                 SetBkMode(hdc_buf, TRANSPARENT);
                 SetTextColor(hdc_buf, COLORREF(0x00FFFFFF));
@@ -519,9 +519,9 @@ unsafe extern "system" fn picker_wnd_proc(
                     .collect();
                 let _ = TextOutW(hdc_buf, hx + 32, hy + 129, &label);
 
-                let _ = BitBlt(hdc, 0, 0, st.vw, st.vh, hdc_buf, 0, 0, SRCCOPY);
+                let _ = BitBlt(hdc, 0, 0, st.vw, st.vh, Some(hdc_buf), 0, 0, SRCCOPY);
                 SelectObject(hdc_buf, old_buf);
-                let _ = DeleteObject(hbm_buf);
+                let _ = DeleteObject(hbm_buf.into());
                 let _ = DeleteDC(hdc_buf);
             }
             let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
@@ -581,10 +581,10 @@ pub fn start_screen_color_picker(app: AppHandle, guard: Arc<SelfCopyGuard>) -> R
             }
 
             let hdc_screen = GetDC(None);
-            let hdc_mem = CreateCompatibleDC(hdc_screen);
+            let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
             let hbm = CreateCompatibleBitmap(hdc_screen, vw, vh);
-            let old = SelectObject(hdc_mem, hbm);
-            let blt_ok = BitBlt(hdc_mem, 0, 0, vw, vh, hdc_screen, vx, vy, SRCCOPY).is_ok();
+            let old = SelectObject(hdc_mem, hbm.into());
+            let blt_ok = BitBlt(hdc_mem, 0, 0, vw, vh, Some(hdc_screen), vx, vy, SRCCOPY).is_ok();
 
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -611,7 +611,7 @@ pub fn start_screen_color_picker(app: AppHandle, guard: Arc<SelfCopyGuard>) -> R
                 );
             }
             SelectObject(hdc_mem, old);
-            let _ = DeleteObject(hbm);
+            let _ = DeleteObject(hbm.into());
             let _ = DeleteDC(hdc_mem);
             ReleaseDC(None, hdc_screen);
             if !blt_ok {
@@ -654,7 +654,7 @@ pub fn start_screen_color_picker(app: AppHandle, guard: Arc<SelfCopyGuard>) -> R
                 vh,
                 None,
                 None,
-                hinst,
+                Some(hinst.into()),
                 None,
             )
             .unwrap_or_default();
@@ -664,7 +664,7 @@ pub fn start_screen_color_picker(app: AppHandle, guard: Arc<SelfCopyGuard>) -> R
                 return;
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_NOZORDER);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), vx, vy, vw, vh, SWP_NOZORDER);
 
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {

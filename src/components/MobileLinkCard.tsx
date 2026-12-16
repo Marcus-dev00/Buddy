@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import { listen } from "@tauri-apps/api/event";
 import QRCode from "qrcode";
 import {
@@ -58,7 +59,7 @@ export function MobileLinkCard({
   useEffect(() => {
     void invoke<MobileBridgeStatus>("get_mobile_bridge_status")
       .then(syncFromStatus)
-      .catch(() => {});
+      .catch(onUiError("mobile"));
     const unlisten = listen<MobileBridgeStatus>("buddy://mobile-bridge-status", (ev) => {
       if (ev.payload) {
         setSt(ev.payload);
@@ -80,7 +81,7 @@ export function MobileLinkCard({
       .then((url) => {
         if (!cancelled) setDlQrDataUrl(url);
       })
-      .catch(() => {});
+      .catch(onUiError("mobile"));
     return () => {
       cancelled = true;
     };
@@ -101,7 +102,7 @@ export function MobileLinkCard({
       .then((url) => {
         if (!cancelled) setQrDataUrl(url);
       })
-      .catch(() => {});
+      .catch(onUiError("mobile"));
     return () => {
       cancelled = true;
     };
@@ -113,6 +114,16 @@ export function MobileLinkCard({
       const next = await invoke<MobileBridgeStatus>("set_mobile_bridge_enabled", { enabled });
       setSt(next);
       if (next.running) setQrTab("pair");
+    } catch (e) {
+      setErrMsg(String(e));
+    }
+  };
+
+  const handleToggleAllowLan = async (allowLan: boolean) => {
+    setErrMsg(null);
+    try {
+      const next = await invoke<MobileBridgeStatus>("set_mobile_allow_lan", { allowLan });
+      setSt(next);
     } catch (e) {
       setErrMsg(String(e));
     }
@@ -194,6 +205,32 @@ export function MobileLinkCard({
           <ToggleSwitch
             checked={Boolean(st?.enabled)}
             onChange={(v) => void handleToggleBridge(v)}
+          />
+        </div>
+
+        {/* LAN / Tailscale bind scope (defaults to 127.0.0.1 loopback for least exposure) */}
+        <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-medium text-white/85 flex items-center gap-1.5">
+              <Wifi className="w-3 h-3 text-sky-300 shrink-0" />
+              <span>{isZh ? "允许局域网 / Tailscale 直连" : "Allow LAN / Tailscale Access"}</span>
+              <span className="font-mono text-[9px] text-white/40">
+                ({st?.allow_lan ? "0.0.0.0" : "127.0.0.1"})
+              </span>
+            </div>
+            <div className="text-[9.5px] text-white/45 truncate">
+              {st?.allow_lan
+                ? isZh
+                  ? "已监听局域网网卡，可同 Wi-Fi 或 Tailscale 直连"
+                  : "Listening on LAN/Tailscale interfaces for direct local pairing"
+                : isZh
+                ? "默认仅绑定本机 127.0.0.1（推荐配合上方 Cloudflare 远程隧道使用）"
+                : "Loopback-only by default (use Cloudflare Tunnel above, or enable for Wi-Fi LAN)"}
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={Boolean(st?.allow_lan)}
+            onChange={(v) => void handleToggleAllowLan(v)}
           />
         </div>
 
@@ -348,7 +385,7 @@ export function MobileLinkCard({
                 <button
                   type="button"
                   onClick={() => {
-                    void invoke("open_external_url", { url: downloadSiteUrl }).catch(() => {});
+                    void invoke("open_external_url", { url: downloadSiteUrl }).catch(onUiError("mobile"));
                   }}
                   className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-[10px] text-white/85 inline-flex items-center gap-1 transition"
                 >

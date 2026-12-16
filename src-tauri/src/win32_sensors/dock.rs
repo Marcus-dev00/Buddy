@@ -138,7 +138,7 @@ pub fn set_no_activate(window: &tauri::WebviewWindow, enable: bool) {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -173,7 +173,7 @@ pub fn set_main_capture_excluded(window: &tauri::WebviewWindow, exclude: bool) {
 #[cfg(windows)]
 pub fn get_window_visible_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return None;
         }
         let mut rect = RECT::default();
@@ -266,7 +266,7 @@ fn move_window_fast(window: &tauri::WebviewWindow, x: i32, y: i32) {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                Some(HWND_TOPMOST),
                 x,
                 y,
                 0,
@@ -300,7 +300,7 @@ pub fn set_window_topmost(window: &tauri::WebviewWindow, topmost: bool) {
     if let Some(hwnd) = to_hwnd(window) {
         unsafe {
             let z = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            let _ = SetWindowPos(hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     } else {
         let _ = window.set_always_on_top(topmost);
@@ -373,7 +373,7 @@ pub fn apply_window_layout(
         let wd_opt = state.window_dock.lock().ok().and_then(|g| g.clone());
         if let Some(anchor) = wd_opt {
             let target_hwnd = HWND(anchor.target_hwnd as *mut c_void);
-            if unsafe { IsWindow(target_hwnd).as_bool() } {
+            if unsafe { IsWindow(Some(target_hwnd)).as_bool() } {
                 if unsafe { IsIconic(target_hwnd).as_bool() } {
                     // Target window is minimized: park Buddy cleanly at Top Center of the screen to wait!
                     let prev_edge = state.get_dock_edge();

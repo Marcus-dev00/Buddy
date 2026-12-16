@@ -19,6 +19,18 @@ export interface ThinkingStepCopy {
   descZh: string;
 }
 
+export type ThinkingStepOverrideKey =
+  | "minimal_gemini"
+  | "gpt5_minimal"
+  | "mimo_binary";
+
+export interface ThinkingCapabilityDto {
+  levels: string[];
+  is_native: boolean;
+  family_name: string;
+  step_override?: string | null;
+}
+
 export interface ModelThinkingCapability {
   levels: ThinkingLevel[];
   isNative: boolean;
@@ -34,86 +46,18 @@ export const ALL_THINKING_LEVELS: ThinkingLevel[] = [
   "max",
 ];
 
+export const DEFAULT_THINKING_CAPABILITY: ModelThinkingCapability = {
+  levels: ALL_THINKING_LEVELS,
+  isNative: false,
+  familyName: "Prompt",
+};
+
 export function normalizeThinkingLevel(raw: unknown): ThinkingLevel {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (s === "off" || s === "low" || s === "high" || s === "max") {
     return s;
   }
   return "medium";
-}
-
-function classifyProtocol(apiProvider: string, baseUrl: string) {
-  const cleanUrl = baseUrl.trim().replace(/\/+$/, "").toLowerCase();
-  const isAnthropic = apiProvider === "anthropic" || cleanUrl.includes("anthropic.com");
-  const isGemini =
-    apiProvider === "gemini" ||
-    (cleanUrl.includes("generativelanguage.googleapis.com") && !cleanUrl.includes("/openai"));
-  return { isAnthropic, isGemini, cleanUrl };
-}
-
-function stripVendorPrefix(modelLower: string): string {
-  const trimmed = modelLower.trim().replace(/^models\//, "");
-  const slashIdx = trimmed.lastIndexOf("/");
-  return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
-}
-
-function parseClaudeVersion(modelLower: string): [number, number] | null {
-  const m = stripVendorPrefix(modelLower);
-  if (
-    !m.includes("claude") &&
-    !m.includes("opus") &&
-    !m.includes("sonnet") &&
-    !m.includes("haiku")
-  ) {
-    return null;
-  }
-  const tokens = m.split(/[^a-z0-9]+/).filter(Boolean);
-  for (let i = 0; i < tokens.length; i++) {
-    const major = Number(tokens[i]);
-    if (!Number.isInteger(major) || major < 3 || major > 9) continue;
-    const next = i + 1 < tokens.length ? Number(tokens[i + 1]) : NaN;
-    const minor = Number.isInteger(next) && next >= 0 && next <= 20 ? next : 0;
-    return [major, minor];
-  }
-  return null;
-}
-
-function hasGeminiGen3Plus(modelLower: string): boolean {
-  const m = stripVendorPrefix(modelLower);
-  return (
-    m.includes("gemini-3") ||
-    m.includes("gemini3") ||
-    m.includes("gemini-4") ||
-    m.includes("gemini4")
-  );
-}
-
-function parseGpt5Minor(modelLower: string): { minor: number; isPro: boolean } | null {
-  const m = stripVendorPrefix(modelLower);
-  const idx = m.indexOf("gpt-5");
-  if (idx < 0) return null;
-  const rest = m.slice(idx + "gpt-5".length);
-  if (rest.startsWith(".")) {
-    const match = rest.slice(1).match(/^(\d+)/);
-    return { minor: match ? Number(match[1]) : 0, isPro: m.includes("-pro") };
-  }
-  if (rest === "" || rest.startsWith("-")) {
-    return { minor: 0, isPro: m.includes("-pro") };
-  }
-  return null;
-}
-
-function isOpenAiOSeries(modelLower: string): boolean {
-  const m = stripVendorPrefix(modelLower);
-  if (m === "o1-mini" || m === "o1-preview") return false;
-  return (
-    m === "o1" ||
-    m.startsWith("o1-") ||
-    m === "o3" ||
-    m.startsWith("o3-") ||
-    m === "o4" ||
-    m.startsWith("o4-")
-  );
 }
 
 const MINIMAL_GEMINI_OVERRIDE: Partial<Record<ThinkingLevel, ThinkingStepCopy>> = {
@@ -155,177 +99,36 @@ const MIMO_BINARY_OVERRIDE: Partial<Record<ThinkingLevel, ThinkingStepCopy>> = {
   },
 };
 
+const STEP_OVERRIDE_MAP: Record<
+  ThinkingStepOverrideKey,
+  Partial<Record<ThinkingLevel, ThinkingStepCopy>>
+> = {
+  minimal_gemini: MINIMAL_GEMINI_OVERRIDE,
+  gpt5_minimal: GPT5_MINIMAL_OVERRIDE,
+  mimo_binary: MIMO_BINARY_OVERRIDE,
+};
+
 /**
- * Infers native reasoning levels and UI metadata for the active LLM profile.
- * Must stay aligned with `infer_thinking_capability` in `src-tauri/src/ai_client.rs`.
+ * Hydrates a capability DTO produced by the single-source-of-truth Rust backend
+ * (`src-tauri/src/thinking.rs::describe_thinking_capability`) with localized UI step labels.
  */
-export function getModelThinkingCapability(
-  model?: Pick<ModelProfile, "api_provider" | "base_url" | "model_id" | "thinking_mode"> | null
+export function hydrateThinkingCapability(
+  dto?: ThinkingCapabilityDto | null
 ): ModelThinkingCapability {
-  const modeOverride = normalizeThinkingMode(model?.thinking_mode);
-  if (modeOverride === "prompt") {
-    return {
-      levels: ALL_THINKING_LEVELS,
-      isNative: false,
-      familyName: "Prompt",
-    };
+  if (!dto) {
+    return DEFAULT_THINKING_CAPABILITY;
   }
-
-  const auto = inferAutoCapability(model);
-  if (modeOverride === "native" && !auto.isNative) {
-    const apiProvider = model?.api_provider ?? "openai";
-    const baseUrl = model?.base_url ?? "";
-    const { isAnthropic, isGemini } = classifyProtocol(apiProvider, baseUrl);
-    if (isGemini) {
-      return {
-        levels: ["off", "low", "medium", "high"],
-        isNative: true,
-        familyName: "Gemini (Native)",
-        stepOverrides: MINIMAL_GEMINI_OVERRIDE,
-      };
-    }
-    if (isAnthropic) {
-      return {
-        levels: ALL_THINKING_LEVELS,
-        isNative: true,
-        familyName: "Claude (Native)",
-      };
-    }
-    return {
-      levels: ["off", "low", "medium", "high"],
-      isNative: true,
-      familyName: "OpenAI (Native)",
-      stepOverrides: GPT5_MINIMAL_OVERRIDE,
-    };
-  }
-  return auto;
-}
-
-function inferAutoCapability(
-  model?: Pick<ModelProfile, "api_provider" | "base_url" | "model_id"> | null
-): ModelThinkingCapability {
-  const apiProvider = model?.api_provider ?? "openai";
-  const baseUrl = model?.base_url ?? "";
-  const modelId = model?.model_id ?? "";
-  const { isAnthropic, isGemini, cleanUrl } = classifyProtocol(apiProvider, baseUrl);
-  const modelLower = modelId.trim().toLowerCase();
-  const modelShort = stripVendorPrefix(modelLower);
-
-  if (isGemini) {
-    if (hasGeminiGen3Plus(modelLower)) {
-      if (modelShort.includes("pro")) {
-        return {
-          levels: ["low", "medium", "high"],
-          isNative: true,
-          familyName: "Gemini 3+ Pro",
-        };
-      }
-      return {
-        levels: ["off", "low", "medium", "high"],
-        isNative: true,
-        familyName: "Gemini 3/3.5",
-        stepOverrides: MINIMAL_GEMINI_OVERRIDE,
-      };
-    }
-    if (modelShort.includes("2.5") || modelShort.includes("thinking")) {
-      const isPro = modelShort.includes("pro");
-      return {
-        levels: isPro
-          ? ["low", "medium", "high", "max"]
-          : ["off", "low", "medium", "high", "max"],
-        isNative: true,
-        familyName: isPro ? "Gemini 2.5 Pro" : "Gemini 2.5",
-      };
-    }
-    return {
-      levels: ALL_THINKING_LEVELS,
-      isNative: false,
-      familyName: "Gemini (Prompt)",
-    };
-  }
-
-  if (isAnthropic) {
-    const ver = parseClaudeVersion(modelLower);
-    if (ver) {
-      const [major, minor] = ver;
-      if (major > 4 || (major === 4 && minor >= 7)) {
-        return {
-          levels: ALL_THINKING_LEVELS,
-          isNative: true,
-          familyName: "Claude Adaptive",
-        };
-      }
-      if (major > 3 || (major === 3 && minor >= 7)) {
-        return {
-          levels: ALL_THINKING_LEVELS,
-          isNative: true,
-          familyName: "Claude Thinking",
-        };
-      }
-    }
-    return {
-      levels: ALL_THINKING_LEVELS,
-      isNative: false,
-      familyName: "Claude (Prompt)",
-    };
-  }
-
-  if (cleanUrl.includes("xiaomimimo.com") || modelShort.startsWith("mimo")) {
-    return {
-      levels: ["off", "high"],
-      isNative: true,
-      familyName: "MiMo",
-      stepOverrides: MIMO_BINARY_OVERRIDE,
-    };
-  }
-
-  if (cleanUrl.includes("deepseek.com") || modelShort.startsWith("deepseek")) {
-    const isReasoner = modelShort.includes("reasoner") || modelShort.includes("r1");
-    if (cleanUrl.includes("deepseek.com")) {
-      return isReasoner
-        ? {
-            levels: ["low", "high", "max"],
-            isNative: true,
-            familyName: "DeepSeek Reasoner",
-          }
-        : {
-            levels: ["off", "low", "high", "max"],
-            isNative: true,
-            familyName: "DeepSeek",
-          };
-    }
-    return {
-      levels: isReasoner ? ["low", "medium", "high", "max"] : ALL_THINKING_LEVELS,
-      isNative: false,
-      familyName: "DeepSeek (Prompt)",
-    };
-  }
-
-  if (isOpenAiOSeries(modelLower)) {
-    return {
-      levels: ["low", "medium", "high"],
-      isNative: true,
-      familyName: "OpenAI Reasoning",
-    };
-  }
-
-  const gpt5 = parseGpt5Minor(modelLower);
-  if (gpt5) {
-    const supportsXhigh = gpt5.minor >= 2 || gpt5.isPro;
-    return {
-      levels: supportsXhigh
-        ? ALL_THINKING_LEVELS
-        : ["off", "low", "medium", "high"],
-      isNative: true,
-      familyName: "GPT-5",
-      stepOverrides: GPT5_MINIMAL_OVERRIDE,
-    };
-  }
-
+  const levels = dto.levels
+    .map((l) => l.trim().toLowerCase())
+    .filter((l): l is ThinkingLevel =>
+      ALL_THINKING_LEVELS.includes(l as ThinkingLevel)
+    );
+  const overrideKey = dto.step_override as ThinkingStepOverrideKey | undefined;
   return {
-    levels: ALL_THINKING_LEVELS,
-    isNative: false,
-    familyName: "Prompt",
+    levels: levels.length > 0 ? levels : ALL_THINKING_LEVELS,
+    isNative: Boolean(dto.is_native),
+    familyName: dto.family_name || "Prompt",
+    stepOverrides: overrideKey ? STEP_OVERRIDE_MAP[overrideKey] : undefined,
   };
 }
 

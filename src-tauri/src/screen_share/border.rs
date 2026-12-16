@@ -95,7 +95,7 @@ pub(super) fn spawn_border_overlay_thread(desired: Arc<Mutex<BorderSpec>>) {
             // Sample live target_hwnd rect directly on this GUI thread at up to 140Hz so the border stays locked to drags.
             if cur.visible && cur.is_window_mode && cur.target_hwnd != 0 {
                 let th = HWND(cur.target_hwnd as *mut c_void);
-                if !IsWindow(th).as_bool() || IsIconic(th).as_bool() {
+                if !IsWindow(Some(th)).as_bool() || IsIconic(th).as_bool() {
                     cur.visible = false;
                 } else if let Some(vr) = get_window_visible_rect(th) {
                     cur.rect = vr;
@@ -146,7 +146,7 @@ unsafe fn ensure_border_overlay_hwnd(
     class_name: &[u16],
 ) -> Option<HWND> {
     if let Some(h) = *slot {
-        if !h.0.is_null() && IsWindow(h).as_bool() {
+        if !h.0.is_null() && IsWindow(Some(h)).as_bool() {
             return Some(h);
         }
     }
@@ -166,7 +166,7 @@ unsafe fn ensure_border_overlay_hwnd(
         10,
         None,
         None,
-        hinst,
+        Some(hinst),
         None,
     ) else {
         return None;
@@ -212,7 +212,7 @@ unsafe fn apply_border_overlay(
         // Synchronous translation on this overlay's owning GUI thread keeps drags locked with zero async drops.
         let _ = SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            Some(HWND_TOPMOST),
             x,
             y,
             0,
@@ -228,7 +228,7 @@ unsafe fn apply_border_overlay(
     }
     let _ = SetWindowPos(
         hwnd,
-        HWND_TOPMOST,
+        Some(HWND_TOPMOST),
         0,
         0,
         0,
@@ -286,7 +286,7 @@ unsafe fn paint_hollow_border(
     alpha_scale: f32,
 ) {
     let hdc_screen = GetDC(None);
-    let hdc_mem = CreateCompatibleDC(hdc_screen);
+    let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -300,7 +300,7 @@ unsafe fn paint_hollow_border(
         ..Default::default()
     };
     let mut bits_ptr: *mut c_void = std::ptr::null_mut();
-    let Ok(hbm) = CreateDIBSection(hdc_mem, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) else {
+    let Ok(hbm) = CreateDIBSection(Some(hdc_mem), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) else {
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
         return;
@@ -345,7 +345,7 @@ unsafe fn paint_hollow_border(
         }
     }
 
-    let old = SelectObject(hdc_mem, hbm);
+    let old = SelectObject(hdc_mem, hbm.into());
     let pt_src = POINT { x: 0, y: 0 };
     let pt_dst = POINT { x: wx, y: wy };
     let size = SIZE { cx: w, cy: h };
@@ -358,10 +358,10 @@ unsafe fn paint_hollow_border(
 
     let _ = UpdateLayeredWindow(
         hwnd,
-        hdc_screen,
+        Some(hdc_screen),
         Some(&pt_dst),
         Some(&size),
-        hdc_mem,
+        Some(hdc_mem),
         Some(&pt_src),
         COLORREF(0),
         Some(&blend),
@@ -369,7 +369,7 @@ unsafe fn paint_hollow_border(
     );
 
     SelectObject(hdc_mem, old);
-    let _ = DeleteObject(hbm);
+    let _ = DeleteObject(hbm.into());
     let _ = DeleteDC(hdc_mem);
     ReleaseDC(None, hdc_screen);
 }

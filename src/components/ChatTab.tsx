@@ -11,12 +11,9 @@ import {
   ImageDown,
   Loader2,
   Lock,
-  Monitor,
   Music,
   Paperclip,
-  Pause,
   Pin,
-  Play,
   Plus,
   ScanText,
   Shield,
@@ -25,10 +22,10 @@ import {
   X,
 } from "lucide-react";
 import { getStrings } from "../i18n";
+import { onUiError } from "../utils/log";
 import { ChatHistoryDrawer } from "./ChatHistoryDrawer";
 import { BrowserWatchCard } from "./BrowserWatchCard";
 import { AttachmentIcon, ChatMessageItem } from "./ChatMessageItem";
-import { ScreenSharePanel } from "./ScreenSharePanel";
 export { getStepDisplay, ThinkingSlider } from "./ChatSliders";
 import type {
   AgentPermissionMode,
@@ -40,9 +37,7 @@ import type {
   ChatMessage,
   ConversationSummary,
   MemoryItem,
-  ModelProfile,
   PluginProgressPayload,
-  ShareStatePayload,
   SkillInfo,
   ThinkingLevel,
   UiLang,
@@ -87,14 +82,8 @@ interface ChatTabProps {
   onQuickOcr?: (source: string) => void;
   onQuickDownloadUrl?: (url: string, format: string) => void;
   pluginProgress?: Record<string, PluginProgressPayload>;
-  shareState?: ShareStatePayload | null;
   browserState?: BrowserStatePayload | null;
   browserPreview?: BrowserPreviewPayload | null;
-  modelProfiles?: ModelProfile[];
-  activeChatProfileId?: string;
-  activeModelName?: string;
-  onSelectChatModel?: (profileId: string) => void;
-  defaultWatchProfileId?: string;
 }
 
 export function memoryToAttachment(m: MemoryItem): AttachmentPayload {
@@ -153,14 +142,10 @@ export default function ChatTab({
   onQuickOcr,
   onQuickDownloadUrl,
   pluginProgress = {},
-  shareState = null,
   browserState = null,
   browserPreview = null,
-  modelProfiles = [],
-  defaultWatchProfileId = "",
 }: ChatTabProps) {
   const [showHistory, setShowHistory] = useState(false);
-  const [showSharePanel, setShowSharePanel] = useState(false);
   const [showPermMenu, setShowPermMenu] = useState(false);
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>([]);
   const [activeUserIdx, setActiveUserIdx] = useState(0);
@@ -176,7 +161,7 @@ export default function ChatTab({
   const refreshBookmarks = useCallback(() => {
     void invoke<BrowserBookmark[]>("list_browser_bookmarks")
       .then(setBookmarks)
-      .catch(() => {});
+      .catch(onUiError("chat"));
   }, []);
 
   useEffect(() => {
@@ -200,13 +185,13 @@ export default function ChatTab({
     if (existing) {
       void invoke("delete_browser_bookmark", { id: existing.id })
         .then(() => setBookmarks((prev) => prev.filter((b) => b.id !== existing.id)))
-        .catch(() => {});
+        .catch(onUiError("chat"));
     } else {
       void invoke<BrowserBookmark>("add_browser_bookmark", { title, url })
         .then((created) =>
           setBookmarks((prev) => [created, ...prev.filter((b) => b.id !== created.id)])
         )
-        .catch(() => {});
+        .catch(onUiError("chat"));
     }
   };
 
@@ -225,48 +210,257 @@ export default function ChatTab({
     return () => window.removeEventListener("buddy-focus-chat-input", onFocusInput);
   }, []);
 
-  const handleOpenSharePanel = () => {
-    const next = !showSharePanel;
-    setShowSharePanel(next);
-    if (next) {
-      setShowHistory(false);
-    }
-  };
-
   const registerUserRef = useCallback((id: number, el: HTMLDivElement | null) => {
     msgRefs.current[id] = el;
   }, []);
 
+  type SlashCommandItem = {
+    id: string;
+    name: string;
+    description: string;
+    kind: "tool" | "skill";
+    badge: string;
+    instant?: boolean;
+  };
+
+  const builtinSlashTools: SlashCommandItem[] =
+    lang === "zh"
+      ? [
+          {
+            id: "snip",
+            name: "框选截图",
+            description: "立即框选屏幕区域截图并附到对话",
+            kind: "tool",
+            badge: "内置工具",
+            instant: true,
+          },
+          {
+            id: "color",
+            name: "屏幕取色",
+            description: "拾取屏幕像素颜色并自动复制 HEX",
+            kind: "tool",
+            badge: "内置工具",
+            instant: true,
+          },
+          {
+            id: "timer",
+            name: "倒计时 / 番茄钟",
+            description: "如 /timer 25m、/timer 30s 或 /timer stop",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "ocr",
+            name: "离线文字识别",
+            description: "提取已附图片中的文字（可先粘图再输入 /ocr）",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "pin",
+            name: "屏幕贴图置顶",
+            description: "将已附图片或指定图片置顶贴在屏幕最前",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "download",
+            name: "下载视频 / 音频",
+            description: "如 /download <视频链接> 下载音视频",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "pdf",
+            name: "PDF 处理",
+            description: "合并、拆分、提取文本或图片转 PDF",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "compress",
+            name: "图片压缩 / 转格式",
+            description: "压缩体积或转换 PNG / JPG / WebP",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "gif",
+            name: "视频转 GIF",
+            description: "把本地视频片段转换成 GIF 动图",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "unlock",
+            name: "排查文件占用",
+            description: "查出哪个进程锁住了某个文件或文件夹",
+            kind: "tool",
+            badge: "内置工具",
+          },
+          {
+            id: "clipboard",
+            name: "解析剪贴板",
+            description: "解析当前剪贴板里的 JSON / URL / 时间戳 / Base64",
+            kind: "tool",
+            badge: "内置工具",
+          },
+        ]
+      : [
+          {
+            id: "snip",
+            name: "Screen Snip",
+            description: "Capture a screen region and attach it to chat",
+            kind: "tool",
+            badge: "tool",
+            instant: true,
+          },
+          {
+            id: "color",
+            name: "Color Picker",
+            description: "Pick any pixel color on screen & copy HEX",
+            kind: "tool",
+            badge: "tool",
+            instant: true,
+          },
+          {
+            id: "timer",
+            name: "Countdown / Pomodoro",
+            description: "e.g. /timer 25m, /timer 30s, or /timer stop",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "ocr",
+            name: "Offline OCR",
+            description: "Extract text from an attached image",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "pin",
+            name: "Pin Image to Screen",
+            description: "Float an attached or local image always-on-top",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "download",
+            name: "Download Media",
+            description: "e.g. /download <video URL>",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "pdf",
+            name: "PDF Suite",
+            description: "Merge, split, extract text, or convert to PDF",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "compress",
+            name: "Image Optimizer",
+            description: "Compress or convert PNG / JPG / WebP images",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "gif",
+            name: "Video to GIF",
+            description: "Convert a local video clip into a GIF",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "unlock",
+            name: "File Locksmith",
+            description: "Find which process is locking a file or folder",
+            kind: "tool",
+            badge: "tool",
+          },
+          {
+            id: "clipboard",
+            name: "Parse Clipboard",
+            description: "Inspect JSON, URLs, timestamps, or Base64 in clipboard",
+            kind: "tool",
+            badge: "tool",
+          },
+        ];
+
   const enabledSkills = skills.filter((sk) => sk.enabled);
+  const allSlashItems: SlashCommandItem[] = [
+    ...builtinSlashTools,
+    ...enabledSkills.map((sk) => ({
+      id: sk.id,
+      name: sk.name,
+      description: sk.description,
+      kind: "skill" as const,
+      badge: sk.source === "builtin" ? "built-in" : "skill",
+    })),
+  ];
+
   const slashMatch = !slashDismissed ? chatInput.match(/^\/([^\s]*)$/) : null;
   const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : "";
   const slashMenuOpen = Boolean(slashMatch);
   const slashMatches = slashMenuOpen
-    ? enabledSkills.filter(
-        (sk) =>
+    ? allSlashItems.filter(
+        (item) =>
           !slashQuery ||
-          sk.id.toLowerCase().includes(slashQuery) ||
-          sk.name.toLowerCase().includes(slashQuery) ||
-          sk.description.toLowerCase().includes(slashQuery)
+          item.id.toLowerCase().includes(slashQuery) ||
+          item.name.toLowerCase().includes(slashQuery) ||
+          item.description.toLowerCase().includes(slashQuery)
       )
     : [];
 
-  // Detect any `/skill-id` explicitly typed in the draft
+  // Detect any `/skill-id` or `/tool` explicitly typed in the draft
   const activeSlashSkill = (() => {
     for (const tok of chatInput.trim().split(/\s+/)) {
       if (!tok.startsWith("/") || tok.length < 2) continue;
       const q = tok.slice(1).toLowerCase();
-      const hit = enabledSkills.find(
-        (sk) => sk.id.toLowerCase() === q || sk.name.toLowerCase() === q
+      const hit = allSlashItems.find(
+        (it) => it.id.toLowerCase() === q || it.name.toLowerCase() === q
       );
       if (hit) return hit;
     }
     return null;
   })();
 
-  const applySlashSkill = (sk: SkillInfo) => {
-    onChangeInput(`/${sk.id} `);
+  const applySlashItem = (item: SlashCommandItem) => {
     setSlashDismissed(true);
+    if (item.kind === "tool") {
+      const firstImg = attachments.find((a) => a.kind === "image" && a.file_path)?.file_path;
+      if (item.id === "snip") {
+        onChangeInput("");
+        void invoke("trigger_snip").catch(onUiError("chat"));
+        return;
+      }
+      if (item.id === "color") {
+        onChangeInput("");
+        void invoke("plugin_start_color_picker").catch(onUiError("chat"));
+        return;
+      }
+      if (item.id === "ocr" && firstImg && onQuickOcr) {
+        onChangeInput("");
+        onQuickOcr(firstImg);
+        return;
+      }
+      if (item.id === "pin" && firstImg) {
+        onChangeInput("");
+        void invoke("plugin_pin_image", { source: firstImg }).catch(onUiError("chat"));
+        return;
+      }
+      if (item.id === "clipboard") {
+        onChangeInput("");
+        onSend(
+          lang === "zh"
+            ? "请读取并帮我解析当前剪贴板里的内容（如 JSON / URL / 时间戳 / Base64 等）。"
+            : "Please read and parse my current clipboard contents (JSON, URL, timestamp, Base64, etc.)."
+        );
+        return;
+      }
+    }
+    onChangeInput(`/${item.id} `);
     window.setTimeout(() => inputRef.current?.focus(), 0);
   };
 
@@ -351,6 +545,22 @@ export default function ChatTab({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = chatInput.trim();
+    if (/^\/snip$/i.test(raw)) {
+      onChangeInput("");
+      void invoke("trigger_snip").catch(onUiError("chat"));
+      return;
+    }
+    if (/^\/color$/i.test(raw)) {
+      onChangeInput("");
+      void invoke("plugin_start_color_picker").catch(onUiError("chat"));
+      return;
+    }
+    const dlMatch = /^\/download\s+(https?:\/\/\S+)$/i.exec(raw);
+    if (dlMatch && installedPlugins.media_downloader && onQuickDownloadUrl) {
+      onChangeInput("");
+      onQuickDownloadUrl(dlMatch[1], "mp4_lossless");
+      return;
+    }
     const m = /^\/timer\s+(.+)$/i.exec(raw);
     if (m && enabledPlugins.keep_awake_timer !== false) {
       const arg = m[1].trim().toLowerCase();
@@ -395,10 +605,7 @@ export default function ChatTab({
             </span>
             <button
               type="button"
-              onClick={() => {
-                setShowSharePanel(false);
-                onNewChat();
-              }}
+              onClick={onNewChat}
               disabled={isThinking}
               title={s.newChatTip}
               className="px-2.5 py-1 rounded-full bg-white hover:bg-white/90 text-[11px] font-semibold text-black inline-flex items-center gap-1 disabled:opacity-40 transition"
@@ -412,10 +619,7 @@ export default function ChatTab({
             lang={lang}
             conversations={conversations}
             activeConversationId={activeConversationId}
-            onSelectConversation={(id) => {
-              setShowSharePanel(false);
-              onSelectConversation(id);
-            }}
+            onSelectConversation={onSelectConversation}
             onDeleteConversation={onDeleteConversation}
             onRenameConversation={onRenameConversation}
             onClose={() => {}}
@@ -438,11 +642,7 @@ export default function ChatTab({
           </div>
         ) : (
         <button
-          onClick={() => {
-            const next = !showHistory;
-            setShowHistory(next);
-            if (next) setShowSharePanel(false);
-          }}
+          onClick={() => setShowHistory((v) => !v)}
           className={`flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-[11px] min-w-0 transition ${
             showHistory
               ? "bg-white/15 text-white"
@@ -546,39 +746,10 @@ export default function ChatTab({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleOpenSharePanel}
-            title={s.shareTitle}
-            className={`flex items-center gap-1.5 rounded-lg border transition ${
-              isWindowMode ? "px-2.5 py-1 text-[11.5px]" : "px-1.5 py-0.5 text-[10.5px]"
-            } ${
-              shareState?.active
-                ? "bg-white/15 border-white/25 text-white"
-                : showSharePanel
-                ? "bg-white/15 border-white/20 text-white"
-                : "border-white/[0.08] bg-white/[0.03] text-white/65 hover:text-white hover:bg-white/[0.08]"
-            }`}
-          >
-            {shareState?.active ? (
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  shareState.paused || shareState.minimized
-                    ? "bg-white/45"
-                    : "bg-red-500 animate-pulse"
-                }`}
-              />
-            ) : (
-              <Monitor className={isWindowMode ? "w-3.5 h-3.5 shrink-0" : "w-3 h-3 shrink-0"} />
-            )}
-            <span>{shareState?.active ? (shareState.paused ? s.sharePaused : s.shareLive) : s.shareBtn}</span>
-          </button>
-
           {!isWindowMode && (
           <button
             onClick={() => {
               setShowHistory(false);
-              setShowSharePanel(false);
               onNewChat();
             }}
             disabled={isThinking}
@@ -592,18 +763,8 @@ export default function ChatTab({
         </div>
       </div>
 
-      {/* Screen Share Launcher & Live Controls Panel */}
-      {showSharePanel ? (
-        <div className={isWindowMode ? "flex-1 flex flex-col min-h-0 max-w-2xl w-full mx-auto" : "flex-1 flex flex-col min-h-0"}>
-          <ScreenSharePanel
-            lang={lang}
-            shareState={shareState}
-            modelProfiles={modelProfiles}
-            defaultWatchProfileId={defaultWatchProfileId}
-            onClose={() => setShowSharePanel(false)}
-          />
-        </div>
-      ) : /* Past Conversations Drawer (compact island mode only) */ !isWindowMode && showHistory ? (
+      {/* Past Conversations Drawer (compact island mode only) */}
+      {!isWindowMode && showHistory ? (
         <ChatHistoryDrawer
           lang={lang}
           conversations={conversations}
@@ -637,57 +798,6 @@ export default function ChatTab({
               }
               onQuickDownloadUrl={onQuickDownloadUrl}
             />
-          )}
-          {shareState?.active && (
-            <div className="mb-1.5 px-2 py-1 rounded-xl bg-white/[0.05] border border-white/15 flex items-center justify-between gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleOpenSharePanel}
-                className="min-w-0 flex items-center gap-1.5 text-left flex-1"
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    shareState.paused || shareState.minimized
-                      ? "bg-white/40"
-                      : "bg-red-500 animate-pulse"
-                  }`}
-                />
-                <span className="text-[10px] font-semibold tracking-wide text-white/90 shrink-0">
-                  {shareState.minimized
-                    ? s.shareMinimized
-                    : shareState.paused
-                    ? s.sharePaused
-                    : shareState.analyzing
-                    ? s.shareAnalyzing
-                    : s.shareLive}
-                </span>
-                <span className="text-[10.5px] text-white/60 truncate">
-                  · {shareState.last_error ? shareState.last_error : shareState.target_label}
-                </span>
-              </button>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void invoke("toggle_screen_share_pause").catch(() => {})}
-                  title={shareState.paused ? s.shareResume : s.sharePause}
-                  className="p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.15] text-white/80 transition"
-                >
-                  {shareState.paused ? (
-                    <Play className="w-2.5 h-2.5" />
-                  ) : (
-                    <Pause className="w-2.5 h-2.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void invoke("stop_screen_share").catch(() => {})}
-                  title={s.shareStop}
-                  className="p-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-200 transition"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                </button>
-              </div>
-            </div>
           )}
 
           {/* Messages + Turn Minimap Rail */}
@@ -801,7 +911,7 @@ export default function ChatTab({
                           onClick={() => {
                             const fp = recentMemory.file_path!;
                             onDismissRecent();
-                            void invoke("plugin_pin_image", { source: fp }).catch(() => {});
+                            void invoke("plugin_pin_image", { source: fp }).catch(onUiError("chat"));
                           }}
                           className="px-2 py-0.5 rounded-full bg-amber-500/20 hover:bg-amber-500/35 text-[10.5px] text-amber-200 flex items-center gap-1 transition"
                         >
@@ -819,7 +929,7 @@ export default function ChatTab({
                       onClick={() => {
                         void invoke("plugin_clean_paste", {
                           text: recentMemory.content_text,
-                        }).catch(() => {});
+                        }).catch(onUiError("chat"));
                         onDismissRecent();
                       }}
                       className="px-2 py-0.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 text-[10.5px] text-emerald-200 flex items-center gap-1 transition"
@@ -874,7 +984,7 @@ export default function ChatTab({
                             .then(() => {
                               if (onOpenPlugin) onOpenPlugin("__skills__", filePaths);
                             })
-                            .catch(() => {});
+                            .catch(onUiError("chat"));
                         }}
                         className="px-2 py-0.5 rounded-full bg-amber-500/20 hover:bg-amber-500/35 text-[10px] text-amber-200 flex items-center gap-1 transition"
                       >
@@ -890,18 +1000,6 @@ export default function ChatTab({
                       >
                         <ScanText className="w-2.5 h-2.5" />
                         <span>{sp.ocrAction}</span>
-                      </button>
-                    )}
-                    {hasImg && enabledPlugins.pin_to_screen !== false && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void invoke("plugin_pin_image", { source: filePaths[0] }).catch(() => {})
-                        }
-                        className="px-2 py-0.5 rounded-full bg-white/[0.08] hover:bg-amber-500/30 text-[10px] text-amber-200 flex items-center gap-1 transition"
-                      >
-                        <Pin className="w-2.5 h-2.5" />
-                        <span>{sp.pinAction}</span>
                       </button>
                     )}
                     {hasImg && enabledPlugins.image_optimizer !== false && onOpenPlugin && (
@@ -953,24 +1051,13 @@ export default function ChatTab({
           {/* Input Bar + /skill Slash Popover */}
           <div className="relative mt-2 shrink-0">
             {slashMenuOpen && (
-              <div className="absolute bottom-full left-0 right-0 mb-1.5 rounded-xl bg-[#0e1017]/95 backdrop-blur-xl border border-white/15 shadow-2xl overflow-hidden z-30 max-h-48 flex flex-col">
-                <div className="px-2.5 py-1.5 border-b border-white/10 flex items-center justify-between text-[10px] text-white/50">
+              <div className="absolute bottom-full left-0 right-0 mb-1.5 rounded-xl bg-[#0e1017]/95 backdrop-blur-xl border border-white/15 shadow-2xl overflow-hidden z-30 max-h-60 flex flex-col">
+                <div className="px-2.5 py-1.5 border-b border-white/10 flex items-center justify-between text-[10px] text-white/50 shrink-0">
                   <span className="flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-amber-300" />
-                    <span>{s.slashSkillsTitle}</span>
+                    <span>{lang === "zh" ? "内置工具 & Skills" : "Tools & Skills"}</span>
                   </span>
-                  {onOpenPlugin && (
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        onOpenPlugin("__skills__");
-                      }}
-                      className="text-sky-300 hover:text-sky-200 transition"
-                    >
-                      {s.slashManage}
-                    </button>
-                  )}
+                  <span className="text-[9.5px] text-white/35">↑↓ / Enter</span>
                 </div>
                 <div className="overflow-y-auto p-1 space-y-0.5">
                   {slashMatches.length === 0 ? (
@@ -978,15 +1065,15 @@ export default function ChatTab({
                       {s.slashNoSkills}
                     </div>
                   ) : (
-                    slashMatches.map((sk, idx) => {
+                    slashMatches.map((item, idx) => {
                       const active = idx === Math.min(slashSelIdx, slashMatches.length - 1);
                       return (
                         <button
-                          key={sk.id}
+                          key={`${item.kind}_${item.id}`}
                           type="button"
                           onMouseDown={(e) => {
                             e.preventDefault();
-                            applySlashSkill(sk);
+                            applySlashItem(item);
                           }}
                           className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-start justify-between gap-2 transition ${
                             active ? "bg-white/[0.12] text-white" : "hover:bg-white/[0.07] text-white/85"
@@ -994,19 +1081,29 @@ export default function ChatTab({
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-[11.5px] font-semibold text-amber-200">
-                                /{sk.id}
+                              <span
+                                className={`font-mono text-[11.5px] font-semibold ${
+                                  item.kind === "tool" ? "text-sky-300" : "text-amber-200"
+                                }`}
+                              >
+                                /{item.id}
                               </span>
                               <span className="text-[10.5px] text-white/55 truncate">
-                                {sk.name}
+                                {item.name}
                               </span>
                             </div>
                             <p className="text-[10px] text-white/50 truncate mt-0.5">
-                              {sk.description}
+                              {item.description}
                             </p>
                           </div>
-                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/[0.07] text-white/50 shrink-0 mt-0.5">
-                            {sk.source === "builtin" ? "built-in" : "skill"}
+                          <span
+                            className={`text-[9px] px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${
+                              item.kind === "tool"
+                                ? "bg-sky-500/15 text-sky-200/90"
+                                : "bg-white/[0.07] text-white/50"
+                            }`}
+                          >
+                            {item.badge}
                           </span>
                         </button>
                       );
@@ -1107,7 +1204,7 @@ export default function ChatTab({
                       .then((picked) => {
                         if (picked && picked.length > 0) onAddAttachments(picked);
                       })
-                      .catch(() => {});
+                      .catch(onUiError("chat"));
                   }}
                   className="w-8 h-8 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] border border-white/12 text-white/60 hover:text-white flex items-center justify-center shrink-0 transition"
                 >
@@ -1141,7 +1238,7 @@ export default function ChatTab({
                           mimeType: item.type,
                         })
                           .then((att) => onAddAttachment(att))
-                          .catch(() => {});
+                          .catch(onUiError("chat"));
                       };
                       reader.readAsDataURL(file);
                       return;
@@ -1161,13 +1258,13 @@ export default function ChatTab({
                       return;
                     } else if (e.key === "Tab") {
                       e.preventDefault();
-                      applySlashSkill(slashMatches[safeIdx]);
+                      applySlashItem(slashMatches[safeIdx]);
                       return;
                     } else if (e.key === "Enter") {
                       const picked = slashMatches[safeIdx];
-                      if (chatInput.trim().toLowerCase() !== `/${picked.id.toLowerCase()}`) {
+                      if (picked.instant || chatInput.trim().toLowerCase() !== `/${picked.id.toLowerCase()}`) {
                         e.preventDefault();
-                        applySlashSkill(picked);
+                        applySlashItem(picked);
                         return;
                       }
                     } else if (e.key === "Escape") {

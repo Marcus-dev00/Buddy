@@ -31,9 +31,11 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  ApiHttpError,
   apiFetch,
   buildFileUrl,
   buildMemoryImageUrl,
+  fetchMediaTicket,
   checkMobileAppUpdate,
   copyTextReliably,
   getLocalAppVersion,
@@ -173,6 +175,36 @@ export default function App() {
   activeStreamIdRef.current = activeStreamId;
 
   const token = pairing?.token ?? "";
+  const [mediaTicket, setMediaTicket] = useState<string>("");
+
+  // Mint & periodically refresh a short-lived scoped ticket for SSE & media URLs
+  // so the long-lived pairing token never appears in query strings or proxy logs.
+  useEffect(() => {
+    if (!activeBase || !token) {
+      setMediaTicket("");
+      return;
+    }
+    let cancelled = false;
+    let timerId: number | null = null;
+    const refresh = async () => {
+      try {
+        const res = await fetchMediaTicket(activeBase, token);
+        if (cancelled) return;
+        setMediaTicket(res.ticket);
+        const nextDelayMs = Math.max(60_000, (res.expiresInSec - 180) * 1000);
+        timerId = window.setTimeout(() => void refresh(), nextDelayMs);
+      } catch {
+        if (!cancelled) {
+          timerId = window.setTimeout(() => void refresh(), 10_000);
+        }
+      }
+    };
+    void refresh();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [activeBase, token]);
 
   const nonEmptyConversations = useMemo(
     () => conversations.filter((c) => c.message_count > 0),
@@ -384,9 +416,9 @@ export default function App() {
 
   // Live SSE Event Stream from Desktop Buddy
   useEffect(() => {
-    if (!activeBase || !token) return;
+    if (!activeBase || !token || !mediaTicket) return;
     const es = new EventSource(
-      `${activeBase}/api/events?token=${encodeURIComponent(token)}`
+      `${activeBase}/api/events?ticket=${encodeURIComponent(mediaTicket)}`
     );
 
     const onChunk = (ev: MessageEvent) => {
@@ -398,7 +430,8 @@ export default function App() {
             return [...prev, { id: Number(p.stream_id) || Date.now(), role: "assistant", content: p.delta }];
           }
           const copy = prev.slice();
-          copy[idx] = { ...copy[idx], content: copy[idx].content + p.delta };
+          const prevContent = copy[idx].isError ? "" : copy[idx].content;
+          copy[idx] = { ...copy[idx], content: prevContent + p.delta, isError: false };
           return copy;
         });
       } catch {
@@ -456,8 +489,9 @@ export default function App() {
             String(m.id) === p.stream_id
               ? {
                   ...m,
-                  content: p.full_text || m.content,
+                  content: p.full_text || (m.isError ? "" : m.content),
                   thought: p.full_thought || m.thought,
+                  isError: false,
                 }
               : m
           )
@@ -525,6 +559,14 @@ export default function App() {
       }
     };
 
+    let openedOnce = false;
+    es.onopen = () => {
+      if (openedOnce && activeConvIdRef.current && !activeStreamIdRef.current) {
+        void loadConversationMessages(activeBase, token, activeConvIdRef.current);
+      }
+      openedOnce = true;
+    };
+
     es.addEventListener("ai-chunk", onChunk);
     es.addEventListener("ai-thought", onThought);
     es.addEventListener("agent-step", onStep);
@@ -535,10 +577,20 @@ export default function App() {
     es.addEventListener("memory-captured", onMemCaptured);
     es.addEventListener("conversations-changed", onConvsChanged);
 
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      if (activeConvIdRef.current) {
+        void loadConversationMessages(activeBase, token, activeConvIdRef.current);
+      }
+      void refreshConversations(activeBase, token);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
       es.close();
     };
-  }, [activeBase, token, refreshConversations, loadConversationMessages]);
+  }, [activeBase, token, mediaTicket, refreshConversations, loadConversationMessages]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -606,11 +658,158 @@ export default function App() {
         void refreshConversations(activeBase, token);
       }
     } catch (err) {
+      // Distinguish genuine server HTTP error vs. mobile network/tunnel drop where PC may have already received the request
+      if (!(err instanceof ApiHttpError)) {
+        try {
+          let liveBase = activeBase;
+          let liveToken = token;
+          let pcThinking = false;
+          if (pairing) {
+            const reconnected = await resolveAndConnect(pairing);
+            if (reconnected) {
+              liveBase = reconnected.baseUrl;
+              liveToken = reconnected.updatedConfig.token;
+              pcThinking = Boolean(reconnected.ping.thinking);
+              if (liveBase !== activeBase) {
+                savePairing(reconnected.updatedConfig);
+                setPairing(reconnected.updatedConfig);
+                setActiveBase(liveBase);
+                setConnMode(reconnected.mode);
+              }
+              setPingInfo(reconnected.ping);
+            }
+          }
+
+          if (liveBase && liveToken) {
+            const sentText = text || "Analyze attached item";
+            let targetConvId = activeConvId;
+            if (!targetConvId) {
+              const latestConvs = await refreshConversations(liveBase, liveToken);
+              const newestMobile = latestConvs.find((c) => c.message_count > 0);
+              if (newestMobile) targetConvId = newestMobile.id;
+            }
+
+            let alreadyDelivered = false;
+            if (targetConvId) {
+              const check = await apiFetch<{
+                messages: Array<{
+                  id: number;
+                  role: string;
+                  content: string;
+                  thought_text?: string | null;
+                  attachments_json?: string | null;
+                  agent_steps_json?: string | null;
+                }>;
+              }>(liveBase, liveToken, `/api/conversations/${targetConvId}/messages`).catch(() => null);
+              if (check?.messages && check.messages.length > 0) {
+                const tail = check.messages.slice(-3);
+                alreadyDelivered = tail.some(
+                  (m) => m.role === "user" && m.content.trim() === sentText.trim()
+                );
+                if (alreadyDelivered) {
+                  setActiveConvId(targetConvId);
+                  const mapped: MobileMessage[] = check.messages.map((m) => ({
+                    id: m.id,
+                    role: m.role === "user" ? "user" : "assistant",
+                    content: m.content,
+                    thought: m.thought_text ?? undefined,
+                    attachments: m.attachments_json ? JSON.parse(m.attachments_json) : undefined,
+                    steps: m.agent_steps_json ? JSON.parse(m.agent_steps_json) : undefined,
+                  }));
+                  const lastIsUser = mapped[mapped.length - 1]?.role === "user";
+                  if (lastIsUser) {
+                    // PC received the message and is still generating the reply — keep watching seamlessly
+                    setMessages([...mapped, { id: Number(streamId), role: "assistant", content: "" }]);
+                    setIsThinking(true);
+                    void (async () => {
+                      for (let i = 0; i < 18; i++) {
+                        await new Promise((r) => window.setTimeout(r, 1500));
+                        if (!activeStreamIdRef.current && !pcThinking && i > 1) break;
+                        const poll = await apiFetch<{
+                          messages: Array<{
+                            id: number;
+                            role: string;
+                            content: string;
+                            thought_text?: string | null;
+                            attachments_json?: string | null;
+                            agent_steps_json?: string | null;
+                          }>;
+                        }>(liveBase, liveToken, `/api/conversations/${targetConvId}/messages`).catch(
+                          () => null
+                        );
+                        if (poll?.messages && poll.messages.length > check.messages.length) {
+                          setMessages(
+                            poll.messages.map((m) => ({
+                              id: m.id,
+                              role: m.role === "user" ? "user" : "assistant",
+                              content: m.content,
+                              thought: m.thought_text ?? undefined,
+                              attachments: m.attachments_json
+                                ? JSON.parse(m.attachments_json)
+                                : undefined,
+                              steps: m.agent_steps_json
+                                ? JSON.parse(m.agent_steps_json)
+                                : undefined,
+                            }))
+                          );
+                          setIsThinking(false);
+                          setActiveStreamId(null);
+                          void refreshConversations(liveBase, liveToken);
+                          return;
+                        }
+                      }
+                      setIsThinking(false);
+                      setActiveStreamId(null);
+                    })();
+                  } else {
+                    // Reply already finished while connection blipped!
+                    setMessages(mapped);
+                    setIsThinking(false);
+                    setActiveStreamId(null);
+                    void refreshConversations(liveBase, liveToken);
+                  }
+                  return;
+                }
+              }
+            }
+
+            // Not delivered yet — automatically retry once on the live endpoint
+            if (!alreadyDelivered) {
+              const retryRes = await apiFetch<{ conversation_id: number; stream_id: string }>(
+                liveBase,
+                liveToken,
+                "/api/chat/send",
+                {
+                  method: "POST",
+                  body: {
+                    conversation_id: activeConvId,
+                    stream_id: streamId,
+                    prompt: text,
+                    attachments: attsToSend,
+                  },
+                }
+              );
+              if (retryRes.conversation_id) {
+                setActiveConvId(retryRes.conversation_id);
+                void refreshConversations(liveBase, liveToken);
+              }
+              return;
+            }
+          }
+        } catch {
+          // Fall through to clean user-facing error below
+        }
+      }
+
       setIsThinking(false);
       setActiveStreamId(null);
+      const errMsg =
+        err instanceof ApiHttpError
+          ? err.message
+          : "连接暂时中断，请稍后刷新查看或重试发送";
       setMessages((prev) =>
         prev.map((m) =>
-          String(m.id) === streamId ? { ...m, content: String(err), isError: true } : m
+          String(m.id) === streamId ? { ...m, content: errMsg, isError: true } : m
         )
       );
     }
@@ -1158,12 +1357,12 @@ export default function App() {
                       ) : null}
 
                       {/* Downloaded Media Player & Save Card */}
-                      {mediaPaths.length > 0 && activeBase && token && (
+                      {mediaPaths.length > 0 && activeBase && mediaTicket && (
                         <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2">
                           {mediaPaths.map((mp) => {
                             const fname = mp.split(/[\\/]/).pop() || "media";
-                            const streamUrl = buildFileUrl(activeBase, token, mp, false);
-                            const dlUrl = buildFileUrl(activeBase, token, mp, true);
+                            const streamUrl = buildFileUrl(activeBase, mediaTicket, mp, false);
+                            const dlUrl = buildFileUrl(activeBase, mediaTicket, mp, true);
                             const isVideo = /\.(mp4|webm|mkv|mov)$/i.test(fname);
                             const isOpen = playingFile === mp;
                             return (
@@ -1408,7 +1607,7 @@ export default function App() {
                             >
                               {activeBase && token && (
                                 <img
-                                  src={buildMemoryImageUrl(activeBase, token, mem.id, false)}
+                                  src={buildMemoryImageUrl(activeBase, mediaTicket, mem.id, false)}
                                   alt={mem.app_name || "截图"}
                                   loading="lazy"
                                   className="w-full h-full object-cover"
@@ -1891,7 +2090,7 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <img
-              src={buildMemoryImageUrl(activeBase, token, lightboxMem.id, true)}
+              src={buildMemoryImageUrl(activeBase, mediaTicket, lightboxMem.id, true)}
               alt={lightboxMem.app_name || "截图大图"}
               className="bm-modal-pop max-w-full max-h-full object-contain rounded-xl"
             />
@@ -1913,7 +2112,7 @@ export default function App() {
                 type="button"
                 onClick={() =>
                   handleSaveFile(
-                    buildMemoryImageUrl(activeBase, token, lightboxMem.id, true, true),
+                    buildMemoryImageUrl(activeBase, mediaTicket, lightboxMem.id, true, true),
                     `buddy_mem_${lightboxMem.id}.png`
                   )
                 }

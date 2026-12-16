@@ -1,6 +1,7 @@
 import React, { memo, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import {
   Brain,
   Check,
@@ -347,7 +348,7 @@ export function MediaOutputCard({
         )}
         <button
           type="button"
-          onClick={() => void invoke("open_local_media_file", { path: filePath }).catch(() => {})}
+          onClick={() => void invoke("open_local_media_file", { path: filePath }).catch(onUiError("message"))}
           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 text-[10.5px] text-white/90 transition"
         >
           <Play className="w-2.5 h-2.5" />
@@ -355,7 +356,7 @@ export function MediaOutputCard({
         </button>
         <button
           type="button"
-          onClick={() => void invoke("plugin_open_folder", { path: filePath }).catch(() => {})}
+          onClick={() => void invoke("plugin_open_folder", { path: filePath }).catch(onUiError("message"))}
           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 text-[10.5px] text-white/80 transition"
         >
           <FolderOpen className="w-3 h-3" />
@@ -436,7 +437,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                 watch: true,
               }).catch(() => {
                 if (/^https?:\/\//i.test(cleanHref)) {
-                  void invoke("open_external_url", { url: cleanHref }).catch(() => {});
+                  void invoke("open_external_url", { url: cleanHref }).catch(onUiError("message"));
                 }
               });
             }}

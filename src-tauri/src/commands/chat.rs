@@ -1,9 +1,7 @@
 use crate::agent_tools::{AgentApprovalManager, ApprovalDecision};
-use crate::ai_client::{spawn_chat_stream, AiStreamController, AttachmentPayload};
+use crate::ai_client::{dispatch_chat_send, AiStreamController, AttachmentPayload, ChatSendRequest};
 use crate::browser::{BrowserManager, BrowserStatePayload};
 use crate::db::{now_ms as db_now_ms, BrowserBookmark, ConversationSummary, MemoryDb, ReminderItem, StoredChatMessage};
-use crate::mcp::McpManager;
-use crate::plugins::PluginManager;
 use crate::prompts::{PersonalityOption, PromptsManager};
 use crate::reminders::{local_utc_offset_ms, parse_fire_at_ms};
 use crate::screen_share::{
@@ -11,7 +9,6 @@ use crate::screen_share::{
     StartShareRequest,
 };
 use crate::settings::SettingsManager;
-use crate::skills::SkillsManager;
 use crate::snip::{begin_snip_capture, SnipState};
 use crate::win32_sensors::{self, AppSensorState};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -164,88 +161,25 @@ pub fn open_prompts_folder(prompts_mgr: tauri::State<'_, Arc<PromptsManager>>) -
     prompts_mgr.open_folder()
 }
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn send_chat_message(
     app: AppHandle,
-    settings_mgr: tauri::State<'_, Arc<SettingsManager>>,
-    prompts_mgr: tauri::State<'_, Arc<PromptsManager>>,
-    skills_mgr: tauri::State<'_, Arc<SkillsManager>>,
-    plugin_mgr: tauri::State<'_, Arc<PluginManager>>,
-    browser_mgr: tauri::State<'_, Arc<BrowserManager>>,
-    mcp_mgr: tauri::State<'_, Arc<McpManager>>,
-    sensor_state: tauri::State<'_, Arc<AppSensorState>>,
-    share_mgr: tauri::State<'_, Arc<ScreenShareManager>>,
-    db: tauri::State<'_, Arc<MemoryDb>>,
-    controller: tauri::State<'_, Arc<AiStreamController>>,
-    approval_mgr: tauri::State<'_, Arc<AgentApprovalManager>>,
     conversation_id: i64,
     stream_id: String,
     prompt: String,
     attachments: Vec<AttachmentPayload>,
     is_retry: Option<bool>,
 ) -> Result<(), String> {
-    let retry_mode = is_retry.unwrap_or(false);
-    if retry_mode {
-        let _ = db.delete_last_assistant_message(conversation_id);
-    }
-
-    let (summary_opt, prior_msgs) = db
-        .list_chat_context(conversation_id, 20)
-        .unwrap_or_default();
-    let mut prior = prior_msgs
-        .into_iter()
-        .map(|m| (m.role, m.content))
-        .collect::<Vec<_>>();
-
-    let att_json = if attachments.is_empty() {
-        None
-    } else {
-        serde_json::to_string(&attachments).ok()
-    };
-    let stored_prompt = if prompt.trim().is_empty() {
-        "Analyze attached item".to_string()
-    } else {
-        prompt.clone()
-    };
-    if retry_mode {
-        if prior.last().map(|(r, _)| r == "user").unwrap_or(false) {
-            prior.pop();
-        }
-    } else {
-        let _ = db.append_chat_message(
+    dispatch_chat_send(
+        &app,
+        ChatSendRequest {
             conversation_id,
-            "user",
-            &stored_prompt,
-            att_json.as_deref(),
-            None,
-            None,
-        );
-    }
-
-    let (live_frames, screen_goal, watch_override) = share_mgr.grab_frames_for_chat();
-
-    spawn_chat_stream(
-        app,
-        settings_mgr.inner().clone(),
-        prompts_mgr.inner().clone(),
-        skills_mgr.inner().clone(),
-        plugin_mgr.inner().clone(),
-        browser_mgr.inner().clone(),
-        mcp_mgr.inner().clone(),
-        sensor_state.inner().clone(),
-        db.inner().clone(),
-        controller.inner().clone(),
-        approval_mgr.inner().clone(),
-        conversation_id,
-        stream_id,
-        stored_prompt,
-        attachments,
-        prior,
-        summary_opt,
-        live_frames,
-        screen_goal,
-        watch_override,
+            stream_id,
+            prompt,
+            attachments,
+            is_retry: is_retry.unwrap_or(false),
+            notify_conversations_source: None,
+        },
     );
     Ok(())
 }

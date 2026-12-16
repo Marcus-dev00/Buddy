@@ -346,7 +346,7 @@ impl ScreenShareManager {
                 .map_err(|_| "Invalid window handle".to_string())?;
             #[cfg(windows)]
             {
-                if unsafe { !IsWindow(HWND(parsed_hwnd as *mut c_void)).as_bool() } {
+                if unsafe { !IsWindow(Some(HWND(parsed_hwnd as *mut c_void))).as_bool() } {
                     return Err("Selected window is no longer open.".to_string());
                 }
             }
@@ -450,7 +450,7 @@ impl ScreenShareManager {
         {
             if kind == "window" && hwnd != 0 {
                 let h = HWND(hwnd as *mut c_void);
-                if unsafe { !IsWindow(h).as_bool() } {
+                if unsafe { !IsWindow(Some(h)).as_bool() } {
                     return Err("window_closed".to_string());
                 }
                 if unsafe { IsIconic(h).as_bool() } {
@@ -630,7 +630,7 @@ impl ScreenShareManager {
             #[cfg(windows)]
             if kind == "window" && hwnd != 0 {
                 let h = HWND(hwnd as *mut c_void);
-                if unsafe { !IsWindow(h).as_bool() } {
+                if unsafe { !IsWindow(Some(h)).as_bool() } {
                     self.stop(&app, &sensor_state, "window_closed");
                     break;
                 }

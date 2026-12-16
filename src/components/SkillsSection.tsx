@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { onUiError } from "../utils/log";
 import {
   ChevronDown,
   Download,
@@ -230,7 +231,7 @@ export function SkillsSection({
                 setOpenSkillId(sk.id);
                 void invoke<SkillDetail>("get_skill_detail", { id: sk.id })
                   .then(setSkillDetail)
-                  .catch(() => {});
+                  .catch(onUiError("skills"));
               }
             };
 
@@ -302,7 +303,7 @@ export function SkillsSection({
                           enabled: !sk.enabled,
                         })
                           .then(onRefreshSkills)
-                          .catch(() => {});
+                          .catch(onUiError("skills"));
                       }}
                       className={`relative w-8 h-[18px] rounded-full transition-colors ${
                         sk.enabled

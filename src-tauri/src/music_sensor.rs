@@ -41,7 +41,7 @@ fn query_smtc_now_playing() -> (bool, String, String) {
     let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
         return (false, String::new(), String::new());
     };
-    let Ok(manager) = op.get() else {
+    let Ok(manager) = op.join() else {
         return (false, String::new(), String::new());
     };
     let Ok(session) = manager.GetCurrentSession() else {
@@ -59,7 +59,7 @@ fn query_smtc_now_playing() -> (bool, String, String) {
 
     let (mut title, mut artist) = (String::new(), String::new());
     if let Ok(props_op) = session.TryGetMediaPropertiesAsync() {
-        if let Ok(props) = props_op.get() {
+        if let Ok(props) = props_op.join() {
             if let Ok(t) = props.Title() {
                 title = t.to_string_lossy();
             }

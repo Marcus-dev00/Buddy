@@ -3,6 +3,7 @@ use crate::ai_client::verify_model_connection;
 use crate::db::{MemoryDb, MemoryItem};
 use crate::media_utils::{self, SelfCopyGuard};
 use crate::settings::{AppSettings, ModelProfile, SettingsManager};
+use crate::thinking::{describe_thinking_capability, ThinkingCapabilityView};
 use crate::win32_sensors::{
     apply_interaction_mode, apply_window_layout, apply_window_mode_bounds, begin_drag,
     compute_layout_dims, end_drag, reset_dock_to_top, set_window_topmost, step_drag,
@@ -520,6 +521,21 @@ pub fn select_role_models(
     watch_profile_id: Option<String>,
 ) -> Result<AppSettings, String> {
     settings_mgr.select_role_models(chat_profile_id, watch_profile_id)
+}
+
+#[tauri::command]
+pub fn get_thinking_capability(
+    api_provider: String,
+    base_url: String,
+    model_id: String,
+    thinking_mode: Option<String>,
+) -> ThinkingCapabilityView {
+    describe_thinking_capability(
+        &api_provider,
+        &base_url,
+        &model_id,
+        thinking_mode.as_deref().unwrap_or("auto"),
+    )
 }
 
 #[tauri::command]

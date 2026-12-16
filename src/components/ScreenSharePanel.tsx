@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { logUiError, onUiError } from "../utils/log";
 import { Loader2, Pause, Play, RefreshCw, Square } from "lucide-react";
 import { getStrings } from "../i18n";
 import type {
@@ -38,8 +39,8 @@ export function ScreenSharePanel({
     try {
       const list = await invoke<ShareTargetInfo[]>("list_share_targets");
       setShareTargets(list);
-    } catch {
-      // ignore
+    } catch (err) {
+      logUiError("list_share_targets", err);
     }
   };
 
@@ -70,14 +71,14 @@ export function ScreenSharePanel({
     watchProfileId?: string;
   }) => {
     if (!shareState?.active) return;
-    void invoke("update_screen_share_options", patch).catch(() => {});
+    void invoke("update_screen_share_options", patch).catch(onUiError("screen_share"));
   };
 
   useEffect(() => {
     if (!shareState?.active) return;
     if (shareGoal === (shareState.goal || "")) return;
     const t = window.setTimeout(() => {
-      void invoke("update_screen_share_options", { goal: shareGoal }).catch(() => {});
+      void invoke("update_screen_share_options", { goal: shareGoal }).catch(onUiError("screen_share"));
     }, 350);
     return () => window.clearTimeout(t);
   }, [shareGoal, shareState?.active, shareState?.goal]);
@@ -157,7 +158,7 @@ export function ScreenSharePanel({
               <button
                 type="button"
                 onClick={() =>
-                  void invoke("set_window_dock_preset", { edge: "top", ratio: 0.15 }).catch(() => {})
+                  void invoke("set_window_dock_preset", { edge: "top", ratio: 0.15 }).catch(onUiError("screen_share"))
                 }
                 className="flex-1 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[10px] text-white/80"
               >
@@ -166,7 +167,7 @@ export function ScreenSharePanel({
               <button
                 type="button"
                 onClick={() =>
-                  void invoke("set_window_dock_preset", { edge: "top", ratio: 0.5 }).catch(() => {})
+                  void invoke("set_window_dock_preset", { edge: "top", ratio: 0.5 }).catch(onUiError("screen_share"))
                 }
                 className="flex-1 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[10px] text-white/80"
               >
@@ -175,7 +176,7 @@ export function ScreenSharePanel({
               <button
                 type="button"
                 onClick={() =>
-                  void invoke("set_window_dock_preset", { edge: "top", ratio: 0.85 }).catch(() => {})
+                  void invoke("set_window_dock_preset", { edge: "top", ratio: 0.85 }).catch(onUiError("screen_share"))
                 }
                 className="flex-1 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[10px] text-white/80"
               >
@@ -301,7 +302,7 @@ export function ScreenSharePanel({
             <>
               <button
                 type="button"
-                onClick={() => void invoke("toggle_screen_share_pause").catch(() => {})}
+                onClick={() => void invoke("toggle_screen_share_pause").catch(onUiError("screen_share"))}
                 className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 text-[11px] text-white flex items-center gap-1"
               >
                 {shareState.paused ? (
@@ -319,7 +320,7 @@ export function ScreenSharePanel({
               <button
                 type="button"
                 onClick={() => {
-                  void invoke("stop_screen_share").catch(() => {});
+                  void invoke("stop_screen_share").catch(onUiError("screen_share"));
                   onClose();
                 }}
                 className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/30 text-[11px] text-rose-200 flex items-center gap-1"

@@ -10,7 +10,9 @@ use image::{DynamicImage, RgbaImage};
 use std::ffi::c_void;
 
 #[cfg(windows)]
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows::core::BOOL;
+#[cfg(windows)]
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 #[cfg(windows)]
@@ -291,11 +293,11 @@ pub(super) fn bitblt_rect_image(vx: i32, vy: i32, vw: i32, vh: i32) -> Option<Dy
         if hdc_screen.is_invalid() {
             return None;
         }
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
         let hbm = CreateCompatibleBitmap(hdc_screen, vw, vh);
-        let old = SelectObject(hdc_mem, hbm);
+        let old = SelectObject(hdc_mem, hbm.into());
 
-        let blt_ok = BitBlt(hdc_mem, 0, 0, vw, vh, hdc_screen, vx, vy, SRCCOPY).is_ok();
+        let blt_ok = BitBlt(hdc_mem, 0, 0, vw, vh, Some(hdc_screen), vx, vy, SRCCOPY).is_ok();
         let img = if blt_ok {
             read_hbitmap_to_dynamic(hdc_mem, hbm, vw, vh)
         } else {
@@ -303,7 +305,7 @@ pub(super) fn bitblt_rect_image(vx: i32, vy: i32, vw: i32, vh: i32) -> Option<Dy
         };
 
         SelectObject(hdc_mem, old);
-        let _ = DeleteObject(hbm);
+        let _ = DeleteObject(hbm.into());
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
         img
@@ -393,7 +395,7 @@ fn is_image_mostly_blank(img: &DynamicImage) -> bool {
 #[cfg(windows)]
 pub(super) fn capture_hwnd_image(hwnd: HWND) -> Option<DynamicImage> {
     unsafe {
-        if !IsWindow(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() || IsIconic(hwnd).as_bool() {
             return None;
         }
         let mut full_r = RECT::default();
@@ -412,9 +414,9 @@ pub(super) fn capture_hwnd_image(hwnd: HWND) -> Option<DynamicImage> {
         let hdc_screen = GetDC(None);
         let mut captured: Option<DynamicImage> = None;
         if !hdc_screen.is_invalid() {
-            let hdc_mem = CreateCompatibleDC(hdc_screen);
+            let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
             let hbm = CreateCompatibleBitmap(hdc_screen, fw, fh);
-            let old = SelectObject(hdc_mem, hbm);
+            let old = SelectObject(hdc_mem, hbm.into());
 
             // PW_RENDERFULLCONTENT = 2
             let pw_ok = PrintWindow(hwnd, hdc_mem, PRINT_WINDOW_FLAGS(2)).as_bool();
@@ -436,7 +438,7 @@ pub(super) fn capture_hwnd_image(hwnd: HWND) -> Option<DynamicImage> {
             }
 
             SelectObject(hdc_mem, old);
-            let _ = DeleteObject(hbm);
+            let _ = DeleteObject(hbm.into());
             let _ = DeleteDC(hdc_mem);
             ReleaseDC(None, hdc_screen);
         }

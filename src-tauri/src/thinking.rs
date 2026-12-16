@@ -1,6 +1,7 @@
 //! Per-model thinking backend inference, native reasoning payload helpers,
 //! `<buddy_thought>` tag stream splitter, and language-mirrored thinking prompts.
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 const OPEN_TAG: &str = "<buddy_thought>";
@@ -410,6 +411,121 @@ pub fn infer_thinking_capability_with_mode(
     auto
 }
 
+/// UI-facing thinking capability payload returned by `get_thinking_capability` IPC.
+/// Keeps Rust (`thinking.rs`) as the single source of truth for all model thinking rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ThinkingCapabilityView {
+    pub levels: Vec<String>,
+    pub is_native: bool,
+    pub family_name: String,
+    /// Optional UI step label override key: `"minimal_gemini" | "gpt5_minimal" | "mimo_binary"`.
+    pub step_override: Option<String>,
+}
+
+pub fn describe_thinking_capability(
+    api_provider: &str,
+    base_url: &str,
+    model_id: &str,
+    thinking_mode: &str,
+) -> ThinkingCapabilityView {
+    let mode = thinking_mode.trim().to_ascii_lowercase();
+    let cap = infer_thinking_capability_with_mode(api_provider, base_url, model_id, thinking_mode);
+    let levels = cap.levels.iter().map(|s| (*s).to_string()).collect();
+
+    if mode == "prompt" {
+        return ThinkingCapabilityView {
+            levels,
+            is_native: false,
+            family_name: "Prompt".to_string(),
+            step_override: None,
+        };
+    }
+
+    let (_, is_anthropic, is_gemini, clean_url) = classify_protocol(api_provider, base_url);
+    let url_lower = clean_url.to_ascii_lowercase();
+    let model_lower = model_id.trim().to_ascii_lowercase();
+    let model_short = strip_vendor_prefix(&model_lower);
+
+    let auto = infer_thinking_capability(api_provider, base_url, model_id);
+    if mode == "native" && auto.backend == ThinkingBackend::PromptOnly {
+        if is_gemini {
+            return ThinkingCapabilityView {
+                levels,
+                is_native: true,
+                family_name: "Gemini (Native)".to_string(),
+                step_override: Some("minimal_gemini".to_string()),
+            };
+        }
+        if is_anthropic {
+            return ThinkingCapabilityView {
+                levels,
+                is_native: true,
+                family_name: "Claude (Native)".to_string(),
+                step_override: None,
+            };
+        }
+        return ThinkingCapabilityView {
+            levels,
+            is_native: true,
+            family_name: "OpenAI (Native)".to_string(),
+            step_override: Some("gpt5_minimal".to_string()),
+        };
+    }
+
+    let (is_native, family_name, step_override) = match cap.backend {
+        ThinkingBackend::GeminiLevel { allow_minimal } => (
+            true,
+            if allow_minimal {
+                "Gemini 3/3.5"
+            } else {
+                "Gemini 3+ Pro"
+            },
+            if allow_minimal {
+                Some("minimal_gemini")
+            } else {
+                None
+            },
+        ),
+        ThinkingBackend::GeminiBudget { pro_min } => (
+            true,
+            if pro_min { "Gemini 2.5 Pro" } else { "Gemini 2.5" },
+            None,
+        ),
+        ThinkingBackend::AnthropicAdaptive => (true, "Claude Adaptive", None),
+        ThinkingBackend::AnthropicBudget => (true, "Claude Thinking", None),
+        ThinkingBackend::BinaryThinkingToggle => (true, "MiMo", Some("mimo_binary")),
+        ThinkingBackend::DeepSeekChat => (true, "DeepSeek", None),
+        ThinkingBackend::OpenAiEffort { allow_minimal, .. } => {
+            if url_lower.contains("deepseek.com") || model_short.starts_with("deepseek") {
+                (true, "DeepSeek Reasoner", None)
+            } else if allow_minimal {
+                (true, "GPT-5", Some("gpt5_minimal"))
+            } else {
+                (true, "OpenAI Reasoning", None)
+            }
+        }
+        ThinkingBackend::PromptOnly => {
+            let fam = if is_gemini {
+                "Gemini (Prompt)"
+            } else if is_anthropic {
+                "Claude (Prompt)"
+            } else if url_lower.contains("deepseek.com") || model_short.starts_with("deepseek") {
+                "DeepSeek (Prompt)"
+            } else {
+                "Prompt"
+            };
+            (false, fam, None)
+        }
+    };
+
+    ThinkingCapabilityView {
+        levels,
+        is_native,
+        family_name: family_name.to_string(),
+        step_override: step_override.map(str::to_string),
+    }
+}
+
 fn level_rank(level: &str) -> i32 {
     match level {
         "off" => 0,
@@ -686,6 +802,11 @@ pub fn detect_thinking_lang(
                 if let Some(script) = detect_text_script_lang(content) {
                     return script;
                 }
+                if content.chars().any(|c| c.is_ascii_alphabetic())
+                    && content.chars().all(|c| c.is_ascii() || !c.is_alphabetic())
+                {
+                    return ThinkingLang::En;
+                }
             }
         }
         return if ui_language.eq_ignore_ascii_case("zh") {
@@ -693,6 +814,11 @@ pub fn detect_thinking_lang(
         } else {
             ThinkingLang::En
         };
+    }
+    if trimmed.chars().any(|c| c.is_ascii_alphabetic())
+        && trimmed.chars().all(|c| c.is_ascii() || !c.is_alphabetic())
+    {
+        return ThinkingLang::En;
     }
     ThinkingLang::MatchUser
 }
@@ -740,13 +866,25 @@ pub fn build_thinking_appendix_for_lang(level: &str, lang: ThinkingLang) -> Stri
         ThinkingLang::En => "English",
         ThinkingLang::MatchUser => "the exact same language as the user's latest message",
     };
-    let lang_rule = format!(
-        "- Write ALL internal reasoning (both native thinking/reasoning blocks and `<buddy_thought>...</buddy_thought>`) in {lang_hint} in a natural inner voice."
-    );
+    let lang_rule = if lang == ThinkingLang::En {
+        "- **STRICT LANGUAGE RULE**: Write ALL internal reasoning (both native thinking/reasoning blocks and `<buddy_thought>...</buddy_thought>`) AND your final reply strictly in natural English from the very first word. NEVER switch to or mix in Chinese, even if earlier turns or saved user facts contain Chinese.".to_string()
+    } else {
+        format!(
+            "- Write ALL internal reasoning (both native thinking/reasoning blocks and `<buddy_thought>...</buddy_thought>`) AND your final reply in {lang_hint} in a natural inner voice."
+        )
+    };
     match norm {
-        "off" => "\n\n---\n\n# Thinking Level: OFF\n\
-                  - Respond directly with zero deliberation and no `<buddy_thought>` tags."
-            .to_string(),
+        "off" => {
+            if lang == ThinkingLang::En {
+                "\n\n---\n\n# Thinking Level: OFF (English)\n\
+                 - Respond directly in 100% natural English with zero deliberation and no `<buddy_thought>` tags. Do not use Chinese."
+                    .to_string()
+            } else {
+                "\n\n---\n\n# Thinking Level: OFF\n\
+                 - Respond directly with zero deliberation and no `<buddy_thought>` tags."
+                    .to_string()
+            }
+        }
         "low" => format!(
             "\n\n---\n\n# Thinking Level: LOW\n\
              {lang_rule}\n\
@@ -987,11 +1125,70 @@ mod tests {
         );
         assert_eq!(
             detect_thinking_language_hint("Explain this Rust error", "zh"),
-            "the exact same language as the user's latest message"
+            "English"
         );
+        let lang_en = detect_thinking_lang("Hey Buddy, how are you?", &[], "zh");
+        assert_eq!(lang_en, ThinkingLang::En);
+        let app_en = build_thinking_appendix_for_lang("medium", lang_en);
+        assert!(app_en.contains("STRICT LANGUAGE RULE"));
+        assert!(app_en.contains("natural English"));
         let lang = detect_thinking_lang("帮我排查一下", &[], "zh");
         let app_zh = build_thinking_appendix_for_lang("high", lang);
         assert!(app_zh.contains("简体中文"));
         assert!(app_zh.contains("reasoning_content"));
+    }
+
+    #[test]
+    fn describe_thinking_capability_matches_all_families_and_overrides() {
+        let g35 = describe_thinking_capability(
+            "gemini",
+            "https://generativelanguage.googleapis.com",
+            "gemini-3.5-flash-lite",
+            "auto",
+        );
+        assert!(g35.is_native);
+        assert_eq!(g35.levels, vec!["off", "low", "medium", "high"]);
+        assert_eq!(g35.family_name, "Gemini 3/3.5");
+        assert_eq!(g35.step_override.as_deref(), Some("minimal_gemini"));
+
+        let mimo = describe_thinking_capability(
+            "openai",
+            "https://token-plan-sgp.xiaomimimo.com/v1",
+            "mimo-v2.6-flash",
+            "auto",
+        );
+        assert!(mimo.is_native);
+        assert_eq!(mimo.levels, vec!["off", "high"]);
+        assert_eq!(mimo.family_name, "MiMo");
+        assert_eq!(mimo.step_override.as_deref(), Some("mimo_binary"));
+
+        let claude = describe_thinking_capability(
+            "anthropic",
+            "https://api.anthropic.com",
+            "claude-sonnet-4-5",
+            "auto",
+        );
+        assert!(claude.is_native);
+        assert_eq!(claude.family_name, "Claude Thinking");
+
+        let forced_prompt = describe_thinking_capability(
+            "gemini",
+            "https://generativelanguage.googleapis.com",
+            "gemini-3.5-flash-lite",
+            "prompt",
+        );
+        assert!(!forced_prompt.is_native);
+        assert_eq!(forced_prompt.levels.len(), 5);
+        assert_eq!(forced_prompt.family_name, "Prompt");
+
+        let forced_native = describe_thinking_capability(
+            "openai",
+            "https://proxy.example.com/v1",
+            "custom-alias",
+            "native",
+        );
+        assert!(forced_native.is_native);
+        assert_eq!(forced_native.family_name, "OpenAI (Native)");
+        assert_eq!(forced_native.step_override.as_deref(), Some("gpt5_minimal"));
     }
 }

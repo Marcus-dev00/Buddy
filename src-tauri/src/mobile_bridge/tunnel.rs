@@ -2,7 +2,7 @@
 //! and encrypted Cloudflare Worker directory publisher for seamless remote mobile reconnect.
 
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,8 +15,9 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const CLOUDFLARED_WIN_URL: &str =
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
+const CLOUDFLARED_RELEASE_API: &str =
+    "https://api.github.com/repos/cloudflare/cloudflared/releases/latest";
+const CLOUDFLARED_ASSET_NAME: &str = "cloudflared-windows-amd64.exe";
 
 /// Detects `(lan_ipv4, tailscale_ipv4)` cleanly with zero external network crates.
 pub fn detect_local_ips() -> (Option<String>, Option<String>) {
@@ -125,6 +126,86 @@ pub async fn publish_tunnel_to_directory(
     Ok(())
 }
 
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(crate) fn extract_sha256_from_digest(digest: &str) -> Option<String> {
+    let trimmed = digest.trim();
+    let hex = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed)
+        .trim();
+    if is_valid_sha256_hex(hex) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Extracts the official SHA-256 hex digest for `asset_name` from a GitHub Release JSON object
+/// (prefers the native `assets[].digest` field, falling back to SHA-256 lines in `body`).
+pub(crate) fn extract_cloudflared_release_info(
+    rel: &serde_json::Value,
+) -> Result<(String, String), String> {
+    let assets = rel["assets"]
+        .as_array()
+        .ok_or_else(|| "GitHub cloudflared release missing assets list".to_string())?;
+    let asset = assets
+        .iter()
+        .find(|a| a["name"].as_str() == Some(CLOUDFLARED_ASSET_NAME))
+        .ok_or_else(|| format!("Asset `{CLOUDFLARED_ASSET_NAME}` not found in latest release"))?;
+    let dl_url = asset["browser_download_url"]
+        .as_str()
+        .filter(|s| s.starts_with("https://"))
+        .ok_or_else(|| "Invalid cloudflared download URL in release metadata".to_string())?
+        .to_string();
+
+    if let Some(hex) = asset["digest"].as_str().and_then(extract_sha256_from_digest) {
+        return Ok((dl_url, hex));
+    }
+
+    if let Some(body) = rel["body"].as_str() {
+        for line in body.lines() {
+            if line.contains(CLOUDFLARED_ASSET_NAME) {
+                for tok in line.split(|c: char| !c.is_ascii_hexdigit()) {
+                    if is_valid_sha256_hex(tok) {
+                        return Ok((dl_url, tok.to_ascii_lowercase()));
+                    }
+                }
+            }
+        }
+    }
+
+    Err("Refusing to download cloudflared without an authoritative SHA-256 digest from GitHub".into())
+}
+
+fn hash_and_validate_pe(path: &Path, min_bytes: u64) -> Result<String, String> {
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if meta_len < min_bytes {
+        return Err(format!("Binary too small ({meta_len} bytes)"));
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut first_read = true;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if first_read {
+            first_read = false;
+            if n < 2 || &buf[..2] != b"MZ" {
+                return Err("Binary failed Windows PE header verification".into());
+            }
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 pub async fn ensure_cloudflared_binary<F>(
     data_dir: &Path,
     mirror_prefix: &str,
@@ -136,30 +217,52 @@ where
     let bin_dir = data_dir.join("engines").join("cloudflared");
     let _ = std::fs::create_dir_all(&bin_dir);
     let bin_path = bin_dir.join("cloudflared.exe");
-    if bin_path.exists()
-        && std::fs::metadata(&bin_path)
-            .map(|m| m.len() > 2_000_000)
-            .unwrap_or(false)
-    {
-        return Ok(bin_path);
+    let sha_path = bin_dir.join("cloudflared.sha256");
+
+    // Reuse cached binary ONLY if its PE header and recorded SHA-256 match cleanly
+    if bin_path.exists() && sha_path.exists() {
+        if let Ok(expected) = std::fs::read_to_string(&sha_path) {
+            let expected = expected.trim().to_ascii_lowercase();
+            if is_valid_sha256_hex(&expected) {
+                if let Ok(actual) = hash_and_validate_pe(&bin_path, 2_000_000) {
+                    if actual == expected {
+                        return Ok(bin_path);
+                    }
+                }
+            }
+        }
     }
 
-    let m = mirror_prefix.trim();
-    let dl_url = if m.is_empty() {
-        CLOUDFLARED_WIN_URL.to_string()
-    } else if m.ends_with('/') {
-        format!("{m}{CLOUDFLARED_WIN_URL}")
-    } else {
-        format!("{m}/{CLOUDFLARED_WIN_URL}")
-    };
-
     let client = reqwest::Client::builder()
+        .user_agent("Buddy-Desktop")
         .timeout(Duration::from_secs(180))
         .build()
         .map_err(|e| e.to_string())?;
+
+    // Always resolve authoritative download URL + SHA-256 directly from GitHub API
+    let rel: serde_json::Value = client
+        .get(CLOUDFLARED_RELEASE_API)
+        .send()
+        .await
+        .map_err(|e| format!("Failed querying cloudflared release metadata: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("GitHub release metadata HTTP error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid cloudflared release JSON: {e}"))?;
+    let (official_url, expected_sha) = extract_cloudflared_release_info(&rel)?;
+
+    let m = mirror_prefix.trim();
+    let dl_url = if m.is_empty() {
+        official_url
+    } else if m.ends_with('/') {
+        format!("{m}{official_url}")
+    } else {
+        format!("{m}/{official_url}")
+    };
+
     let mut resp = client
         .get(&dl_url)
-        .header("User-Agent", "Buddy-Desktop")
         .send()
         .await
         .map_err(|e| format!("Failed to download cloudflared: {e}"))?;
@@ -170,12 +273,17 @@ where
     let total = resp.content_length().unwrap_or(0);
     let tmp_path = bin_dir.join("cloudflared.exe.part");
     let mut file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
     let mut received: u64 = 0;
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| format!("Download interrupted: {e}"))?
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("Download interrupted: {e}")
+        })?
     {
+        hasher.update(&chunk);
         file.write_all(&chunk).map_err(|e| e.to_string())?;
         received += chunk.len() as u64;
         if total > 0 {
@@ -186,10 +294,23 @@ where
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
 
+    let actual_sha = format!("{:x}", hasher.finalize());
+    if actual_sha != expected_sha {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "cloudflared SHA-256 verification failed (expected {expected_sha}, got {actual_sha})"
+        ));
+    }
+    if let Err(e) = hash_and_validate_pe(&tmp_path, 2_000_000) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("cloudflared integrity check failed: {e}"));
+    }
+
     if bin_path.exists() {
         let _ = std::fs::remove_file(&bin_path);
     }
     std::fs::rename(&tmp_path, &bin_path).map_err(|e| e.to_string())?;
+    let _ = std::fs::write(&sha_path, &actual_sha);
     on_progress(100);
     Ok(bin_path)
 }

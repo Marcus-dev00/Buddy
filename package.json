@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test:ui": "node --experimental-strip-types --test tests/thinking.test.ts",
+    "test:ui": "node --experimental-strip-types --test tests/thinking.test.ts tests/i18n_and_utils.test.ts tests/motion.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {

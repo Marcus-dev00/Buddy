@@ -69,15 +69,15 @@ fn run_offline_ocr_sync(source: &str) -> Result<OcrResult, String> {
         let writer = DataWriter::CreateDataWriter(&stream).map_err(|e| e.to_string())?;
         writer.WriteBytes(&png_bytes).map_err(|e| e.to_string())?;
         let store_op = writer.StoreAsync().map_err(|e| e.to_string())?;
-        let _ = store_op.get().map_err(|e| e.to_string())?;
+        let _ = store_op.join().map_err(|e| e.to_string())?;
         let flush_op = writer.FlushAsync().map_err(|e| e.to_string())?;
-        let _ = flush_op.get().map_err(|e| e.to_string())?;
+        let _ = flush_op.join().map_err(|e| e.to_string())?;
         stream.Seek(0).map_err(|e| e.to_string())?;
 
         let dec_op = BitmapDecoder::CreateAsync(&stream).map_err(|e| e.to_string())?;
-        let decoder = dec_op.get().map_err(|e| e.to_string())?;
+        let decoder = dec_op.join().map_err(|e| e.to_string())?;
         let bmp_op = decoder.GetSoftwareBitmapAsync().map_err(|e| e.to_string())?;
-        let software_bitmap = bmp_op.get().map_err(|e| e.to_string())?;
+        let software_bitmap = bmp_op.join().map_err(|e| e.to_string())?;
 
         let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| {
             "No Windows OCR language pack installed in User Profile Languages".to_string()
@@ -91,7 +91,7 @@ fn run_offline_ocr_sync(source: &str) -> Result<OcrResult, String> {
         let rec_op = engine
             .RecognizeAsync(&software_bitmap)
             .map_err(|e| e.to_string())?;
-        let result = rec_op.get().map_err(|e| e.to_string())?;
+        let result = rec_op.join().map_err(|e| e.to_string())?;
 
         let lines = result.Lines().map_err(|e| e.to_string())?;
         let line_count = lines.Size().unwrap_or(0) as usize;
@@ -327,7 +327,7 @@ pub fn inspect_file_locks(path: &str) -> Result<Vec<LockProcessInfo>, String> {
 
         let mut session_handle = 0u32;
         let mut session_key = [0u16; (CCH_RM_SESSION_KEY as usize) + 1];
-        let start_err = RmStartSession(&mut session_handle, 0, PWSTR(session_key.as_mut_ptr()));
+        let start_err = RmStartSession(&mut session_handle, Some(0), PWSTR(session_key.as_mut_ptr()));
         if start_err != ERROR_SUCCESS {
             return Err(format!("RmStartSession failed (code {})", start_err.0));
         }

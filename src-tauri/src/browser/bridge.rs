@@ -15,13 +15,13 @@ use webview2_com::{
     },
 };
 #[cfg(windows)]
-use windows_core_wv::{Interface, PCWSTR};
+use windows::core::{Interface, PCWSTR};
 #[cfg(windows)]
-use windows_wv::Win32::Foundation::HGLOBAL;
+use windows::Win32::Foundation::HGLOBAL;
 #[cfg(windows)]
-use windows_wv::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 #[cfg(windows)]
-use windows_wv::Win32::System::Com::{IStream, STATSTG, STATFLAG_NONAME, STREAM_SEEK_SET};
+use windows::Win32::System::Com::{IStream, STATSTG, STATFLAG_NONAME, STREAM_SEEK_SET};
 
 #[cfg(windows)]
 fn decode_exec_result_json(raw: &str) -> Value {

@@ -14,8 +14,10 @@ pub use schemas::{
 pub use security::{
     is_blocked_ip, resolve_user_path, user_home_dir, validate_public_url, AgentPermissionMode,
 };
-pub(crate) use security::check_path_allowed;
-use security::{approval_flags_for, is_dangerous_shell_command, ToolRiskKind};
+pub(crate) use security::{check_path_allowed, is_mobile_file_allowed};
+use security::{
+    approval_flags_for, is_dangerous_shell_command, is_safe_auto_shell_command, ToolRiskKind,
+};
 #[allow(unused_imports)]
 pub use web::{
     execute_fetch_web_page, execute_web_search, html_to_readable_text, parse_ddg_html,
@@ -406,8 +408,10 @@ pub fn plan_tool_execution(
             };
             let shell_risk = if is_dangerous_shell_command(cmd) {
                 ToolRiskKind::DangerousOrDelete
-            } else {
+            } else if is_safe_auto_shell_command(cmd) {
                 ToolRiskKind::ReversibleWrite
+            } else {
+                ToolRiskKind::ShellApprovalRequired
             };
             make_plan(
                 "Run PowerShell command".to_string(),
@@ -500,11 +504,22 @@ pub fn plan_tool_execution(
         }
         "browser_open" => {
             let url = args["url"].as_str().unwrap_or("");
+            let is_public = validate_public_url(url, false).is_ok();
+            let risk = if is_public {
+                ToolRiskKind::ReadOnly
+            } else {
+                ToolRiskKind::LocalBrowserAccess
+            };
+            let detail = if is_public {
+                url.to_string()
+            } else {
+                format!("{url}\n(Local / LAN / file:// target — requires explicit approval)")
+            };
             make_plan(
                 format!("Browser open `{}`", truncate_chars(url, 38)),
-                Some(url.to_string()),
+                Some(detail),
                 permission_mode,
-                ToolRiskKind::ReadOnly,
+                risk,
             )
         }
         "browser_read" => make_plan(
@@ -1336,13 +1351,26 @@ mod tests {
         assert!(!auto_dl.requires_approval);
 
         // Deletion, overwrite, existing-target copy overwrite, and DANGEROUS run_shell ALWAYS ask even in Auto;
-        // safe/non-destructive run_shell commands run automatically in Auto while still asking in Ask & Default.
+        // in Auto mode, only allowlisted read-only/build shell commands run without confirmation,
+        // while arbitrary non-allowlisted shell commands still ask for explicit confirmation.
         let safe_shell_ask = plan_tool_execution("run_shell", &json!({"command": "git status"}), Some(&base), AgentPermissionMode::Ask);
         assert!(safe_shell_ask.requires_approval && !safe_shell_ask.allow_approve_all);
         let safe_shell_def = plan_tool_execution("run_shell", &json!({"command": "python script.py --format json"}), Some(&base), AgentPermissionMode::Default);
         assert!(safe_shell_def.requires_approval && safe_shell_def.allow_approve_all && !safe_shell_def.is_destructive);
         let safe_shell_auto = plan_tool_execution("run_shell", &json!({"command": "Get-ChildItem | Select-Object Name"}), Some(&base), AgentPermissionMode::Auto);
         assert!(!safe_shell_auto.requires_approval && !safe_shell_auto.is_destructive);
+        let build_shell_auto = plan_tool_execution("run_shell", &json!({"command": "cargo test"}), Some(&base), AgentPermissionMode::Auto);
+        assert!(!build_shell_auto.requires_approval && !build_shell_auto.is_destructive);
+        let arbitrary_shell_auto = plan_tool_execution("run_shell", &json!({"command": "python script.py --format json"}), Some(&base), AgentPermissionMode::Auto);
+        assert!(arbitrary_shell_auto.requires_approval && !arbitrary_shell_auto.allow_approve_all && !arbitrary_shell_auto.is_destructive);
+
+        // browser_open: public URLs are read-only, while localhost / LAN / file:// always require approval
+        let pub_browser = plan_tool_execution("browser_open", &json!({"url": "https://example.com"}), Some(&base), AgentPermissionMode::Auto);
+        assert!(!pub_browser.requires_approval);
+        for local_url in ["http://localhost:3000", "http://192.168.1.1/admin", "file:///C:/Users/Test/a.html"] {
+            let local_browser = plan_tool_execution("browser_open", &json!({"url": local_url}), Some(&base), AgentPermissionMode::Auto);
+            assert!(local_browser.requires_approval && !local_browser.allow_approve_all, "browser_open({local_url}) must require approval");
+        }
 
         for (tool, args) in [
             ("delete_path", json!({"path": "existing.txt"})),

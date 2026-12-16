@@ -269,6 +269,15 @@ export async function resolveAndConnect(cfg: PairingConfig): Promise<{
   return null;
 }
 
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+  }
+}
+
 export async function apiFetch<T = Record<string, unknown>>(
   baseUrl: string,
   token: string,
@@ -285,30 +294,46 @@ export async function apiFetch<T = Record<string, unknown>>(
   });
   const data = (await resp.json().catch(() => ({}))) as T & { error?: string };
   if (!resp.ok) {
-    throw new Error(data.error || `HTTP ${resp.status}`);
+    throw new ApiHttpError(resp.status, data.error || `HTTP ${resp.status}`);
   }
   return data;
 }
 
+export async function fetchMediaTicket(
+  baseUrl: string,
+  token: string
+): Promise<{ ticket: string; expiresInSec: number }> {
+  const res = await apiFetch<{ ticket: string; expires_in_sec?: number }>(
+    baseUrl,
+    token,
+    "/api/auth/ticket",
+    { method: "POST" }
+  );
+  return {
+    ticket: res.ticket,
+    expiresInSec: res.expires_in_sec ?? 900,
+  };
+}
+
 export function buildFileUrl(
   baseUrl: string,
-  token: string,
+  ticket: string,
   filePath: string,
   download = false
 ): string {
-  return `${baseUrl}/api/file?path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(
-    token
+  return `${baseUrl}/api/file?path=${encodeURIComponent(filePath)}&ticket=${encodeURIComponent(
+    ticket
   )}${download ? "&download=1" : ""}`;
 }
 
 export function buildMemoryImageUrl(
   baseUrl: string,
-  token: string,
+  ticket: string,
   memoryId: number,
   full = false,
   download = false
 ): string {
-  return `${baseUrl}/api/memory-image?id=${memoryId}&token=${encodeURIComponent(token)}${
+  return `${baseUrl}/api/memory-image?id=${memoryId}&ticket=${encodeURIComponent(ticket)}${
     full ? "&full=1" : ""
   }${download ? "&download=1" : ""}`;
 }
