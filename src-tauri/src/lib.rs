@@ -4,6 +4,7 @@ mod browser;
 mod commands;
 mod db;
 mod file_dialog;
+mod hotkeys;
 mod llm_protocols;
 mod logger;
 mod mcp;
@@ -29,18 +30,16 @@ use commands::chat::classify_dropped_paths;
 use commands::now_ms;
 use commands::system::{build_updater, UpdateInfo};
 use db::MemoryDb;
+use hotkeys::{HotkeyConfig, HotkeyManager};
 use mcp::McpManager;
 use media_utils::SelfCopyGuard;
 use mobile_bridge::MobileBridgeManager;
 use plugins::PluginManager;
 use prompts::PromptsManager;
-use screen_share::{start_share_hotkey_listener, ScreenShareManager};
+use screen_share::ScreenShareManager;
 use settings::SettingsManager;
 use skills::SkillsManager;
-use snip::{
-    begin_snip_capture, cancel_snip, finish_snip, get_snip_preview, start_snip_hotkey_listener,
-    SnipState,
-};
+use snip::{begin_snip_capture, cancel_snip, finish_snip, get_snip_preview, SnipState};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
@@ -48,7 +47,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use win32_sensors::{
     apply_interaction_mode, apply_window_layout, show_window_no_activate, start_sensor_loops,
-    start_toggle_hotkey_listener, AppSensorState,
+    AppSensorState,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -91,6 +90,7 @@ pub fn run() {
     let browser_mgr = Arc::new(BrowserManager::init(&db.data_dir));
     let mcp_mgr = Arc::new(McpManager::init(&db.data_dir));
     let mobile_mgr = Arc::new(MobileBridgeManager::init(&db.data_dir));
+    let hotkey_mgr = Arc::new(HotkeyManager::default());
 
     let boot_settings = settings_mgr.clone();
     std::thread::spawn(move || {
@@ -121,10 +121,13 @@ pub fn run() {
         .manage(browser_mgr.clone())
         .manage(mcp_mgr.clone())
         .manage(mobile_mgr.clone())
+        .manage(hotkey_mgr.clone())
         .invoke_handler(tauri::generate_handler![
             commands::system::set_expanded,
             commands::system::set_window_mode,
             commands::system::toggle_window_maximize,
+            commands::system::begin_window_morph,
+            commands::system::finish_window_morph,
             commands::system::start_window_mode_drag,
             commands::system::update_pill_bounds,
             commands::system::get_dock_state,
@@ -149,6 +152,7 @@ pub fn run() {
             commands::system::copy_memory_to_clipboard,
             commands::system::read_memory_image,
             commands::system::get_settings,
+            commands::system::get_hotkey_status,
             commands::system::save_settings,
             commands::system::verify_and_save_model_config,
             commands::system::save_model_profile,
@@ -433,6 +437,7 @@ pub fn run() {
                 WindowEvent::Focused(false) => {
                     // Compact Dynamic Island auto-collapses on blur; Large Window Mode stays open like a normal app.
                     if !focus_state.is_window_mode.load(Ordering::Relaxed)
+                        && !focus_state.is_morphing.load(Ordering::Relaxed)
                         && focus_state.is_expanded.load(Ordering::Relaxed)
                         && !focus_state.is_dragging.load(Ordering::Relaxed)
                         && !focus_state.suspend_auto_collapse.load(Ordering::Acquire)
@@ -469,9 +474,17 @@ pub fn run() {
                 copy_guard.clone(),
             );
             watchers::start_screenshot_folder_watcher(app.handle().clone(), db.clone());
-            start_snip_hotkey_listener(app.handle().clone(), snip_state.clone());
-            start_share_hotkey_listener(app.handle().clone(), sensor_state.clone(), share_mgr.clone());
-            start_toggle_hotkey_listener(app.handle().clone(), sensor_state.clone());
+            hotkey_mgr.start(
+                app.handle().clone(),
+                sensor_state.clone(),
+                snip_state.clone(),
+                share_mgr.clone(),
+                HotkeyConfig {
+                    toggle: initial_cfg.hotkey_toggle.clone(),
+                    snip: initial_cfg.hotkey_snip.clone(),
+                    share: initial_cfg.hotkey_share.clone(),
+                },
+            );
             music_sensor::start_music_sensor(app.handle().clone(), sensor_state.clone());
             reminders::start_reminder_loop(app.handle().clone(), db.clone());
             mobile_mgr.attach_event_forwarders(app.handle());

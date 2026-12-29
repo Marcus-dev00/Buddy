@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
+  AlertTriangle,
   Camera,
+  CheckCircle2,
   Cpu,
   Download,
   FolderOpen,
+  Keyboard,
   Loader2,
   Plug,
   RotateCcw,
@@ -24,10 +28,69 @@ import {
 import { onUiError } from "../utils/log";
 import { getStepDisplay, ThinkingSlider } from "./ChatTab";
 import { McpSection } from "./McpSection";
+import { MiniBuddyEyes } from "./MiniBuddyEyes";
 import { MobileLinkCard } from "./MobileLinkCard";
 import { ModelProfilesSection } from "./ModelProfilesSection";
 import { DarkSelect, LANGUAGE_OPTIONS, ToggleSwitch } from "./SettingsControls";
-import type { AppSettings, McpServerStatus, UiLang, UpdateInfo } from "../types";
+import type {
+  AppSettings,
+  HotkeyBindingStatus,
+  McpServerStatus,
+  UiLang,
+  UpdateInfo,
+} from "../types";
+
+type HotkeyActionId = "toggle" | "snip" | "share";
+
+function formatKeyEventToShortcut(e: React.KeyboardEvent): string | null {
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Win");
+  if (mods.length === 0) return null;
+
+  const code = e.code || "";
+  let keyLabel: string | null = null;
+  if (/^Key([A-Z])$/.test(code)) {
+    keyLabel = code.slice(3);
+  } else if (/^Digit([0-9])$/.test(code)) {
+    keyLabel = code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
+    keyLabel = code;
+  } else {
+    const codeMap: Record<string, string> = {
+      Space: "Space",
+      Tab: "Tab",
+      Enter: "Enter",
+      Backspace: "Backspace",
+      Delete: "Delete",
+      Insert: "Insert",
+      Home: "Home",
+      End: "End",
+      PageUp: "PageUp",
+      PageDown: "PageDown",
+      ArrowUp: "Up",
+      ArrowDown: "Down",
+      ArrowLeft: "Left",
+      ArrowRight: "Right",
+      Minus: "-",
+      Equal: "=",
+      BracketLeft: "[",
+      BracketRight: "]",
+      Semicolon: ";",
+      Quote: "'",
+      Comma: ",",
+      Period: ".",
+      Slash: "/",
+      Backquote: "`",
+      Backslash: "\\",
+    };
+    keyLabel = codeMap[code] ?? null;
+  }
+  if (!keyLabel) return null;
+  return [...mods, keyLabel].join("+");
+}
 
 interface SettingsTabProps {
   isWindowMode?: boolean;
@@ -72,6 +135,8 @@ export default function SettingsTab({
   const [browserCleared, setBrowserCleared] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [mcpError, setMcpError] = useState<string | null>(null);
+  const [hotkeyStatuses, setHotkeyStatuses] = useState<HotkeyBindingStatus[]>([]);
+  const [recordingHotkey, setRecordingHotkey] = useState<HotkeyActionId | null>(null);
   const activeDraftChatModel = resolveActiveChatModel(draft);
   const draftThinkingCap = useThinkingCapability(activeDraftChatModel);
 
@@ -79,6 +144,15 @@ export default function SettingsTab({
     void invoke<McpServerStatus[]>("list_mcp_servers")
       .then(setMcpServers)
       .catch(onUiError("list_mcp_servers"));
+    void invoke<HotkeyBindingStatus[]>("get_hotkey_status")
+      .then(setHotkeyStatuses)
+      .catch(onUiError("get_hotkey_status"));
+    const unlistenPromise = listen<HotkeyBindingStatus[]>("buddy://hotkey-status", (e) => {
+      setHotkeyStatuses(e.payload || []);
+    });
+    return () => {
+      void unlistenPromise.then((un) => un());
+    };
   }, []);
 
   useEffect(() => {
@@ -124,6 +198,13 @@ export default function SettingsTab({
       {/* Navigation: Left vertical rail in Window Mode, top 5-capsule bar in compact Island Mode */}
       {isWindowMode ? (
         <aside className="w-48 shrink-0 border-r border-white/[0.08] pr-4 space-y-1">
+          <div className="flex items-center gap-2.5 px-2.5 pb-3 mb-2 border-b border-white/[0.07]">
+            <MiniBuddyEyes size="sm" />
+            <div className="min-w-0">
+              <div className="text-[12px] font-semibold text-white leading-tight">Buddy</div>
+              <div className="text-[10px] text-sky-300/75 font-mono">v{appVersion}</div>
+            </div>
+          </div>
           {navItems.map(({ id, label, Icon }) => {
             const active = section === id;
             return (
@@ -361,6 +442,134 @@ export default function SettingsTab({
                   void handleSaveDirect(next, false);
                 }}
               />
+            </div>
+
+            <div className="pt-1.5 border-t border-white/[0.06] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-medium text-white flex items-center gap-1.5">
+                    <Keyboard className="w-3.5 h-3.5 text-sky-300" />
+                    <span>{s.hotkeysTitle}</span>
+                  </div>
+                  <div className="text-[10px] text-white/45">{s.hotkeysDesc}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: AppSettings = {
+                      ...draft,
+                      hotkey_toggle: "Ctrl+Alt+B",
+                      hotkey_snip: "Alt+Shift+S",
+                      hotkey_share: "Alt+Shift+P",
+                    };
+                    setDraft(next);
+                    setRecordingHotkey(null);
+                    void handleSaveDirect(next, false);
+                  }}
+                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.13] border border-white/10 text-[10px] text-white/75 transition"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  <span>{s.hotkeyResetDefaults}</span>
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {(
+                  [
+                    {
+                      id: "toggle" as const,
+                      label: s.hotkeyToggle,
+                      field: "hotkey_toggle" as const,
+                      fallback: "Ctrl+Alt+B",
+                    },
+                    {
+                      id: "snip" as const,
+                      label: s.hotkeySnip,
+                      field: "hotkey_snip" as const,
+                      fallback: "Alt+Shift+S",
+                    },
+                    {
+                      id: "share" as const,
+                      label: s.hotkeyShare,
+                      field: "hotkey_share" as const,
+                      fallback: "Alt+Shift+P",
+                    },
+                  ] as const
+                ).map((item) => {
+                  const val = draft[item.field] ?? item.fallback;
+                  const st = hotkeyStatuses.find((h) => h.id === item.id);
+                  const isRec = recordingHotkey === item.id;
+                  const hasConflict = Boolean(st?.enabled && !st?.registered && st?.conflict);
+                  return (
+                    <div key={item.id} className="space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-white/75 truncate">{item.label}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {hasConflict ? (
+                            <span title={st?.conflict || ""}>
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                            </span>
+                          ) : st?.registered ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-400/75" />
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => setRecordingHotkey(isRec ? null : item.id)}
+                            onBlur={() => {
+                              if (isRec) setRecordingHotkey(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (!isRec) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (e.key === "Escape") {
+                                setRecordingHotkey(null);
+                                return;
+                              }
+                              if (
+                                (e.key === "Backspace" || e.key === "Delete") &&
+                                !e.ctrlKey &&
+                                !e.altKey &&
+                                !e.shiftKey
+                              ) {
+                                const next = { ...draft, [item.field]: "" };
+                                setDraft(next);
+                                setRecordingHotkey(null);
+                                void handleSaveDirect(next, false);
+                                return;
+                              }
+                              const combo = formatKeyEventToShortcut(e);
+                              if (combo) {
+                                const next = { ...draft, [item.field]: combo };
+                                setDraft(next);
+                                setRecordingHotkey(null);
+                                void handleSaveDirect(next, false);
+                              }
+                            }}
+                            className={`min-w-[116px] px-2.5 py-1 rounded-lg border font-mono text-[10.5px] text-center transition ${
+                              isRec
+                                ? "bg-sky-500/20 border-sky-400 text-sky-200 ring-1 ring-sky-400/40"
+                                : hasConflict
+                                ? "bg-amber-500/12 border-amber-400/50 text-amber-200 hover:bg-amber-500/20"
+                                : "bg-black/30 border-white/12 text-white/85 hover:border-sky-400/45"
+                            }`}
+                          >
+                            {isRec
+                              ? s.hotkeyRecording
+                              : val.trim()
+                              ? val
+                              : s.hotkeyDisabled}
+                          </button>
+                        </div>
+                      </div>
+                      {hasConflict && st?.conflict && (
+                        <div className="text-[9.5px] text-amber-300/85 pl-0.5">
+                          {st.conflict}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="pt-1.5 border-t border-white/[0.06] flex items-center justify-between gap-3">

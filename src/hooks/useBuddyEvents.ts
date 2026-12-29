@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type React from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { logUiError, onUiError } from "../utils/log";
+import { logUiError, notifyUiToast, onUiError } from "../utils/log";
 import { listen } from "@tauri-apps/api/event";
 import type { FloatingBubble } from "../components/FloatingBubbleOverlay";
 import { getStrings } from "../i18n";
@@ -16,6 +16,7 @@ import type {
   ColorPickedPayload,
   DockEdge,
   DockStatePayload,
+  HotkeyBindingStatus,
   LayoutDims,
   MemoryItem,
   MusicPayload,
@@ -203,6 +204,19 @@ export function useBuddyEvents(params: UseBuddyEventsParams): void {
         await paramsRef.current.refreshConversations();
       } catch (err) {
         logUiError("bootstrap", err);
+      }
+      try {
+        const hkStatuses = await invoke<HotkeyBindingStatus[]>("get_hotkey_status");
+        const conflicts = hkStatuses.filter((h) => h.enabled && !h.registered && h.conflict);
+        if (conflicts.length > 0) {
+          const summary = conflicts.map((c) => c.shortcut || c.id).join(", ");
+          notifyUiToast(
+            getStrings(loadedLang).settings.hotkeyConflictToast.replace("{items}", summary),
+            "warn"
+          );
+        }
+      } catch (err) {
+        logUiError("hotkeys", err);
       }
       paramsRef.current.applyVisualTargets("idle");
     })();
@@ -534,7 +548,7 @@ export function useBuddyEvents(params: UseBuddyEventsParams): void {
           const cid = ctx.activeConversationIdRef.current;
           if (cid !== null) {
             void invoke("accept_share_whisper", { conversationId: cid, text: w.text }).catch(
-              () => {}
+              onUiError("share")
             );
           }
           ctx.setMessages((prev) => [...prev, { id: Date.now(), role: "assistant", text: w.text }]);
@@ -572,7 +586,17 @@ export function useBuddyEvents(params: UseBuddyEventsParams): void {
             void ctx.loadConversationMessages(cid, ctx.langRef.current);
           }
         }
-      )
+      ),
+      listen<HotkeyBindingStatus[]>("buddy://hotkey-conflicts", (e) => {
+        const conflicts = e.payload || [];
+        if (conflicts.length === 0) return;
+        const summary = conflicts.map((c) => c.shortcut || c.id).join(", ");
+        const curLang = paramsRef.current.langRef.current;
+        notifyUiToast(
+          getStrings(curLang).settings.hotkeyConflictToast.replace("{items}", summary),
+          "warn"
+        );
+      })
     );
 
     const onKeyDown = (e: KeyboardEvent) => {

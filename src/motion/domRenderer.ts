@@ -18,8 +18,8 @@ export function applyEyePoseAttributes(refs: MotionDomRefs, pose: EyePose): void
   const glintRy = Math.min(4.5, Math.max(0.8, pose.pillH * 0.14));
   const glintFade = Math.min(1, Math.max(0, (pose.pillH - 7) / 14));
   const effectiveGlintOp = pose.glintOp * glintFade * Math.min(1, pose.pillOp);
-  const glowRx = Math.max(5, pose.pillW * 0.5 + 1.5);
-  const glowRy = pose.pillOp < 0.2 ? 5.5 : Math.max(4.5, pose.pillH * 0.5 + 1.5);
+  const glowRx = Math.max(5, pose.pillW * 0.5 + 2.2);
+  const glowRy = pose.pillOp < 0.2 ? 5.5 : Math.max(4.5, pose.pillH * 0.5 + 2.2);
   const effectiveGlowOp = pose.pillOp < 0.2 ? 0 : pose.glowOp;
   const dStr = `M 8 22 Q 22 ${(22 + pose.arcBend).toFixed(2)} 36 22`;
 
@@ -33,7 +33,7 @@ export function applyEyePoseAttributes(refs: MotionDomRefs, pose: EyePose): void
       glow.setAttribute("rx", glowRx.toFixed(2));
       glow.setAttribute("ry", glowRy.toFixed(2));
       glow.setAttribute("opacity", effectiveGlowOp.toFixed(2));
-      glow.setAttribute("fill", "#ffffff");
+      glow.setAttribute("fill", "#38bdf8");
     }
     if (pill) {
       pill.setAttribute("x", px.toFixed(2));
@@ -214,6 +214,12 @@ export function applyPillLayoutGeometry(
     refs.clipBoxRef.current.style.clipPath = `inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px round ${rad.toFixed(1)}px)`;
   }
 
+  if (refs.morphLayerRef.current) {
+    const originX = (boxX + clampedW / 2).toFixed(1);
+    const originY = (boxY + clampedH / 2).toFixed(1);
+    refs.morphLayerRef.current.style.transformOrigin = `${originX}px ${originY}px`;
+  }
+
   if (refs.eyesStageRef.current) {
     if (side) {
       refs.eyesStageRef.current.style.width = `${s.stageW.toFixed(1)}px`;
@@ -230,13 +236,25 @@ export function applyFrameTransforms(
   refs: MotionDomRefs,
   s: SpringState,
   st: BuddyState,
-  side: boolean
+  dock: DockEdge
 ): void {
+  const side = isSideDock(dock);
   if (refs.morphLayerRef.current) {
-    refs.morphLayerRef.current.style.transform =
-      st === "expanded"
-        ? ""
-        : `translateY(${s.capY.toFixed(2)}px) rotate(${s.capRot.toFixed(2)}deg) scale(${s.capScale.toFixed(4)})`;
+    if (st === "expanded") {
+      refs.morphLayerRef.current.style.transform = "";
+    } else {
+      const safeRot = Math.max(-3.5, Math.min(3.5, s.capRot));
+      const safeScale = Math.max(0.92, Math.min(1.045, s.capScale));
+      // Slight inward cushion away from the screen edge when tilting or scaling so the pill never clips off-screen
+      const extraLift = Math.abs(safeRot) * 0.55 + Math.max(0, safeScale - 1) * 24;
+      let tx = 0;
+      let ty = s.capY;
+      if (dock === "top") ty += extraLift;
+      else if (dock === "bottom") ty -= extraLift;
+      else if (dock === "left") tx += extraLift;
+      else if (dock === "right") tx -= extraLift;
+      refs.morphLayerRef.current.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) rotate(${safeRot.toFixed(2)}deg) scale(${safeScale.toFixed(4)})`;
+    }
   }
 
   if (refs.facePivotRef.current) {

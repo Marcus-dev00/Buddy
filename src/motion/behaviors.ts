@@ -1,7 +1,6 @@
-import type { BuddyState, DockEdge, ShareStatePayload, ThinkingLevel } from "../types";
+import type { BuddyState, ShareStatePayload, ThinkingLevel } from "../types";
 import {
   EYE_POSES,
-  isSideDock,
   type AnimFlags,
   type BuddyMusicRuntime,
   type EyeMorphState,
@@ -30,15 +29,16 @@ export function pickNextIdleBehavior(
   cb: BehaviorCallbacks
 ): void {
   const pool: { kind: IdleBehavior; weight: number; min: number; max: number }[] = [
-    { kind: "long_doze", weight: 36, min: 7.5, max: 13.5 },
-    { kind: "eavesdrop", weight: 16, min: 2.8, max: 4.4 },
-    { kind: "daydream_dots", weight: 14, min: 3.0, max: 4.5 },
-    { kind: "look_around", weight: 14, min: 2.6, max: 4.0 },
-    { kind: "yawn", weight: 10, min: 2.2, max: 2.8 },
-    { kind: "wink_play", weight: 6, min: 1.6, max: 2.2 },
+    { kind: "long_doze", weight: 32, min: 7.5, max: 13.0 },
+    { kind: "eavesdrop", weight: 14, min: 2.8, max: 4.2 },
+    { kind: "daydream_dots", weight: 11, min: 3.0, max: 4.4 },
+    { kind: "look_around", weight: 14, min: 2.6, max: 3.8 },
+    { kind: "head_tilt", weight: 12, min: 2.0, max: 2.8 },
+    { kind: "double_blink", weight: 10, min: 1.5, max: 2.0 },
+    { kind: "wink_play", weight: 8, min: 1.6, max: 2.2 },
     {
       kind: "startled_wake",
-      weight: prev === "long_doze" ? 20 : 4,
+      weight: prev === "long_doze" ? 16 : 3,
       min: 1.2,
       max: 1.8,
     },
@@ -60,7 +60,6 @@ export function pickNextIdleBehavior(
   f.idleDir = Math.random() < 0.5 ? -1 : 1;
 
   refs.idleDotsRef.current?.classList.add("hidden");
-  refs.mouthSvgRef.current?.classList.add("hidden");
   s.tCapRot = 0;
   s.tesx = 1;
   s.tesy = 1;
@@ -69,15 +68,13 @@ export function pickNextIdleBehavior(
     f.idleEyeMode = "doze";
     cb.renderEyeSvg("doze", 4.5);
     cb.setCapsuleSizeTarget(152, 42, 21, 42);
-  } else if (chosen.kind === "yawn") {
-    f.idleEyeMode = "doze";
-    cb.renderEyeSvg("doze", 7.0);
-    refs.mouthSvgRef.current?.classList.remove("hidden");
-    if (refs.mouthShapeRef.current) refs.mouthShapeRef.current.innerHTML = "";
-    cb.setCapsuleSizeTarget(152, 60, 21, 60);
+  } else if (chosen.kind === "head_tilt") {
+    f.idleEyeMode = "open";
+    cb.renderEyeSvg("open", 10.0);
+    cb.setCapsuleSizeTarget(156, 44, 22, 44);
   } else {
     f.idleEyeMode = "open";
-    cb.renderEyeSvg("open", chosen.kind === "startled_wake" ? 16.0 : 8.5);
+    cb.renderEyeSvg("open", chosen.kind === "startled_wake" ? 16.0 : 9.0);
     cb.setCapsuleSizeTarget(152, 44, 21, 44);
     if (chosen.kind === "daydream_dots" && refs.idleDotsRef.current) {
       refs.idleDotsRef.current.style.top = "";
@@ -146,7 +143,15 @@ export function stepIdleFrame(
 
   f.idleElapsed += dt;
   if (f.idleElapsed >= f.idleDuration) {
-    if (f.idleBehavior === "settle_drowsy") {
+    if (f.idleBehavior === "startup_wake") {
+      f.startupPlayed = true;
+      f.idleBehavior = "settle_drowsy";
+      f.idleElapsed = 0;
+      f.idleDuration = 3.2;
+      f.idleEyeMode = "open";
+      cb.renderEyeSvg("open", 8.5);
+      cb.setCapsuleSizeTarget(152, 42, 21, 42);
+    } else if (f.idleBehavior === "settle_drowsy") {
       f.idleBehavior = "long_doze";
       f.idleElapsed = 0;
       f.idleDuration = 8.0 + Math.random() * 5.0;
@@ -162,7 +167,43 @@ export function stepIdleFrame(
   const dur = f.idleDuration;
   const kind = f.idleBehavior;
 
-  if (kind === "settle_drowsy") {
+  if (kind === "startup_wake") {
+    // Pure eye startup script: sleepy wake -> bright double-blink -> curious left-right glance
+    const p = Math.min(1, el / dur);
+    if (p < 0.34) {
+      const u = p / 0.34;
+      em.target = { ...EYE_POSES.doze, pillH: 9.5 + u * 24.5, glowOp: 0.04 + u * 0.1 };
+      f.eyeSpeed = 9.0;
+      s.tex = 0;
+      s.tey = (1 - u) * 1.4;
+      s.tCapScale = 1 + Math.sin(u * Math.PI) * 0.024;
+      s.tCapRot = 0;
+    } else if (p < 0.66) {
+      const u = (p - 0.34) / 0.32;
+      f.idleEyeMode = "open";
+      em.target = { ...EYE_POSES.open };
+      f.eyeSpeed = 13.0;
+      const b1 = u > 0.12 && u < 0.38 ? Math.sin(((u - 0.12) / 0.26) * Math.PI) : 0;
+      const b2 = u > 0.5 && u < 0.76 ? Math.sin(((u - 0.5) / 0.26) * Math.PI) : 0;
+      const b = Math.max(b1, b2);
+      s.tesy = Math.max(0.08, 1 - b * 0.92);
+      s.tesx = 1 + b * 0.1;
+      s.tex = 0;
+      s.tey = 0;
+      s.tCapScale = 1;
+      s.tCapRot = 0;
+    } else {
+      const u = (p - 0.66) / 0.34;
+      em.target = { ...EYE_POSES.open };
+      f.eyeSpeed = 10.0;
+      s.tesy = 1;
+      s.tesx = 1;
+      s.tex = Math.sin(u * Math.PI * 2) * 4.8;
+      s.tey = 0.4;
+      s.tCapRot = s.tex * 0.38;
+      s.tCapScale = 1;
+    }
+  } else if (kind === "settle_drowsy") {
     const p = Math.min(1, el / dur);
     s.tex = Math.sin(t * 0.8) * (1 - p) * 1.8;
     s.tey = p * 1.4;
@@ -204,26 +245,34 @@ export function stepIdleFrame(
     s.tey = 3.2;
     s.tCapRot = 3.2 * f.idleDir;
     s.tCapScale = 1.015;
-  } else if (kind === "yawn") {
+  } else if (kind === "double_blink") {
+    // Crisp curious double-blink
     const p = Math.min(1, el / dur);
-    const curve =
-      p < 0.35
-        ? Math.sin((p / 0.35) * (Math.PI / 2))
-        : p < 0.65
-        ? 1.0 - Math.sin(((p - 0.35) / 0.3) * Math.PI) * 0.08
-        : Math.cos(((p - 0.65) / 0.35) * (Math.PI / 2));
-    const eased = Math.max(0, curve);
-    const rx = 1.5 + eased * 4.0;
-    const ry = 1.5 + eased * 6.0;
-    if (refs.mouthShapeRef.current) {
-      refs.mouthShapeRef.current.innerHTML = `<ellipse cx="18" cy="12" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" fill="#ffffff" opacity="${(eased * 0.92).toFixed(2)}" />`;
-    }
-    s.tex = 0;
-    s.tey = -7.5 * eased;
-    s.tesy = 1 - eased * 0.45;
-    s.tesx = 1 + eased * 0.1;
-    s.tCapScale = 1 + eased * 0.03;
-    s.tCapRot = -1.2 * eased;
+    const blink1 = p > 0.14 && p < 0.34 ? Math.sin(((p - 0.14) / 0.2) * Math.PI) : 0;
+    const blink2 = p > 0.42 && p < 0.62 ? Math.sin(((p - 0.42) / 0.2) * Math.PI) : 0;
+    const b = Math.max(blink1, blink2);
+    s.tesy = Math.max(0.08, 1 - b * 0.92);
+    s.tesx = 1 + b * 0.1;
+    s.tex = p > 0.62 ? 2.4 * f.idleDir : 0;
+    s.tey = -0.6;
+    s.tCapRot = p > 0.62 ? 1.8 * f.idleDir : 0;
+    s.tCapScale = 1;
+  } else if (kind === "head_tilt") {
+    // Curious puppy head tilt
+    const p = Math.min(1, el / dur);
+    const hold =
+      p < 0.2
+        ? p / 0.2
+        : p < 0.78
+        ? 1.0
+        : Math.max(0, 1 - (p - 0.78) / 0.22);
+    em.target = { ...EYE_POSES.open, pillW: 27, pillH: 35, glowOp: 0.14 };
+    f.eyeSpeed = 10.0;
+    s.tex = 3.0 * f.idleDir * hold;
+    s.tey = -1.0 * hold;
+    s.tCapRot = 3.4 * f.idleDir * hold;
+    s.teRot = 5.2 * f.idleDir * hold;
+    s.tCapScale = 1 + hold * 0.015;
   } else if (kind === "look_around") {
     const p = el / dur;
     s.tex = p < 0.33 ? -5.5 * f.idleDir : p < 0.66 ? 5.5 * f.idleDir : 0;
@@ -247,7 +296,6 @@ export function stepCaptureFrame(
   s: SpringState,
   f: AnimFlags,
   refs: MotionDomRefs,
-  dockEdge: DockEdge,
   dt: number,
   cb: BehaviorCallbacks
 ): void {
@@ -255,21 +303,16 @@ export function stepCaptureFrame(
   if (f.captureElapsed < 0.48) {
     const p = Math.min(1, f.captureElapsed / 0.48);
     const easeIn = p * p * (3 - 2 * p);
-    const openAmt = Math.sin(p * Math.PI);
-    const rx = 2.5 + openAmt * 3.8;
-    const ry = 2.5 + openAmt * 4.4;
-    if (refs.mouthShapeRef.current) {
-      refs.mouthShapeRef.current.innerHTML = `<ellipse cx="18" cy="11" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" fill="#ffffff" opacity="${(0.65 + openAmt * 0.35).toFixed(2)}" />`;
-    }
+    const pulse = Math.sin(p * Math.PI);
     const inv = 1 - easeIn;
-    const swirl = Math.sin(p * Math.PI * 1.5) * 6 * inv;
-    const cx = (refs.facePivotRef.current?.clientWidth || 176) / 2;
+    const swirl = Math.sin(p * Math.PI * 1.5) * 5 * inv;
+    const cx = (refs.facePivotRef.current?.clientWidth || 168) / 2;
     const offsets: [number, number][] = [
-      [cx - 3 - inv * 54, 38 - inv * 12 + swirl],
-      [cx + inv * 54, 38 - inv * 10 - swirl],
-      [cx - 2 - inv * 32, 42 + inv * 18],
-      [cx + 3 + inv * 34, 42 + inv * 16],
-      [cx + swirl * 0.4, 40 + inv * 22],
+      [cx - 3 - inv * 50, 22 - inv * 8 + swirl],
+      [cx + inv * 50, 22 - inv * 6 - swirl],
+      [cx - 2 - inv * 28, 24 + inv * 12],
+      [cx + 3 + inv * 30, 24 + inv * 10],
+      [cx + swirl * 0.4, 22 + inv * 13],
     ];
     offsets.forEach(([ox, oy], idx) => {
       const el = refs.particleElsRef.current[idx];
@@ -280,24 +323,17 @@ export function stepCaptureFrame(
       }
     });
     s.tex = 0;
-    s.tey = -5 * openAmt;
-    s.tesx = 1.05;
-    s.tesy = 1.05;
+    s.tey = -1.2 * pulse;
+    s.tesx = 1 + pulse * 0.1;
+    s.tesy = 1 + pulse * 0.1;
     s.tCapRot = 0;
   } else if (f.capturePhase === "inhale") {
     f.capturePhase = "swallow";
     refs.particlesRef.current?.classList.add("hidden");
-    refs.mouthSvgRef.current?.classList.add("hidden");
     cb.renderEyeSvg("happy", 14.0);
-    if (!isSideDock(dockEdge)) {
-      refs.captureToastRef.current?.classList.remove("hidden");
-      refs.captureToastRef.current?.classList.add("flex");
-      cb.setCapsuleSizeTarget(258, 44, 22, 44, false);
-    } else {
-      cb.setCapsuleSizeTarget(176, 42, 21, 42, false);
-    }
+    cb.setCapsuleSizeTarget(156, 42, 21, 42, false);
     s.tey = 0;
-    s.vCapScale = -1.8;
+    s.vCapScale = -0.9;
     s.tCapRot = 0;
     s.tesx = 1;
     s.tesy = 1;
@@ -343,7 +379,7 @@ export function stepExpandedFrame(
         refs.rightEyeShapeRef.current.style.transform = "";
       }
     } else if (thinkingLevel === "low") {
-      em.target = { ...EYE_POSES.open, glowOp: 0.08 };
+      em.target = { ...EYE_POSES.open, glowOp: 0.14 };
       f.eyeSpeed = 10.0;
       s.tex = Math.sin(t * 1.1) * 1.8;
       s.tey = -1.2;
@@ -351,7 +387,7 @@ export function stepExpandedFrame(
       const breath = 0.5 + 0.5 * Math.sin(t * 2.8);
       setEyePulse(0.97 + breath * 0.06, 0.82 + breath * 0.18);
     } else if (thinkingLevel === "high") {
-      em.target = { ...EYE_POSES.open, pillW: 27, pillH: 27, glowOp: 0.3 };
+      em.target = { ...EYE_POSES.open, pillW: 27, pillH: 27, glowOp: 0.34 };
       f.eyeSpeed = 9.0;
       s.tex = Math.sin(t * 2.3) * 4.4;
       s.tey = -1.4;
@@ -360,7 +396,7 @@ export function stepExpandedFrame(
       refs.idleDotsRef.current?.classList.add("hidden");
       setEyePulse(0.91 + breath * 0.16, 0.58 + breath * 0.42);
     } else if (thinkingLevel === "max") {
-      em.target = { ...EYE_POSES.open, pillW: 28, pillH: 24, glowOp: 0.48 };
+      em.target = { ...EYE_POSES.open, pillW: 28, pillH: 24, glowOp: 0.5 };
       f.eyeSpeed = 9.0;
       const stepIdx = Math.floor(t / 0.85) % 4;
       const branchTargets: [number, number][] = [
@@ -442,7 +478,11 @@ export function stepBlink(
     ((st === "expanded" && !thinking) ||
       st === "peek" ||
       st === "music" ||
-      (st === "idle" && f.idleEyeMode === "open" && f.idleBehavior !== "wink_play"))
+      (st === "idle" &&
+        f.idleEyeMode === "open" &&
+        f.idleBehavior !== "wink_play" &&
+        f.idleBehavior !== "double_blink" &&
+        f.idleBehavior !== "startup_wake"))
   ) {
     f.blinkTimer += dt;
     if (f.blinkTimer >= f.nextBlinkAt) {

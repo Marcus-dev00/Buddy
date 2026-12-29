@@ -312,6 +312,57 @@ pub fn set_window_topmost(window: &tauri::WebviewWindow, topmost: bool) {
     let _ = window.set_always_on_top(topmost);
 }
 
+#[cfg(windows)]
+fn set_window_rect_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, w: i32, h: i32) {
+    if let Some(hwnd) = to_hwnd(window) {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                w.max(1),
+                h.max(1),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    } else {
+        let _ = window.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+#[cfg(not(windows))]
+fn set_window_rect_atomic(window: &tauri::WebviewWindow, x: i32, y: i32, w: i32, h: i32) {
+    let _ = window.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+fn compute_window_mode_phys_rect(
+    wx: i32,
+    wy: i32,
+    ww: i32,
+    wh: i32,
+    scale: f64,
+    maximized: bool,
+) -> (i32, i32, i32, i32) {
+    if maximized {
+        (wx, wy, ww.max(480), wh.max(400))
+    } else {
+        let margin_x = (80.0 * scale).round() as i32;
+        let margin_y = (72.0 * scale).round() as i32;
+        let target_w = ((1120.0 * scale).round() as i32)
+            .min((ww - margin_x).max(760))
+            .max(680);
+        let target_h = ((760.0 * scale).round() as i32)
+            .min((wh - margin_y).max(540))
+            .max(500);
+        let x = wx + (ww - target_w) / 2;
+        let y = wy + (wh - target_h) / 2;
+        (x, y, target_w, target_h)
+    }
+}
+
 /// Positions and sizes the main window for Large Window Mode (centered spacious window or full work-area maximized).
 pub fn apply_window_mode_bounds(
     window: &tauri::WebviewWindow,
@@ -327,23 +378,264 @@ pub fn apply_window_mode_bounds(
     } else {
         get_primary_work_area()
     };
+    let (x, y, w, h) = compute_window_mode_phys_rect(wx, wy, ww, wh, scale, maximized);
+    set_window_rect_atomic(window, x, y, w, h);
+}
 
-    if maximized {
-        let _ = window.set_size(PhysicalSize::new(ww.max(480) as u32, wh.max(400) as u32));
-        let _ = window.set_position(PhysicalPosition::new(wx, wy));
+fn compute_island_or_pill_rect_in_work_area(
+    state: &AppSensorState,
+    wx: i32,
+    wy: i32,
+    ww: i32,
+    wh: i32,
+    scale: f64,
+    expanded: bool,
+) -> super::MorphBoxRect {
+    let dock_edge = state.get_dock_edge();
+    let edge_gap = (DOCK_EDGE_GAP_LOGICAL * scale).round() as i32;
+    let cx_raw = if state.has_anchor.load(Ordering::Relaxed) {
+        state.anchor_cx.load(Ordering::Relaxed)
     } else {
-        let margin_x = (80.0 * scale).round() as i32;
-        let margin_y = (72.0 * scale).round() as i32;
-        let target_w = ((1120.0 * scale).round() as i32)
-            .min((ww - margin_x).max(760))
-            .max(680);
-        let target_h = ((760.0 * scale).round() as i32)
-            .min((wh - margin_y).max(540))
-            .max(500);
-        let x = wx + (ww - target_w) / 2;
-        let y = wy + (wh - target_h) / 2;
-        let _ = window.set_size(PhysicalSize::new(target_w as u32, target_h as u32));
-        let _ = window.set_position(PhysicalPosition::new(x, y));
+        wx + ww / 2
+    };
+    let cy_raw = if state.has_anchor.load(Ordering::Relaxed) {
+        state.anchor_cy.load(Ordering::Relaxed)
+    } else {
+        wy + edge_gap + (21.0 * scale).round() as i32
+    };
+    let dims = compute_layout_dims(scale, Some((cx_raw, cy_raw)));
+    let phys_w = (dims.canvas_w * scale).round() as i32;
+    let phys_h = (dims.canvas_h * scale).round() as i32;
+    let pad_px = (dims.pad * scale).round() as i32;
+    let side = matches!(dock_edge.as_str(), "left" | "right");
+    let pill_w = if expanded {
+        state.pill_w.load(Ordering::Relaxed) as f64
+    } else if side {
+        42.0
+    } else {
+        152.0
+    };
+    let pill_h = if expanded {
+        state.pill_h.load(Ordering::Relaxed) as f64
+    } else if side {
+        152.0
+    } else {
+        42.0
+    };
+    let (box_cx, box_cy, box_w, box_h) =
+        active_box_metrics(&dock_edge, dims, expanded, pill_w, pill_h);
+    let bw_phys = (box_w * scale).round() as i32;
+    let bh_phys = (box_h * scale).round() as i32;
+
+    let (win_x, win_y) = match dock_edge.as_str() {
+        "top" => {
+            let min_cx = wx + bw_phys / 2 + edge_gap;
+            let max_cx = (wx + ww - bw_phys / 2 - edge_gap).max(min_cx);
+            (cx_raw.clamp(min_cx, max_cx) - phys_w / 2, wy - pad_px + edge_gap)
+        }
+        "bottom" => {
+            let min_cx = wx + bw_phys / 2 + edge_gap;
+            let max_cx = (wx + ww - bw_phys / 2 - edge_gap).max(min_cx);
+            (
+                cx_raw.clamp(min_cx, max_cx) - phys_w / 2,
+                wy + wh - phys_h + pad_px - edge_gap,
+            )
+        }
+        "left" => {
+            let min_cy = wy + bh_phys / 2 + edge_gap;
+            let max_cy = (wy + wh - bh_phys / 2 - edge_gap).max(min_cy);
+            (wx - pad_px + edge_gap, cy_raw.clamp(min_cy, max_cy) - phys_h / 2)
+        }
+        "right" => {
+            let min_cy = wy + bh_phys / 2 + edge_gap;
+            let max_cy = (wy + wh - bh_phys / 2 - edge_gap).max(min_cy);
+            (
+                wx + ww - phys_w + pad_px - edge_gap,
+                cy_raw.clamp(min_cy, max_cy) - phys_h / 2,
+            )
+        }
+        _ => {
+            let pill_half_h = (21.0 * scale).round() as i32;
+            let min_cx = wx + bw_phys / 2 + edge_gap;
+            let max_cx = (wx + ww - bw_phys / 2 - edge_gap).max(min_cx);
+            let min_top = wy + edge_gap;
+            let max_top = (wy + wh - bh_phys - edge_gap).max(min_top);
+            (
+                cx_raw.clamp(min_cx, max_cx) - phys_w / 2,
+                (cy_raw - pill_half_h).clamp(min_top, max_top) - pad_px,
+            )
+        }
+    };
+
+    let left_log = ((win_x - wx) as f64) / scale + (box_cx - box_w / 2.0);
+    let top_log = ((win_y - wy) as f64) / scale + (box_cy - box_h / 2.0);
+    super::MorphBoxRect {
+        x: left_log,
+        y: top_log,
+        w: box_w,
+        h: box_h,
+        r: if expanded { 24.0 } else { 21.0 },
+    }
+}
+
+/// Expands the transparent HWND across the active monitor's work area so the frontend
+/// can smoothly morph Buddy's visual frame from its exact current rect to the target rect.
+pub fn prepare_window_morph(
+    window: &tauri::WebviewWindow,
+    state: &AppSensorState,
+    target: &str,
+) -> super::WindowMorphPayload {
+    let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
+    let (wx, wy, ww, wh) = if state.has_anchor.load(Ordering::Relaxed) {
+        get_work_area_at(
+            state.anchor_cx.load(Ordering::Relaxed),
+            state.anchor_cy.load(Ordering::Relaxed),
+        )
+    } else {
+        get_primary_work_area()
+    };
+
+    let from = if state.is_window_mode.load(Ordering::Relaxed) {
+        let is_max = state.is_window_maximized.load(Ordering::Relaxed);
+        let pos = window.outer_position().ok();
+        let size = window.outer_size().ok();
+        match (pos, size) {
+            (Some(p), Some(s)) => super::MorphBoxRect {
+                x: ((p.x - wx) as f64) / scale,
+                y: ((p.y - wy) as f64) / scale,
+                w: (s.width as f64) / scale,
+                h: (s.height as f64) / scale,
+                r: if is_max { 0.0 } else { 16.0 },
+            },
+            _ => {
+                let (x, y, w, h) = compute_window_mode_phys_rect(wx, wy, ww, wh, scale, is_max);
+                super::MorphBoxRect {
+                    x: ((x - wx) as f64) / scale,
+                    y: ((y - wy) as f64) / scale,
+                    w: (w as f64) / scale,
+                    h: (h as f64) / scale,
+                    r: if is_max { 0.0 } else { 16.0 },
+                }
+            }
+        }
+    } else {
+        let expanded = state.is_expanded.load(Ordering::Relaxed);
+        let dock_edge = state.get_dock_edge();
+        let dims = compute_layout_dims(
+            scale,
+            if state.has_anchor.load(Ordering::Relaxed) {
+                Some((
+                    state.anchor_cx.load(Ordering::Relaxed),
+                    state.anchor_cy.load(Ordering::Relaxed),
+                ))
+            } else {
+                None
+            },
+        );
+        let pill_w = state.pill_w.load(Ordering::Relaxed) as f64;
+        let pill_h = state.pill_h.load(Ordering::Relaxed) as f64;
+        let (box_cx, box_cy, box_w, box_h) =
+            active_box_metrics(&dock_edge, dims, expanded, pill_w, pill_h);
+        if let Ok(p) = window.outer_position() {
+            super::MorphBoxRect {
+                x: ((p.x - wx) as f64) / scale + (box_cx - box_w / 2.0),
+                y: ((p.y - wy) as f64) / scale + (box_cy - box_h / 2.0),
+                w: box_w,
+                h: box_h,
+                r: if expanded { 24.0 } else { 21.0 },
+            }
+        } else {
+            compute_island_or_pill_rect_in_work_area(state, wx, wy, ww, wh, scale, expanded)
+        }
+    };
+
+    let to = match target {
+        "maximized" => super::MorphBoxRect {
+            x: 0.0,
+            y: 0.0,
+            w: (ww as f64) / scale,
+            h: (wh as f64) / scale,
+            r: 0.0,
+        },
+        "window" => {
+            let (x, y, w, h) = compute_window_mode_phys_rect(wx, wy, ww, wh, scale, false);
+            super::MorphBoxRect {
+                x: ((x - wx) as f64) / scale,
+                y: ((y - wy) as f64) / scale,
+                w: (w as f64) / scale,
+                h: (h as f64) / scale,
+                r: 16.0,
+            }
+        }
+        "island" => compute_island_or_pill_rect_in_work_area(state, wx, wy, ww, wh, scale, true),
+        _ => compute_island_or_pill_rect_in_work_area(state, wx, wy, ww, wh, scale, false),
+    };
+
+    state.is_morphing.store(true, Ordering::Relaxed);
+    super::apply_interaction_mode(window, true);
+    let _ = window.set_min_size::<tauri::LogicalSize<f64>>(None);
+    let _ = window.set_resizable(false);
+    set_window_topmost(window, matches!(target, "island" | "pill"));
+    set_window_rect_atomic(window, wx, wy, ww, wh);
+    let _ = window.show();
+
+    super::WindowMorphPayload {
+        from,
+        to,
+        work_w: (ww as f64) / scale,
+        work_h: (wh as f64) / scale,
+    }
+}
+
+/// Commits the final OS window bounds and flags right after the frontend morph animation finishes.
+pub fn commit_window_morph(
+    window: &tauri::WebviewWindow,
+    state: &AppSensorState,
+    target: &str,
+) -> bool {
+    state.is_morphing.store(false, Ordering::Relaxed);
+    match target {
+        "window" | "maximized" => {
+            let max = target == "maximized";
+            state.is_window_mode.store(true, Ordering::Relaxed);
+            state.is_window_maximized.store(max, Ordering::Relaxed);
+            state.is_expanded.store(true, Ordering::Relaxed);
+            state.manual_sleep.store(false, Ordering::Relaxed);
+            state.is_sleeping.store(false, Ordering::Relaxed);
+            super::apply_interaction_mode(window, true);
+            set_window_topmost(window, false);
+            let _ = window.set_skip_taskbar(false);
+            let _ = window.set_min_size(Some(tauri::LogicalSize::new(640.0, 480.0)));
+            let _ = window.set_resizable(!max);
+            apply_window_mode_bounds(window, state, max);
+            let _ = window.show();
+            let _ = window.set_focus();
+            max
+        }
+        "island" => {
+            state.is_window_mode.store(false, Ordering::Relaxed);
+            state.is_window_maximized.store(false, Ordering::Relaxed);
+            state.is_expanded.store(true, Ordering::Relaxed);
+            let _ = window.set_min_size::<tauri::LogicalSize<f64>>(None);
+            let _ = window.set_resizable(false);
+            let _ = window.set_skip_taskbar(true);
+            set_window_topmost(window, true);
+            apply_window_layout(window, state, true);
+            super::apply_interaction_mode(window, true);
+            false
+        }
+        _ => {
+            state.is_window_mode.store(false, Ordering::Relaxed);
+            state.is_window_maximized.store(false, Ordering::Relaxed);
+            state.is_expanded.store(false, Ordering::Relaxed);
+            let _ = window.set_min_size::<tauri::LogicalSize<f64>>(None);
+            let _ = window.set_resizable(false);
+            let _ = window.set_skip_taskbar(true);
+            set_window_topmost(window, true);
+            apply_window_layout(window, state, false);
+            super::apply_interaction_mode(window, false);
+            false
+        }
     }
 }
 
@@ -355,7 +647,7 @@ pub fn apply_window_layout(
     expanded: bool,
 ) -> LayoutDims {
     let scale = window.scale_factor().unwrap_or(1.0);
-    if state.is_window_mode.load(Ordering::Relaxed) {
+    if state.is_window_mode.load(Ordering::Relaxed) || state.is_morphing.load(Ordering::Relaxed) {
         let anchor = if state.has_anchor.load(Ordering::Relaxed) {
             Some((
                 state.anchor_cx.load(Ordering::Relaxed),

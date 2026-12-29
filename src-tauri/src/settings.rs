@@ -59,6 +59,18 @@ fn default_permission_mode() -> String {
     "default".to_string()
 }
 
+fn default_hotkey_toggle() -> String {
+    crate::hotkeys::DEFAULT_HOTKEY_TOGGLE.to_string()
+}
+
+fn default_hotkey_snip() -> String {
+    crate::hotkeys::DEFAULT_HOTKEY_SNIP.to_string()
+}
+
+fn default_hotkey_share() -> String {
+    crate::hotkeys::DEFAULT_HOTKEY_SHARE.to_string()
+}
+
 pub fn normalize_permission_mode(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "ask" => "ask".to_string(),
@@ -141,6 +153,12 @@ pub struct AppSettings {
     pub auto_collapse_on_blur: bool,
     #[serde(default = "default_permission_mode")]
     pub agent_permission_mode: String, // "ask" | "default" | "auto"
+    #[serde(default = "default_hotkey_toggle")]
+    pub hotkey_toggle: String,
+    #[serde(default = "default_hotkey_snip")]
+    pub hotkey_snip: String,
+    #[serde(default = "default_hotkey_share")]
+    pub hotkey_share: String,
 }
 
 impl Default for AppSettings {
@@ -177,6 +195,9 @@ impl Default for AppSettings {
             watch_profile_id: String::new(),
             auto_collapse_on_blur: false,
             agent_permission_mode: default_permission_mode(),
+            hotkey_toggle: default_hotkey_toggle(),
+            hotkey_snip: default_hotkey_snip(),
+            hotkey_share: default_hotkey_share(),
         }
     }
 }

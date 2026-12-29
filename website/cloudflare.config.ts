@@ -9,7 +9,7 @@ export default {
   kv_namespaces: [
     {
       binding: "BUDDY_DIR",
-      id: "69c10b90f255418b8107a5866c60fde4",
+      id: "a1b38bf33ae647ac85fad0a4ae793124",
     },
   ],
 };

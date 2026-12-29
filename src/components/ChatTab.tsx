@@ -84,6 +84,7 @@ interface ChatTabProps {
   pluginProgress?: Record<string, PluginProgressPayload>;
   browserState?: BrowserStatePayload | null;
   browserPreview?: BrowserPreviewPayload | null;
+  onHeroCuriousChange?: (curious: boolean) => void;
 }
 
 export function memoryToAttachment(m: MemoryItem): AttachmentPayload {
@@ -144,6 +145,7 @@ export default function ChatTab({
   pluginProgress = {},
   browserState = null,
   browserPreview = null,
+  onHeroCuriousChange,
 }: ChatTabProps) {
   const [showHistory, setShowHistory] = useState(false);
   const [showPermMenu, setShowPermMenu] = useState(false);
@@ -814,24 +816,193 @@ export default function ChatTab({
                   .reverse()
                   .find((msg) => msg.role === "assistant" && msg.id !== 0);
                 const lastAssistantId = lastAssistant?.id ?? -1;
-                return messages.map((m) => (
-                  <ChatMessageItem
-                    key={m.id}
-                    message={m}
-                    lang={lang}
-                    isLiveStream={isThinking && activeStreamId === m.id.toString()}
-                    thinkingLevel={thinkingLevel}
-                    canRetry={!isThinking && (Boolean(m.isError) || m.id === lastAssistantId)}
-                    onRetry={onRetryMessage ? () => onRetryMessage(m.id) : undefined}
-                    canEdit={!isThinking && m.role === "user"}
-                    onEditMessage={
-                      onEditMessage ? (newText) => onEditMessage(m.id, newText) : undefined
-                    }
-                    onResolveApproval={onResolveApproval}
-                    onOpenSettings={onOpenSettings}
-                    onRegisterUserRef={registerUserRef}
-                  />
-                ));
+                const isEmptyStarter =
+                  userMessages.length === 0 && !isThinking && attachments.length === 0;
+                const isWindowHeroEmpty =
+                  isWindowMode && isEmptyStarter && !browserState?.active;
+                const starterCards =
+                  lang === "zh"
+                    ? [
+                        {
+                          key: "file",
+                          title: "丢文件分析",
+                          sub: "挑选图片、PDF 或代码",
+                          action: () => {
+                            void invoke<AttachmentPayload[]>("pick_chat_attachments")
+                              .then((picked) => {
+                                if (picked.length > 0 && onAddAttachments) {
+                                  onAddAttachments(picked);
+                                }
+                              })
+                              .catch(onUiError("pick_chat_attachments", true));
+                          },
+                        },
+                        {
+                          key: "fact",
+                          title: "记一句偏好",
+                          sub: "永久 Fact 跨对话记住",
+                          action: () => {
+                            onChangeInput("请永久记住：");
+                            inputRef.current?.focus();
+                          },
+                        },
+                        {
+                          key: "screen",
+                          title: "框选看屏幕",
+                          sub: "截一块画面直接提问",
+                          action: () => {
+                            void invoke("trigger_snip").catch(onUiError("trigger_snip", true));
+                          },
+                        },
+                        {
+                          key: "media",
+                          title: "无损下音视频",
+                          sub: "贴链接保存 FLAC / MP4",
+                          action: () => {
+                            onChangeInput("帮我无损下载这个链接：");
+                            inputRef.current?.focus();
+                          },
+                        },
+                      ]
+                    : [
+                        {
+                          key: "file",
+                          title: "Analyze a File",
+                          sub: "Pick images, PDFs or code",
+                          action: () => {
+                            void invoke<AttachmentPayload[]>("pick_chat_attachments")
+                              .then((picked) => {
+                                if (picked.length > 0 && onAddAttachments) {
+                                  onAddAttachments(picked);
+                                }
+                              })
+                              .catch(onUiError("pick_chat_attachments", true));
+                          },
+                        },
+                        {
+                          key: "fact",
+                          title: "Remember a Fact",
+                          sub: "Saved across all chats",
+                          action: () => {
+                            onChangeInput("Remember this about me: ");
+                            inputRef.current?.focus();
+                          },
+                        },
+                        {
+                          key: "screen",
+                          title: "Snip & Ask",
+                          sub: "Capture any region on screen",
+                          action: () => {
+                            void invoke("trigger_snip").catch(onUiError("trigger_snip", true));
+                          },
+                        },
+                        {
+                          key: "media",
+                          title: "Download Media",
+                          sub: "Paste link for FLAC / MP4",
+                          action: () => {
+                            onChangeInput("Download lossless media from: ");
+                            inputRef.current?.focus();
+                          },
+                        },
+                      ];
+
+                if (isWindowHeroEmpty) {
+                  const greeting =
+                    messages[0]?.text ||
+                    (lang === "zh" ? "有什么我可以帮忙的？" : "What can I help with?");
+                  return (
+                    <div className="min-h-full flex flex-col items-center justify-center py-6 px-2 gap-6">
+                      <div className="flex flex-col items-center gap-4 text-center">
+                        {/* Layout anchor for the shared flying Buddy eyes overlay */}
+                        <div
+                          data-buddy-eyes-slot="hero"
+                          className="w-[156px] h-[138px] shrink-0"
+                          aria-hidden="true"
+                        />
+                        <p className="text-[19px] font-medium tracking-tight text-white/90 max-w-md">
+                          {greeting}
+                        </p>
+                      </div>
+
+                      <div className="w-full max-w-xl">
+                        <div className="text-[10.5px] uppercase tracking-[0.12em] text-white/35 mb-2.5 text-center">
+                          {lang === "zh" ? "你可以这样开始" : "Try asking Buddy"}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          {starterCards.map((card) => (
+                            <button
+                              key={card.key}
+                              type="button"
+                              onClick={() => {
+                                onHeroCuriousChange?.(false);
+                                card.action();
+                              }}
+                              onMouseEnter={() => onHeroCuriousChange?.(true)}
+                              onMouseLeave={() => onHeroCuriousChange?.(false)}
+                              className="text-left rounded-2xl bg-white/[0.04] hover:bg-sky-500/[0.09] border border-white/[0.08] hover:border-sky-400/35 px-4 py-3 transition group"
+                            >
+                              <div className="text-[13px] font-medium text-white/90 group-hover:text-sky-200 transition truncate">
+                                {card.title}
+                              </div>
+                              <div className="text-[11px] text-white/45 truncate mt-0.5">
+                                {card.sub}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <>
+                    {messages.map((m) => (
+                      <ChatMessageItem
+                        key={m.id}
+                        message={m}
+                        lang={lang}
+                        isLiveStream={isThinking && activeStreamId === m.id.toString()}
+                        thinkingLevel={thinkingLevel}
+                        canRetry={!isThinking && (Boolean(m.isError) || m.id === lastAssistantId)}
+                        onRetry={onRetryMessage ? () => onRetryMessage(m.id) : undefined}
+                        canEdit={!isThinking && m.role === "user"}
+                        onEditMessage={
+                          onEditMessage ? (newText) => onEditMessage(m.id, newText) : undefined
+                        }
+                        onResolveApproval={onResolveApproval}
+                        onOpenSettings={onOpenSettings}
+                        onRegisterUserRef={registerUserRef}
+                      />
+                    ))}
+
+                    {isEmptyStarter && (
+                      <div className="pt-2">
+                        <div className="text-[10px] uppercase tracking-wider text-white/35 mb-1.5 px-0.5">
+                          {lang === "zh" ? "你可以这样开始" : "Try asking Buddy"}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {starterCards.map((card) => (
+                            <button
+                              key={card.key}
+                              type="button"
+                              onClick={card.action}
+                              className="text-left rounded-xl bg-white/[0.04] hover:bg-sky-500/[0.09] border border-white/[0.08] hover:border-sky-400/30 px-2.5 py-2 transition group"
+                            >
+                              <div className="text-[11px] font-medium text-white/90 group-hover:text-sky-200 transition truncate">
+                                {card.title}
+                              </div>
+                              <div className="text-[9.5px] text-white/45 truncate mt-0.5">
+                                {card.sub}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
               })()}
             </div>
 

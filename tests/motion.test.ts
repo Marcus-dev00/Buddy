@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   EYE_POSES,
+  createInitialAnimFlags,
   createInitialSpringState,
   headTargetDeg,
   isSideDock,
@@ -35,4 +36,6 @@ test("dock helpers and stepAllSprings behave consistently", () => {
   stepAllSprings(s, 0.016);
   assert.ok(s.w > 152 && s.h > 42);
   assert.ok(EYE_POSES.open.pillOp === 1 && EYE_POSES.sleep.arcOp > 0);
+  assert.ok(EYE_POSES.squeeze.arcOp > 0.8);
+  assert.equal(createInitialAnimFlags().idleBehavior, "startup_wake");
 });

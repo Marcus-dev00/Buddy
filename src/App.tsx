@@ -11,8 +11,10 @@ import {
 import { BuddyPillFace } from "./components/BuddyPillFace";
 import ChatTab, { memoryToAttachment } from "./components/ChatTab";
 import { FloatingBubbleOverlay } from "./components/FloatingBubbleOverlay";
+import { ToastBar } from "./components/ToastBar";
 import { WhatsNewModal } from "./components/WhatsNewModal";
 import { WindowModeShell } from "./components/WindowModeShell";
+import { WindowMorphOverlay } from "./components/WindowMorphOverlay";
 import { useAppUpdates } from "./hooks/useAppUpdates";
 import { useBuddyEvents } from "./hooks/useBuddyEvents";
 import { isSideDock, useBuddyMotion } from "./hooks/useBuddyMotion";
@@ -116,6 +118,7 @@ function computeCardPosStyle(dockEdge: DockEdge, dims: LayoutDims): React.CSSPro
 export default function App() {
   const [buddyState, setBuddyState] = useState<BuddyState>("idle");
   const [activeTab, setActiveTab] = useState<TabId>("chat");
+  const [heroCurious, setHeroCurious] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [layoutDims, setLayoutDims] = useState<LayoutDims>(DEFAULT_LAYOUT_DIMS);
   const [dockEdge, setDockEdge] = useState<DockEdge>("top");
@@ -247,6 +250,7 @@ export default function App() {
     isDraggingRef,
     pillRectRef: motion.refs.pillRectRef,
     applyVisualTargets: motion.applyVisualTargets,
+    snapSpringsToTargets: motion.snapSpringsToTargets,
     transitionTo: motion.transitionTo,
     restStateOrMusic: motion.restStateOrMusic,
   });
@@ -363,6 +367,7 @@ export default function App() {
 
   const workbenchContent = (
     <>
+      <ToastBar />
       {bubbles.dueReminderBanner && (
         <div className="mb-2 rounded-xl bg-amber-500/15 border border-amber-400/35 px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-amber-100">
@@ -470,6 +475,7 @@ export default function App() {
           pluginProgress={pluginProgress}
           browserState={browserState}
           browserPreview={browserPreview}
+          onHeroCuriousChange={setHeroCurious}
         />
       )}
 
@@ -543,13 +549,30 @@ export default function App() {
     </>
   );
 
+  const isMorphingWindow = Boolean(windowDock.activeMorph);
+
   return (
     <div className="w-full h-full bg-transparent relative overflow-hidden pointer-events-none">
-      {windowDock.isWindowMode && (
+      {windowDock.activeMorph && (
+        <WindowMorphOverlay
+          morph={windowDock.activeMorph}
+          onComplete={windowDock.handleMorphComplete}
+        />
+      )}
+
+      {windowDock.isWindowMode && !isMorphingWindow && (
         <WindowModeShell
           lang={lang}
           activeTab={activeTab}
           isThinking={chat.isThinking}
+          isHeroEmpty={
+            activeTab === "chat" &&
+            !chat.isThinking &&
+            chat.attachments.length === 0 &&
+            !browserState?.active &&
+            chat.messages.every((m) => m.role !== "user")
+          }
+          heroCurious={heroCurious}
           isWindowMaximized={windowDock.isWindowMaximized}
           windowAnimPhase={windowDock.windowAnimPhase}
           labels={{
@@ -572,13 +595,11 @@ export default function App() {
       {/* DYNAMIC ISLAND CAPSULE & COMPACT PANEL */}
       <div
         ref={motion.refs.morphLayerRef}
-        className={`relative pointer-events-none transition-[opacity,transform] duration-150 ease-out ${
-          windowDock.isWindowMode
+        className={`relative pointer-events-none ${
+          windowDock.isWindowMode || isMorphingWindow
             ? "hidden"
-            : windowDock.windowAnimPhase === "to-window"
-            ? "opacity-0 scale-[0.95]"
             : windowDock.windowAnimPhase === "island-in"
-            ? "buddy-window-enter"
+            ? "buddy-content-fade"
             : "opacity-100"
         }`}
         style={{
@@ -654,8 +675,6 @@ export default function App() {
               rightEyeGlintRef={motion.refs.rightEyeGlintRef}
               leftEyeArcRef={motion.refs.leftEyeArcRef}
               rightEyeArcRef={motion.refs.rightEyeArcRef}
-              mouthSvgRef={motion.refs.mouthSvgRef}
-              mouthShapeRef={motion.refs.mouthShapeRef}
               particlesRef={motion.refs.particlesRef}
               particleElsRef={motion.refs.particleElsRef}
               sleepZRef={motion.refs.sleepZRef}
@@ -663,14 +682,12 @@ export default function App() {
               musicNoteRef={motion.refs.musicNoteRef}
               musicEqRef={motion.refs.musicEqRef}
               eqBarRefs={motion.refs.eqBarRefs}
-              captureToastRef={motion.refs.captureToastRef}
               isExpanded={isExpanded}
               dockEdge={dockEdge}
               sideDocked={sideDocked}
               buddyState={buddyState}
               shareState={null}
               isMusicPlaying={musicRef.current.playing}
-              captureToastLabel={ui.captureToast}
               shareResumeLabel={ui.chat.shareResume}
               sharePauseLabel={ui.chat.sharePause}
               shareStopLabel={ui.chat.shareStop}

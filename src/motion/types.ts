@@ -2,17 +2,20 @@ import type React from "react";
 import type { DockEdge, MusicStyle } from "../types";
 
 export type IdleBehavior =
+  | "startup_wake"
   | "long_doze"
   | "settle_drowsy"
   | "startled_wake"
   | "daydream_dots"
   | "eavesdrop"
-  | "yawn"
   | "look_around"
-  | "wink_play";
+  | "wink_play"
+  | "double_blink"
+  | "head_tilt";
 
 export type EyePreset =
   | "open"
+  | "squeeze"
   | "doze"
   | "sleep"
   | "happy"
@@ -40,7 +43,17 @@ export const EYE_POSES: Record<EyePreset, EyePose> = {
     glintOp: 0.45,
     arcBend: 0,
     arcOp: 0,
-    glowOp: 0,
+    glowOp: 0.08,
+    isHappyGreen: false,
+  },
+  squeeze: {
+    pillW: 29,
+    pillH: 6,
+    pillOp: 0.15,
+    glintOp: 0,
+    arcBend: -9,
+    arcOp: 0.88,
+    glowOp: 0.05,
     isHappyGreen: false,
   },
   thinking: {
@@ -50,7 +63,7 @@ export const EYE_POSES: Record<EyePreset, EyePose> = {
     glintOp: 0.48,
     arcBend: 0,
     arcOp: 0,
-    glowOp: 0.16,
+    glowOp: 0.24,
     isHappyGreen: false,
   },
   lofi: {
@@ -60,7 +73,7 @@ export const EYE_POSES: Record<EyePreset, EyePose> = {
     glintOp: 0.34,
     arcBend: 0,
     arcOp: 0,
-    glowOp: 0.08,
+    glowOp: 0.12,
     isHappyGreen: false,
   },
   doze: {
@@ -70,7 +83,7 @@ export const EYE_POSES: Record<EyePreset, EyePose> = {
     glintOp: 0.12,
     arcBend: 0,
     arcOp: 0,
-    glowOp: 0,
+    glowOp: 0.04,
     isHappyGreen: false,
   },
   edm: {
@@ -80,7 +93,7 @@ export const EYE_POSES: Record<EyePreset, EyePose> = {
     glintOp: 0.55,
     arcBend: 0,
     arcOp: 0,
-    glowOp: 0.34,
+    glowOp: 0.38,
     isHappyGreen: false,
   },
   sleep: {
@@ -100,7 +113,7 @@ export const EYE_POSES: Record<EyePreset, EyePose> = {
     glintOp: 0,
     arcBend: -15,
     arcOp: 0.96,
-    glowOp: 0.1,
+    glowOp: 0.14,
     isHappyGreen: false,
   },
   happy: {
@@ -110,7 +123,7 @@ export const EYE_POSES: Record<EyePreset, EyePose> = {
     glintOp: 0,
     arcBend: -15,
     arcOp: 1.0,
-    glowOp: 0.14,
+    glowOp: 0.18,
     isHappyGreen: false,
   },
 };
@@ -172,6 +185,7 @@ export interface AnimFlags {
   wakeElapsed: number;
   wakeDuration: number;
   eyeSpeed: number;
+  startupPlayed: boolean;
 }
 
 export interface EyeMorphState {
@@ -197,8 +211,6 @@ export interface MotionDomRefs {
   rightEyeGlintRef: React.MutableRefObject<SVGEllipseElement | null>;
   leftEyeArcRef: React.MutableRefObject<SVGPathElement | null>;
   rightEyeArcRef: React.MutableRefObject<SVGPathElement | null>;
-  mouthSvgRef: React.MutableRefObject<SVGSVGElement | null>;
-  mouthShapeRef: React.MutableRefObject<SVGGElement | null>;
   particlesRef: React.MutableRefObject<HTMLDivElement | null>;
   particleElsRef: React.MutableRefObject<(HTMLSpanElement | null)[]>;
   sleepZRef: React.MutableRefObject<HTMLDivElement | null>;
@@ -206,7 +218,6 @@ export interface MotionDomRefs {
   musicNoteRef: React.MutableRefObject<HTMLDivElement | null>;
   musicEqRef: React.MutableRefObject<HTMLDivElement | null>;
   eqBarRefs: React.MutableRefObject<(HTMLSpanElement | null)[]>;
-  captureToastRef: React.MutableRefObject<HTMLDivElement | null>;
 }
 
 export function createInitialSpringState(): SpringState {
@@ -233,9 +244,9 @@ export function createInitialAnimFlags(): AnimFlags {
   return {
     captureElapsed: 0,
     capturePhase: "inhale",
-    idleBehavior: "long_doze",
+    idleBehavior: "startup_wake",
     idleElapsed: 0,
-    idleDuration: 8.5,
+    idleDuration: 2.2,
     idleDir: 1,
     idleEyeMode: "doze",
     blinkTimer: 0,
@@ -248,6 +259,7 @@ export function createInitialAnimFlags(): AnimFlags {
     wakeElapsed: 0,
     wakeDuration: 0.65,
     eyeSpeed: 10,
+    startupPlayed: false,
   };
 }
 

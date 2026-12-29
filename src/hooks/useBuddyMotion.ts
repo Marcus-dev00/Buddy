@@ -132,8 +132,6 @@ export function useBuddyMotion({
     rightEyeGlintRef: useRef<SVGEllipseElement | null>(null),
     leftEyeArcRef: useRef<SVGPathElement | null>(null),
     rightEyeArcRef: useRef<SVGPathElement | null>(null),
-    mouthSvgRef: useRef<SVGSVGElement | null>(null),
-    mouthShapeRef: useRef<SVGGElement | null>(null),
     particlesRef: useRef<HTMLDivElement | null>(null),
     particleElsRef: useRef<(HTMLSpanElement | null)[]>([]),
     sleepZRef: useRef<HTMLDivElement | null>(null),
@@ -141,7 +139,6 @@ export function useBuddyMotion({
     musicNoteRef: useRef<HTMLDivElement | null>(null),
     musicEqRef: useRef<HTMLDivElement | null>(null),
     eqBarRefs: useRef<(HTMLSpanElement | null)[]>([]),
-    captureToastRef: useRef<HTMLDivElement | null>(null),
   };
 
   const springRef = useRef(createInitialSpringState());
@@ -197,16 +194,17 @@ export function useBuddyMotion({
 
     refs.sleepZRef.current?.classList.add("hidden");
     refs.idleDotsRef.current?.classList.add("hidden");
-    refs.mouthSvgRef.current?.classList.add("hidden");
     refs.particlesRef.current?.classList.add("hidden");
-    refs.captureToastRef.current?.classList.add("hidden");
-    refs.captureToastRef.current?.classList.remove("flex");
     syncMusicOverlayLayout(refs, musicRef.current, next, dockEdgeRef.current);
 
     if (next === "idle") {
       const sharing = Boolean(shareStateRef.current?.active);
       s.tEyeSize = 26;
       setCapsuleSizeTarget(sharing ? 224 : 152, 42, 21, 42);
+      if (!sharing && !f.startupPlayed && f.idleBehavior === "startup_wake") {
+        // Preserve initial startup eye wake script (doze -> double-blink open -> glance)
+        return;
+      }
       f.idleBehavior = sharing ? "look_around" : "settle_drowsy";
       f.idleElapsed = 0;
       f.idleDuration = sharing ? 4.0 : f.wasDrowsy ? 2.6 : 3.2;
@@ -223,18 +221,14 @@ export function useBuddyMotion({
       f.capturePhase = "inhale";
       f.wakeKind = "none";
       s.tEyeSize = 26;
-      setCapsuleSizeTarget(176, 58, 25, 58, false);
-      s.vCapScale = 1.25;
+      setCapsuleSizeTarget(168, 46, 23, 46, false);
+      s.vCapScale = 0.7;
       renderEyeSvg("open", 16.0);
-      refs.mouthSvgRef.current?.classList.remove("hidden");
       refs.particlesRef.current?.classList.remove("hidden");
-      if (refs.mouthShapeRef.current) {
-        refs.mouthShapeRef.current.innerHTML = `<ellipse cx="18" cy="12" rx="4.5" ry="4.5" fill="#ffffff" opacity="0.95" />`;
-      }
       const side = isSideDock(dockEdgeRef.current);
       void invoke("update_pill_bounds", {
-        width: side ? 64 : 230,
-        height: side ? 230 : 64,
+        width: side ? 52 : 176,
+        height: side ? 176 : 52,
       }).catch(onUiError("update_pill_bounds"));
     } else if (next === "peek") {
       const sharing = Boolean(shareStateRef.current?.active);
@@ -282,8 +276,7 @@ export function useBuddyMotion({
       prev !== "music"
     ) {
       const prevWasSleep = prev === "sleep";
-      const prevWasDoze =
-        prev === "idle" && (f.idleBehavior === "long_doze" || f.idleBehavior === "yawn");
+      const prevWasDoze = prev === "idle" && f.idleBehavior === "long_doze";
       if (prevWasSleep) {
         f.wasDrowsy = true;
         f.wakeKind = "from_sleep";
@@ -423,7 +416,7 @@ export function useBuddyMotion({
           refs.sleepZRef.current.innerHTML = `<span style="opacity:${(0.3 + 0.45 * Math.sin(t * 2.2)).toFixed(2)}">z</span><span style="opacity:${(0.3 + 0.45 * Math.sin(t * 2.2 - 1.1)).toFixed(2)}; font-size:9px; margin-left:1px">Z</span>`;
         }
       } else if (st === "capture") {
-        stepCaptureFrame(s, f, refs, dockEdgeRef.current, dt, behaviorCb);
+        stepCaptureFrame(s, f, refs, dt, behaviorCb);
       } else if (st === "peek") {
         const dock = dockEdgeRef.current;
         const rawDx = peekTargetRef.current.dx;
@@ -521,7 +514,7 @@ export function useBuddyMotion({
       const dims = layoutDimsRef.current;
       const dock = dockEdgeRef.current;
       applyPillLayoutGeometry(refs, s, dims, dock);
-      applyFrameTransforms(refs, s, st, isSideDock(dock));
+      applyFrameTransforms(refs, s, st, dock);
 
       rafId = requestAnimationFrame(tick);
     };
@@ -534,12 +527,34 @@ export function useBuddyMotion({
     applyPillLayoutGeometry(refs, springRef.current, layoutDims, dockEdge);
   }, [layoutDims, dockEdge]);
 
+  const snapSpringsToTargets = () => {
+    const s = springRef.current;
+    s.w = s.tw;
+    s.vw = 0;
+    s.h = s.th;
+    s.vh = 0;
+    s.r = s.tr;
+    s.vr = 0;
+    s.stageW = s.tStageW;
+    s.vStageW = 0;
+    s.stageH = s.tStageH;
+    s.vStageH = 0;
+    s.capScale = 1;
+    s.vCapScale = 0;
+    s.capY = 0;
+    s.vCapY = 0;
+    s.capRot = 0;
+    s.vCapRot = 0;
+    applyPillLayoutGeometry(refs, s, layoutDimsRef.current, dockEdgeRef.current);
+  };
+
   return {
     refs,
     springRef,
     renderEyeSvg,
     restStateOrMusic,
     applyVisualTargets,
+    snapSpringsToTargets,
     transitionTo,
     triggerCapture,
   };

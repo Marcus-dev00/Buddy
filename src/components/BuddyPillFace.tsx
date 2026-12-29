@@ -18,8 +18,6 @@ export interface BuddyPillFaceProps {
   rightEyeGlintRef: React.RefObject<SVGEllipseElement | null>;
   leftEyeArcRef: React.RefObject<SVGPathElement | null>;
   rightEyeArcRef: React.RefObject<SVGPathElement | null>;
-  mouthSvgRef: React.RefObject<SVGSVGElement | null>;
-  mouthShapeRef: React.RefObject<SVGGElement | null>;
   particlesRef: React.RefObject<HTMLDivElement | null>;
   particleElsRef: React.MutableRefObject<(HTMLSpanElement | null)[]>;
   sleepZRef: React.RefObject<HTMLDivElement | null>;
@@ -27,14 +25,12 @@ export interface BuddyPillFaceProps {
   musicNoteRef: React.RefObject<HTMLDivElement | null>;
   musicEqRef: React.RefObject<HTMLDivElement | null>;
   eqBarRefs: React.MutableRefObject<(HTMLSpanElement | null)[]>;
-  captureToastRef: React.RefObject<HTMLDivElement | null>;
   isExpanded: boolean;
   dockEdge: DockEdge;
   sideDocked: boolean;
   buddyState: BuddyState;
   shareState: ShareStatePayload | null;
   isMusicPlaying: boolean;
-  captureToastLabel: string;
   shareResumeLabel: string;
   sharePauseLabel: string;
   shareStopLabel: string;
@@ -45,9 +41,9 @@ export interface BuddyPillFaceProps {
 }
 
 /**
- * Renders Buddy's hero SVG face stage: parametric morphing eyes, yawn/capture mouth,
+ * Renders Buddy's hero SVG eyes stage: parametric morphing eyes,
  * capture particle swirl, sleep/idle micro-indicators, music EQ, live screen-share beacon,
- * and expanded-mode pin / close buttons.
+ * and expanded-mode window / close buttons.
  */
 export function BuddyPillFace({
   eyesStageRef,
@@ -63,8 +59,6 @@ export function BuddyPillFace({
   rightEyeGlintRef,
   leftEyeArcRef,
   rightEyeArcRef,
-  mouthSvgRef,
-  mouthShapeRef,
   particlesRef,
   particleElsRef,
   sleepZRef,
@@ -72,14 +66,12 @@ export function BuddyPillFace({
   musicNoteRef,
   musicEqRef,
   eqBarRefs,
-  captureToastRef,
   isExpanded,
   dockEdge,
   sideDocked,
   buddyState,
   shareState,
   isMusicPlaying,
-  captureToastLabel,
   shareResumeLabel,
   sharePauseLabel,
   shareStopLabel,
@@ -130,16 +122,6 @@ export function BuddyPillFace({
             </g>
           </svg>
         </div>
-        <svg
-          ref={mouthSvgRef}
-          width="36"
-          height="24"
-          viewBox="0 0 36 24"
-          className="hidden absolute bottom-1.5 left-1/2 -translate-x-1/2 overflow-visible pointer-events-none"
-        >
-          <g ref={mouthShapeRef} />
-        </svg>
-
         <div ref={particlesRef} className="hidden absolute inset-0 pointer-events-none">
           <span ref={(el) => { particleElsRef.current[0] = el; }} className="absolute w-1.5 h-1.5 rounded-full bg-white shadow-[0_0_6px_rgba(255,255,255,0.8)]" />
           <span ref={(el) => { particleElsRef.current[1] = el; }} className="absolute w-1.5 h-1.5 rounded-full bg-white/85" />
@@ -177,16 +159,6 @@ export function BuddyPillFace({
               style={{ height: 4 }}
             />
           ))}
-        </div>
-
-        <div
-          ref={captureToastRef}
-          className="hidden items-center gap-1.5 text-[11px] text-white/90 font-medium ml-2 pr-1 whitespace-nowrap"
-        >
-          <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-white/15 text-[9px] text-white">
-            ✓
-          </span>
-          <span>{captureToastLabel}</span>
         </div>
 
         {/* Live Screen Share Left/Right Animations (centered relative to facePivot so never clipped!) */}

@@ -481,6 +481,7 @@ async fn run_tool_with_approval(
             }
         }
     }
+
     let step_id = format!("{stream_id}_{turn_idx}_{call_idx}");
 
     let needs_prompt = plan.requires_approval && !(plan.allow_approve_all && *approve_all_turn);
@@ -1181,11 +1182,12 @@ pub fn dispatch_chat_send(app: &AppHandle, req: ChatSendRequest) {
         );
     }
 
+    let settings_mgr = app.state::<Arc<SettingsManager>>().inner().clone();
     let (live_frames, screen_goal, watch_override) = share_mgr.grab_frames_for_chat();
 
     spawn_chat_stream(ChatStreamParams {
         app: app.clone(),
-        settings_mgr: app.state::<Arc<SettingsManager>>().inner().clone(),
+        settings_mgr,
         prompts_mgr: app.state::<Arc<PromptsManager>>().inner().clone(),
         skills_mgr: app.state::<Arc<SkillsManager>>().inner().clone(),
         plugin_mgr: app.state::<Arc<PluginManager>>().inner().clone(),

@@ -91,6 +91,19 @@ body,
   }
 }
 
+@keyframes buddy-content-reveal {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.buddy-content-fade {
+  animation: buddy-content-reveal 190ms ease-out forwards;
+}
+
 .buddy-window-enter {
   animation: buddy-window-pop 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }

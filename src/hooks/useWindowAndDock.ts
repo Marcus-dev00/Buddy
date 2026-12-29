@@ -1,15 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type {
+  ActiveWindowMorph,
+  WindowMorphPayload,
+  WindowMorphTarget,
+} from "../components/WindowMorphOverlay";
 import { logUiError, onUiError } from "../utils/log";
 import type { BuddyState, DockEdge, DockStatePayload } from "../types";
 
-export type WindowAnimPhase =
-  | "idle"
-  | "to-window"
-  | "leaving-island"
-  | "leaving-pill"
-  | "island-in"
-  | "max-pulse";
+export type WindowAnimPhase = "idle" | "morphing" | "window-reveal" | "island-in";
 
 interface UseWindowAndDockParams {
   buddyState: BuddyState;
@@ -21,13 +20,15 @@ interface UseWindowAndDockParams {
   isDraggingRef: React.MutableRefObject<boolean>;
   pillRectRef: React.RefObject<SVGRectElement | null>;
   applyVisualTargets: (next: BuddyState, thinkingOverride?: boolean) => void;
+  snapSpringsToTargets: () => void;
   transitionTo: (next: BuddyState) => void;
   restStateOrMusic: () => BuddyState;
 }
 
 /**
- * Manages full desktop window mode transitions, maximize toggle, magnetic dock reset,
- * and native pointer-drag edge snapping for the Dynamic Island capsule.
+ * Manages full desktop window mode transitions with continuous spatial morphing
+ * across Island <-> Window <-> Maximized <-> Collapsed Pill, plus magnetic dock reset
+ * and native pointer-drag edge snapping.
  */
 export function useWindowAndDock({
   buddyState,
@@ -39,14 +40,17 @@ export function useWindowAndDock({
   isDraggingRef,
   pillRectRef,
   applyVisualTargets,
+  snapSpringsToTargets,
   transitionTo,
   restStateOrMusic,
 }: UseWindowAndDockParams) {
   const [isWindowMode, setIsWindowMode] = useState(false);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const [windowAnimPhase, setWindowAnimPhase] = useState<WindowAnimPhase>("idle");
+  const [activeMorph, setActiveMorph] = useState<ActiveWindowMorph | null>(null);
 
-  const windowAnimTimerRef = useRef<number | null>(null);
+  const morphBusyRef = useRef(false);
+  const phaseTimerRef = useRef<number | null>(null);
   const dragStepInFlightRef = useRef(false);
   const dragMetaRef = useRef<{
     active: boolean;
@@ -57,29 +61,106 @@ export function useWindowAndDock({
   } | null>(null);
 
   useEffect(() => {
-    if (buddyState !== "expanded" && isWindowMode) {
+    if (buddyState !== "expanded" && isWindowMode && !morphBusyRef.current) {
       setIsWindowMode(false);
       setIsWindowMaximized(false);
     }
   }, [buddyState, isWindowMode]);
 
-  const handleEnterWindowMode = () => {
-    if (isWindowMode || windowAnimPhase !== "idle") return;
-    if (windowAnimTimerRef.current) window.clearTimeout(windowAnimTimerRef.current);
-    setWindowAnimPhase("to-window");
-    windowAnimTimerRef.current = window.setTimeout(() => {
-      void invoke<boolean>("set_window_mode", { enabled: true, maximized: false })
-        .then((max) => {
-          setIsWindowMaximized(Boolean(max));
-          setIsWindowMode(true);
-          setWindowAnimPhase("idle");
+  useEffect(() => {
+    return () => {
+      if (phaseTimerRef.current !== null) {
+        window.clearTimeout(phaseTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleIdlePhase = useCallback((ms: number) => {
+    if (phaseTimerRef.current !== null) {
+      window.clearTimeout(phaseTimerRef.current);
+    }
+    phaseTimerRef.current = window.setTimeout(() => {
+      setWindowAnimPhase("idle");
+      phaseTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  const startMorphTo = useCallback(
+    (target: WindowMorphTarget) => {
+      if (morphBusyRef.current) return;
+      morphBusyRef.current = true;
+      setWindowAnimPhase("morphing");
+
+      void invoke<WindowMorphPayload>("begin_window_morph", { target })
+        .then((payload) => {
+          setActiveMorph({ ...payload, target });
         })
         .catch((err) => {
-          logUiError("set_window_mode", err);
-          setIsWindowMode(true);
+          logUiError("begin_window_morph", err);
+          morphBusyRef.current = false;
+          setActiveMorph(null);
           setWindowAnimPhase("idle");
         });
-    }, 120);
+    },
+    []
+  );
+
+  const handleMorphComplete = useCallback(() => {
+    const morph = activeMorph;
+    if (!morph) {
+      morphBusyRef.current = false;
+      setWindowAnimPhase("idle");
+      return;
+    }
+    const target = morph.target;
+    void invoke<boolean>("finish_window_morph", { target })
+      .then((max) => {
+        if (target === "window" || target === "maximized") {
+          setIsWindowMaximized(Boolean(max));
+          setIsWindowMode(true);
+          setActiveMorph(null);
+          morphBusyRef.current = false;
+          setWindowAnimPhase("window-reveal");
+          scheduleIdlePhase(220);
+        } else if (target === "island") {
+          setIsWindowMode(false);
+          setIsWindowMaximized(false);
+          applyVisualTargets("expanded");
+          snapSpringsToTargets();
+          setActiveMorph(null);
+          morphBusyRef.current = false;
+          setWindowAnimPhase("island-in");
+          scheduleIdlePhase(200);
+        } else {
+          // "pill"
+          setIsWindowMode(false);
+          setIsWindowMaximized(false);
+          const rest = restStateOrMusic();
+          transitionTo(rest);
+          snapSpringsToTargets();
+          setActiveMorph(null);
+          morphBusyRef.current = false;
+          setWindowAnimPhase("idle");
+        }
+      })
+      .catch((err) => {
+        logUiError("finish_window_morph", err);
+        setActiveMorph(null);
+        morphBusyRef.current = false;
+        setWindowAnimPhase("idle");
+      });
+  }, [
+    activeMorph,
+    applyVisualTargets,
+    restStateOrMusic,
+    scheduleIdlePhase,
+    snapSpringsToTargets,
+    transitionTo,
+  ]);
+
+  const handleEnterWindowMode = () => {
+    if (isWindowMode || morphBusyRef.current) return;
+    startMorphTo("window");
   };
 
   const handleExitWindowMode = (collapseToPill = false) => {
@@ -87,51 +168,12 @@ export function useWindowAndDock({
       if (collapseToPill) transitionTo(restStateOrMusic());
       return;
     }
-    if (windowAnimTimerRef.current) window.clearTimeout(windowAnimTimerRef.current);
-    setWindowAnimPhase(collapseToPill ? "leaving-pill" : "leaving-island");
-    windowAnimTimerRef.current = window.setTimeout(() => {
-      setIsWindowMode(false);
-      setIsWindowMaximized(false);
-      if (collapseToPill) {
-        setWindowAnimPhase("idle");
-        void invoke("set_window_mode", { enabled: false })
-          .then(() => {
-            applyVisualTargets("expanded");
-            requestAnimationFrame(() => transitionTo(restStateOrMusic()));
-          })
-          .catch((err) => {
-            logUiError("set_window_mode", err);
-            transitionTo(restStateOrMusic());
-          });
-      } else {
-        setWindowAnimPhase("island-in");
-        void invoke("set_window_mode", { enabled: false })
-          .then(() => {
-            applyVisualTargets("expanded");
-            windowAnimTimerRef.current = window.setTimeout(() => setWindowAnimPhase("idle"), 220);
-          })
-          .catch((err) => {
-            logUiError("set_window_mode", err);
-            setWindowAnimPhase("idle");
-          });
-      }
-    }, 165);
+    startMorphTo(collapseToPill ? "pill" : "island");
   };
 
   const handleToggleWindowMaximize = () => {
-    if (!isWindowMode) return;
-    setWindowAnimPhase("max-pulse");
-    void invoke<boolean>("toggle_window_maximize")
-      .then((max) => {
-        setIsWindowMaximized(Boolean(max));
-        window.setTimeout(() => {
-          setWindowAnimPhase((cur) => (cur === "max-pulse" ? "idle" : cur));
-        }, 210);
-      })
-      .catch((err) => {
-        logUiError("toggle_window_maximize", err);
-        setWindowAnimPhase("idle");
-      });
+    if (!isWindowMode || morphBusyRef.current) return;
+    startMorphTo(isWindowMaximized ? "window" : "maximized");
   };
 
   const handleResetDock = () => {
@@ -244,6 +286,8 @@ export function useWindowAndDock({
     isWindowMode,
     isWindowMaximized,
     windowAnimPhase,
+    activeMorph,
+    handleMorphComplete,
     handleEnterWindowMode,
     handleExitWindowMode,
     handleToggleWindowMaximize,

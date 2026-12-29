@@ -222,6 +222,17 @@ export interface AppSettings {
   watch_profile_id?: string;
   auto_collapse_on_blur?: boolean;
   agent_permission_mode?: AgentPermissionMode | string;
+  hotkey_toggle?: string;
+  hotkey_snip?: string;
+  hotkey_share?: string;
+}
+
+export interface HotkeyBindingStatus {
+  id: "toggle" | "snip" | "share" | string;
+  shortcut: string;
+  enabled: boolean;
+  registered: boolean;
+  conflict?: string | null;
 }
 
 export interface ShareTargetInfo {

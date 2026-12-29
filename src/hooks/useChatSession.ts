@@ -149,7 +149,7 @@ export function useChatSession({
         return copy;
       });
       void invoke("steer_chat_stream", { conversationId: cid, prompt: rawPrompt }).catch(
-        onUiError("steer_chat_stream")
+        onUiError("steer_chat_stream", true)
       );
       return;
     }
@@ -270,7 +270,7 @@ export function useChatSession({
       );
       await refreshConversations();
     } catch (err) {
-      logUiError("rename_conversation", err);
+      logUiError("rename_conversation", err, true);
     }
   };
 
@@ -316,13 +316,13 @@ export function useChatSession({
       }
       await refreshConversations();
     } catch (err) {
-      logUiError("delete_conversation", err);
+      logUiError("delete_conversation", err, true);
     }
   };
 
   const handleResolveApproval = (stepId: string, decision: ApprovalDecision) => {
     void invoke("resolve_agent_approval", { stepId, decision }).catch(
-      onUiError("resolve_agent_approval")
+      onUiError("resolve_agent_approval", true)
     );
   };
 

@@ -21,17 +21,13 @@ use windows::Win32::Foundation::{POINT, RECT};
 #[cfg(windows)]
 use windows::Win32::System::SystemInformation::GetTickCount;
 #[cfg(windows)]
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, RegisterHotKey, UnregisterHotKey, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    ShowWindowAsync, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_HOTKEY, WS_EX_LAYERED, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow,
+    IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    ShowWindowAsync, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 pub const CANVAS_PAD: f64 = 8.0;
@@ -49,6 +45,23 @@ pub struct LayoutDims {
     pub canvas_w: f64,
     pub canvas_h: f64,
     pub pad: f64,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct MorphBoxRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub r: f64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct WindowMorphPayload {
+    pub from: MorphBoxRect,
+    pub to: MorphBoxRect,
+    pub work_w: f64,
+    pub work_h: f64,
 }
 
 #[derive(Clone, Serialize)]
@@ -96,6 +109,7 @@ pub struct AppSensorState {
     pub is_expanded: AtomicBool,
     pub is_window_mode: AtomicBool,
     pub is_window_maximized: AtomicBool,
+    pub is_morphing: AtomicBool,
     pub is_stealth: AtomicBool,
     pub auto_hide_enabled: AtomicBool,
     pub music_reactive_enabled: AtomicBool,
@@ -128,6 +142,7 @@ impl Default for AppSensorState {
             is_expanded: AtomicBool::new(false),
             is_window_mode: AtomicBool::new(false),
             is_window_maximized: AtomicBool::new(false),
+            is_morphing: AtomicBool::new(false),
             is_stealth: AtomicBool::new(false),
             auto_hide_enabled: AtomicBool::new(false),
             music_reactive_enabled: AtomicBool::new(true),
@@ -321,6 +336,7 @@ pub fn start_sensor_loops(app: AppHandle, state: Arc<AppSensorState>) {
                 let mut moving_recently = false;
                 if !state_track.is_dragging.load(Ordering::Relaxed)
                     && !state_track.is_stealth.load(Ordering::Relaxed)
+                    && !state_track.is_morphing.load(Ordering::Relaxed)
                 {
                     let wd_anchor = state_track.window_dock.lock().ok().and_then(|g| g.clone());
                     if let Some(anchor) = wd_anchor {
@@ -379,6 +395,7 @@ pub fn start_sensor_loops(app: AppHandle, state: Arc<AppSensorState>) {
         loop {
             if state_cursor.is_expanded.load(Ordering::Relaxed)
                 || state_cursor.is_window_mode.load(Ordering::Relaxed)
+                || state_cursor.is_morphing.load(Ordering::Relaxed)
                 || state_cursor.is_stealth.load(Ordering::Relaxed)
                 || state_cursor.is_dragging.load(Ordering::Relaxed)
             {
@@ -674,49 +691,39 @@ pub fn start_sensor_loops(app: AppHandle, state: Arc<AppSensorState>) {
     });
 }
 
-/// Registers `Ctrl + Alt + B` global shortcut to toggle Buddy's expanded chat panel.
-pub fn start_toggle_hotkey_listener(app: AppHandle, state: Arc<AppSensorState>) {
-    #[cfg(windows)]
-    std::thread::spawn(move || unsafe {
-        const HOTKEY_ID: i32 = 103;
-        // VK_B = 0x42
-        if RegisterHotKey(None, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x42).is_err() {
-            crate::logger::log_warn("hotkey", "failed to register Ctrl+Alt+B global hotkey");
+/// Toggles Buddy's expanded chat panel when the global toggle hotkey fires.
+#[cfg(windows)]
+pub fn handle_toggle_hotkey(app: &AppHandle, state: &Arc<AppSensorState>) {
+    if state.is_stealth.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(_vis_guard) = state.visibility_lock.lock() {
+        if state.is_stealth.load(Ordering::Acquire) {
             return;
         }
-        crate::logger::log_info("hotkey", "registered Ctrl+Alt+B global toggle hotkey");
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID {
-                if state.is_stealth.load(Ordering::Acquire) {
-                    continue;
-                }
-                if let Ok(_vis_guard) = state.visibility_lock.lock() {
-                    if state.is_stealth.load(Ordering::Acquire) {
-                        continue;
+        state.manual_sleep.store(false, Ordering::Relaxed);
+        state.is_sleeping.store(false, Ordering::Relaxed);
+        let next_expanded = !state.is_expanded.load(Ordering::Relaxed);
+        if next_expanded {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            state.last_expand_ms.store(now_ms, Ordering::Relaxed);
+            if let Some(win) = app.get_webview_window("main") {
+                apply_window_layout(&win, state, true);
+                apply_interaction_mode(&win, true);
+                show_window_no_activate(&win);
+                if let Some(hwnd) = to_hwnd(&win) {
+                    unsafe {
+                        let _ = SetForegroundWindow(hwnd);
                     }
-                    state.manual_sleep.store(false, Ordering::Relaxed);
-                    state.is_sleeping.store(false, Ordering::Relaxed);
-                    let next_expanded = !state.is_expanded.load(Ordering::Relaxed);
-                    if next_expanded {
-                        let now_ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0);
-                        state.last_expand_ms.store(now_ms, Ordering::Relaxed);
-                        if let Some(win) = app.get_webview_window("main") {
-                            apply_window_layout(&win, &state, true);
-                            apply_interaction_mode(&win, true);
-                            show_window_no_activate(&win);
-                            if let Some(hwnd) = to_hwnd(&win) {
-                                let _ = SetForegroundWindow(hwnd);
-                            }
-                        }
-                    }
-                    let _ = app.emit("buddy://toggle-panel", next_expanded);
                 }
             }
         }
-        let _ = UnregisterHotKey(None, HOTKEY_ID);
-    });
+        let _ = app.emit("buddy://toggle-panel", next_expanded);
+    }
 }
+
+#[cfg(not(windows))]
+pub fn handle_toggle_hotkey(_app: &AppHandle, _state: &Arc<AppSensorState>) {}

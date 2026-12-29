@@ -4,10 +4,30 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <title>Buddy</title>
+    <meta
+      id="metaDesc"
+      name="description"
+      content="Buddy — 停在 Windows 顶栏的活体 AI 伴侣：吞素材、听歌打拍、安全帮你干活、手机随时遥控。"
+    />
+    <meta id="ogTitle" property="og:title" content="Buddy — Windows 灵动岛 AI 伴侣" />
+    <meta
+      id="ogDesc"
+      property="og:description"
+      content="停靠屏幕顶部的活体灵动岛 AI 伴侣，支持跨端手机遥控、屏幕共享与本地记忆。"
+    />
+    <meta property="og:type" content="website" />
+    <title>Buddy — Windows 灵动岛 AI 伴侣</title>
     <style>
       :root {
         color-scheme: dark;
+        --buddy-cyan: #38bdf8;
+        --buddy-cyan-soft: rgba(56, 189, 248, 0.22);
+        --buddy-cyan-border: rgba(56, 189, 248, 0.32);
+        /* Island open pose (BuddyPillFace / EYE_POSES.open): pill 26×34, visible gap 46 */
+        --eye-w: clamp(56px, 8.2vw, 112px);
+        --eye-h: calc(var(--eye-w) * 34 / 26);
+        --eye-gap: calc(var(--eye-w) * 46 / 26);
+        --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
       }
 
       * {
@@ -15,18 +35,22 @@
         -webkit-tap-highlight-color: transparent;
       }
 
+      html {
+        scroll-behavior: smooth;
+      }
+
       html,
       body {
         margin: 0;
         padding: 0;
         width: 100%;
-        height: 100%;
         min-height: 100dvh;
         background: #000000;
         color: #ffffff;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC",
           "Microsoft YaHei", system-ui, sans-serif;
-        overflow: hidden;
+        overflow-x: hidden;
+        overflow-y: auto;
         user-select: none;
         -webkit-font-smoothing: antialiased;
       }
@@ -54,8 +78,8 @@
       }
 
       .lang-btn:hover {
-        background: rgba(255, 255, 255, 0.13);
-        border-color: rgba(255, 255, 255, 0.28);
+        background: rgba(56, 189, 248, 0.14);
+        border-color: var(--buddy-cyan-border);
         color: #ffffff;
         transform: translateY(-1px);
       }
@@ -77,28 +101,58 @@
         color: rgba(255, 255, 255, 0.42);
       }
 
-      /* Fullscreen centered Buddy stage */
+      /* Fullscreen centered Buddy hero stage */
       .stage {
         position: relative;
         width: 100%;
-        height: 100%;
         min-height: 100dvh;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        padding: 32px 20px;
-        gap: clamp(42px, 6.5vh, 68px);
+        padding: 48px 20px 36px;
+        gap: clamp(32px, 5vh, 54px);
       }
 
-      /* Subtle breathing halo behind Buddy eyes */
+      /* Subtle breathing cyan aura behind Buddy eyes (unified with Desktop App #38bdf8) */
       .buddy-face {
         position: relative;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: clamp(22px, 3.2vh, 34px);
+        gap: clamp(18px, 2.8vh, 28px);
+      }
+
+      .buddy-face::before {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: clamp(280px, 42vw, 520px);
+        height: clamp(180px, 28vh, 320px);
+        transform: translate(-50%, -62%);
+        background: radial-gradient(
+          ellipse at center,
+          rgba(56, 189, 248, 0.16) 0%,
+          rgba(56, 189, 248, 0.05) 45%,
+          rgba(0, 0, 0, 0) 74%
+        );
+        pointer-events: none;
+        filter: blur(18px);
+        animation: aura-breathe 5.2s ease-in-out infinite;
+      }
+
+      @keyframes aura-breathe {
+        0%,
+        100% {
+          opacity: 0.72;
+          transform: translate(-50%, -62%) scale(1);
+        }
+        50% {
+          opacity: 1;
+          transform: translate(-50%, -62%) scale(1.06);
+        }
       }
 
       .eyes-wrap {
@@ -106,22 +160,25 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: clamp(58px, 8.5vw, 118px);
-        height: clamp(150px, 26vh, 260px);
-        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        gap: var(--eye-gap);
+        height: var(--eye-h);
+        transition: transform 0.22s var(--ease-out);
         will-change: transform;
       }
 
       .eye {
         position: relative;
-        width: clamp(74px, 10.5vw, 136px);
-        height: clamp(144px, 24vh, 252px);
+        width: var(--eye-w);
+        height: var(--eye-h);
         border-radius: 999px;
         background: #ffffff;
-        box-shadow: 0 0 64px rgba(255, 255, 255, 0.22);
+        box-shadow:
+          0 0 28px rgba(255, 255, 255, 0.26),
+          0 0 72px rgba(56, 189, 248, 0.26);
         transform-origin: center center;
-        transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-          height 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+        transition:
+          transform 0.14s var(--ease-out),
+          height 0.14s var(--ease-out),
           box-shadow 0.25s ease;
         will-change: transform;
       }
@@ -134,9 +191,9 @@
         width: 22%;
         height: 22%;
         border-radius: 999px;
-        background: rgba(255, 255, 255, 0.6);
+        background: rgba(224, 242, 254, 0.8);
         filter: blur(2px);
-        opacity: 0.45;
+        opacity: 0.55;
       }
 
       .eyes-wrap.blinking .eye {
@@ -144,18 +201,35 @@
       }
 
       .eyes-wrap.curious .eye {
-        box-shadow: 0 0 84px rgba(255, 255, 255, 0.34);
+        box-shadow:
+          0 0 36px rgba(255, 255, 255, 0.38),
+          0 0 96px rgba(56, 189, 248, 0.42);
+      }
+
+      .brand-block {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        text-align: center;
       }
 
       .brand-name {
         font-size: 22px;
         font-weight: 600;
         letter-spacing: 0.1em;
-        color: rgba(255, 255, 255, 0.48);
-        text-transform: none;
+        color: rgba(255, 255, 255, 0.82);
       }
 
-      /* 3 clean action buttons */
+      .brand-tagline {
+        margin: 0;
+        max-width: 460px;
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: rgba(255, 255, 255, 0.48);
+      }
+
+      /* 3 clean action buttons — Windows EXE is primary */
       .actions {
         display: flex;
         flex-wrap: wrap;
@@ -182,7 +256,8 @@
         background: rgba(255, 255, 255, 0.06);
         color: #ffffff;
         backdrop-filter: blur(12px);
-        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        transition:
+          transform 0.2s var(--ease-out),
           background 0.2s ease,
           border-color 0.2s ease,
           box-shadow 0.2s ease;
@@ -195,8 +270,8 @@
       }
 
       .btn:hover {
-        background: rgba(255, 255, 255, 0.13);
-        border-color: rgba(255, 255, 255, 0.32);
+        background: rgba(56, 189, 248, 0.14);
+        border-color: var(--buddy-cyan-border);
         transform: translateY(-2px);
       }
 
@@ -208,26 +283,471 @@
         background: #ffffff;
         color: #000000;
         border-color: #ffffff;
-        box-shadow: 0 8px 30px rgba(255, 255, 255, 0.16);
+        box-shadow:
+          0 8px 30px rgba(255, 255, 255, 0.16),
+          0 0 36px rgba(56, 189, 248, 0.18);
+        animation: primary-pulse 3.2s ease-in-out infinite;
       }
 
       .btn.primary:hover {
-        background: #f1f5f9;
-        border-color: #f1f5f9;
-        box-shadow: 0 12px 36px rgba(255, 255, 255, 0.24);
+        background: #e0f2fe;
+        border-color: #bae6fd;
+        box-shadow:
+          0 12px 36px rgba(56, 189, 248, 0.3),
+          0 0 28px rgba(255, 255, 255, 0.24);
+        animation: none;
+      }
+
+      @keyframes primary-pulse {
+        0%,
+        100% {
+          box-shadow:
+            0 8px 30px rgba(255, 255, 255, 0.16),
+            0 0 36px rgba(56, 189, 248, 0.18);
+        }
+        50% {
+          box-shadow:
+            0 8px 34px rgba(255, 255, 255, 0.22),
+            0 0 48px rgba(56, 189, 248, 0.32);
+        }
+      }
+
+      .sub-links {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        font-size: 12.5px;
+      }
+
+      .sub-link {
+        color: rgba(255, 255, 255, 0.48);
+        text-decoration: none;
+        transition: color 0.18s ease;
+      }
+
+      .sub-link:hover {
+        color: var(--buddy-cyan);
+      }
+
+      .sub-dot {
+        color: rgba(255, 255, 255, 0.2);
+      }
+
+      /* Scroll-reveal */
+      .reveal {
+        opacity: 0;
+        transform: translateY(22px);
+        transition:
+          opacity 0.7s var(--ease-out),
+          transform 0.7s var(--ease-out);
+      }
+
+      .reveal.is-in {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .reveal-delay-1 {
+        transition-delay: 0.08s;
+      }
+      .reveal-delay-2 {
+        transition-delay: 0.16s;
+      }
+      .reveal-delay-3 {
+        transition-delay: 0.24s;
+      }
+      .reveal-delay-4 {
+        transition-delay: 0.32s;
+      }
+
+      /* Living island demo strip */
+      .demo {
+        width: 100%;
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 8px 20px 24px;
+      }
+
+      .demo-head {
+        text-align: center;
+        margin-bottom: 22px;
+      }
+
+      .demo-stage {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+        padding: 36px 20px 28px;
+        border-radius: 28px;
+        background:
+          radial-gradient(ellipse 60% 80% at 50% 40%, rgba(56, 189, 248, 0.1) 0%, transparent 70%),
+          linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.02) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+
+      .island-capsule {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 132px;
+        height: 42px;
+        padding: 0 18px;
+        border-radius: 999px;
+        background: #050507;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow:
+          0 10px 32px rgba(0, 0, 0, 0.45),
+          0 0 28px rgba(56, 189, 248, 0.16);
+        transition:
+          min-width 0.55s var(--ease-out),
+          height 0.55s var(--ease-out),
+          padding 0.55s var(--ease-out),
+          border-radius 0.55s var(--ease-out),
+          box-shadow 0.35s ease;
+        overflow: hidden;
+      }
+
+      .island-capsule.is-wide {
+        min-width: 280px;
+        height: 64px;
+        padding: 0 28px;
+        border-radius: 28px;
+        box-shadow:
+          0 14px 40px rgba(0, 0, 0, 0.5),
+          0 0 42px rgba(56, 189, 248, 0.28);
+      }
+
+      .island-eyes {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+      }
+
+      .island-capsule.is-wide .island-eyes {
+        gap: 28px;
+      }
+
+      .island-eye {
+        width: 14px;
+        height: 18px;
+        border-radius: 999px;
+        background: #ffffff;
+        box-shadow: 0 0 12px rgba(255, 255, 255, 0.35);
+        transition:
+          width 0.32s var(--ease-out),
+          height 0.32s var(--ease-out),
+          transform 0.18s var(--ease-out),
+          background 0.25s ease,
+          border-radius 0.25s ease;
+      }
+
+      .island-capsule.is-wide .island-eye {
+        width: 18px;
+        height: 24px;
+      }
+
+      /* Demo states */
+      .island-capsule[data-state="doze"] .island-eye {
+        width: 18px;
+        height: 5px;
+        opacity: 0.9;
+      }
+
+      .island-capsule[data-state="wake"] .island-eye {
+        animation: eye-pop 0.5s var(--ease-out);
+      }
+
+      .island-capsule[data-state="blink"] .island-eye {
+        transform: scaleY(0.12) scaleX(1.15);
+      }
+
+      .island-capsule[data-state="groove"] {
+        animation: groove-bob 0.72s ease-in-out infinite;
+      }
+
+      .island-capsule[data-state="groove"] .island-eye {
+        width: 13px;
+        height: 17px;
+        background: #e0f2fe;
+        box-shadow: 0 0 16px rgba(56, 189, 248, 0.55);
+        animation: groove-eye 0.72s ease-in-out infinite;
+      }
+
+      .island-capsule[data-state="expand"] .island-eye {
+        width: 18px;
+        height: 24px;
+      }
+
+      @keyframes eye-pop {
+        0% {
+          transform: scaleY(0.2);
+        }
+        60% {
+          transform: scaleY(1.12);
+        }
+        100% {
+          transform: scaleY(1);
+        }
+      }
+
+      @keyframes groove-bob {
+        0%,
+        100% {
+          transform: translateY(0) rotate(-1deg);
+        }
+        50% {
+          transform: translateY(-5px) rotate(1.5deg);
+        }
+      }
+
+      @keyframes groove-eye {
+        0%,
+        100% {
+          transform: scaleY(1);
+        }
+        50% {
+          transform: scaleY(0.78) scaleX(1.08);
+        }
+      }
+
+      .island-caption {
+        min-height: 20px;
+        font-size: 13px;
+        color: rgba(255, 255, 255, 0.62);
+        letter-spacing: 0.02em;
+      }
+
+      .island-caption strong {
+        color: var(--buddy-cyan);
+        font-weight: 600;
+      }
+
+      .island-dots {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .island-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.18);
+        border: none;
+        padding: 0;
+        cursor: pointer;
+        transition: background 0.2s ease, transform 0.2s ease;
+      }
+
+      .island-dot.is-on {
+        background: var(--buddy-cyan);
+        transform: scale(1.25);
+        box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+      }
+
+      /* 30-second product showcase below the fold */
+      .showcase {
+        width: 100%;
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 36px 20px 48px;
+      }
+
+      .showcase-head {
+        text-align: center;
+        margin-bottom: 28px;
+      }
+
+      .showcase-eyebrow {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.1);
+        border: 1px solid rgba(56, 189, 248, 0.24);
+        color: #7dd3fc;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        margin-bottom: 12px;
+      }
+
+      .showcase-title {
+        margin: 0 0 8px;
+        font-size: clamp(20px, 3vw, 26px);
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.94);
+      }
+
+      .showcase-sub {
+        margin: 0 auto;
+        max-width: 560px;
+        font-size: 13.5px;
+        line-height: 1.6;
+        color: rgba(255, 255, 255, 0.5);
+      }
+
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .card {
+        position: relative;
+        padding: 20px 20px 22px;
+        border-radius: 20px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.025) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        transition: border-color 0.2s ease, transform 0.2s ease;
+      }
+
+      .card:hover {
+        border-color: var(--buddy-cyan-border);
+        transform: translateY(-2px);
+      }
+
+      .card-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.22);
+        color: #7dd3fc;
+        margin-bottom: 14px;
+      }
+
+      .card-icon svg {
+        width: 19px;
+        height: 19px;
+      }
+
+      .card h3 {
+        margin: 0 0 6px;
+        font-size: 15px;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.92);
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.6;
+        color: rgba(255, 255, 255, 0.54);
+      }
+
+      /* Trust & safety */
+      .trust {
+        width: 100%;
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 12px 20px 56px;
+      }
+
+      .trust-panel {
+        padding: 26px 22px 24px;
+        border-radius: 24px;
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.1) 0%, rgba(255, 255, 255, 0.03) 55%);
+        border: 1px solid rgba(56, 189, 248, 0.2);
+      }
+
+      .trust-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px 18px;
+        margin-top: 18px;
+      }
+
+      .trust-item {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+      }
+
+      .trust-check {
+        flex-shrink: 0;
+        width: 22px;
+        height: 22px;
+        margin-top: 1px;
+        border-radius: 999px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(56, 189, 248, 0.18);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #7dd3fc;
+      }
+
+      .trust-check svg {
+        width: 12px;
+        height: 12px;
+      }
+
+      .trust-item h3 {
+        margin: 0 0 3px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.92);
+      }
+
+      .trust-item p {
+        margin: 0;
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: rgba(255, 255, 255, 0.52);
+      }
+
+      .site-footer {
+        margin-top: 12px;
+        padding: 20px 20px 40px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        max-width: 920px;
+        margin-left: auto;
+        margin-right: auto;
+        font-size: 12px;
+        color: rgba(255, 255, 255, 0.42);
+      }
+
+      .footer-links {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+      }
+
+      .footer-links a {
+        color: rgba(255, 255, 255, 0.56);
+        text-decoration: none;
+        transition: color 0.18s ease;
+      }
+
+      .footer-links a:hover {
+        color: var(--buddy-cyan);
       }
 
       @media (max-width: 640px) {
+        :root {
+          --eye-w: 64px;
+        }
         .stage {
-          gap: 44px;
+          gap: 36px;
         }
         .eyes-wrap {
-          gap: 54px;
-          height: 158px;
-        }
-        .eye {
-          width: 76px;
-          height: 152px;
+          gap: var(--eye-gap);
+          height: var(--eye-h);
         }
         .actions {
           flex-direction: column;
@@ -236,6 +756,37 @@
         .btn {
           width: 100%;
           height: 50px;
+        }
+        .cards,
+        .trust-grid {
+          grid-template-columns: 1fr;
+        }
+        .island-capsule.is-wide {
+          min-width: 220px;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        .buddy-face::before,
+        .btn.primary,
+        .island-capsule[data-state="groove"],
+        .island-capsule[data-state="groove"] .island-eye,
+        .island-capsule[data-state="wake"] .island-eye {
+          animation: none !important;
+        }
+        .reveal {
+          opacity: 1;
+          transform: none;
+          transition: none;
+        }
+        .island-capsule,
+        .island-eye,
+        .btn,
+        .card {
+          transition: none !important;
         }
       }
     </style>
@@ -253,35 +804,18 @@
           <div class="eye"></div>
           <div class="eye"></div>
         </div>
-        <div class="brand-name">Buddy</div>
+        <div class="brand-block">
+          <div class="brand-name">Buddy</div>
+          <p class="brand-tagline" data-i18n="tagline">
+            停靠 Windows 屏幕顶部的活体灵动岛 AI 伴侣
+          </p>
+        </div>
       </div>
 
       <div class="actions">
         <a
-          id="btnApk"
-          class="btn primary"
-          href="/downloads/BuddyMobile.apk"
-          download="BuddyMobile.apk"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="7 10 12 15 17 10" />
-            <line x1="12" y1="15" x2="12" y2="3" />
-          </svg>
-          <span data-i18n="apk">下载 Android APK</span>
-        </a>
-
-        <a id="btnWeb" class="btn" href="/app/">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
-            <line x1="12" y1="18" x2="12.01" y2="18" />
-          </svg>
-          <span data-i18n="web">在线手机端</span>
-        </a>
-
-        <a
           id="btnExe"
-          class="btn"
+          class="btn primary"
           href="https://github.com/Marcus-dev00/Buddy/releases"
           target="_blank"
           rel="noopener noreferrer"
@@ -291,23 +825,301 @@
             <line x1="8" y1="21" x2="16" y2="21" />
             <line x1="12" y1="17" x2="12" y2="21" />
           </svg>
-          <span data-i18n="exe">GitHub 下载 EXE</span>
+          <span data-i18n="exe">下载 Windows 版</span>
+        </a>
+
+        <a
+          id="btnApk"
+          class="btn"
+          href="/downloads/BuddyMobile.apk"
+          download="BuddyMobile.apk"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span data-i18n="apk">Android APK</span>
+        </a>
+
+        <a id="btnWeb" class="btn" href="/app/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
+            <line x1="12" y1="18" x2="12.01" y2="18" />
+          </svg>
+          <span data-i18n="web">在线手机端</span>
         </a>
       </div>
+
+      <div class="sub-links">
+        <a class="sub-link" href="#features" data-i18n="explore">30 秒了解 Buddy ↓</a>
+        <span class="sub-dot">·</span>
+        <a
+          class="sub-link"
+          href="https://github.com/Marcus-dev00/Buddy/blob/main/CHANGELOG.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="changelog"
+          >更新日志</a
+        >
+        <span class="sub-dot">·</span>
+        <a
+          class="sub-link"
+          href="https://github.com/Marcus-dev00/Buddy"
+          target="_blank"
+          rel="noopener noreferrer"
+          >GitHub</a
+        >
+      </div>
     </main>
+
+    <section class="demo reveal" aria-label="Buddy island states">
+      <div class="demo-head">
+        <div class="showcase-eyebrow" data-i18n="demoEyebrow">Living Capsule</div>
+        <h2 class="showcase-title" data-i18n="demoTitle">一粒会呼吸的胶囊</h2>
+        <p class="showcase-sub" data-i18n="demoSub">
+          瞌睡、醒来、眨眼、听歌打拍、一键展开——都是它的日常。
+        </p>
+      </div>
+      <div class="demo-stage">
+        <div class="island-capsule" id="islandDemo" data-state="doze" aria-hidden="true">
+          <div class="island-eyes">
+            <div class="island-eye"></div>
+            <div class="island-eye"></div>
+          </div>
+        </div>
+        <div class="island-caption" id="islandCaption"><strong>瞌睡</strong> · 缩成一小粒挂在顶栏</div>
+        <div class="island-dots" id="islandDots" role="tablist" aria-label="demo states"></div>
+      </div>
+    </section>
+
+    <section id="features" class="showcase">
+      <div class="showcase-head reveal">
+        <div class="showcase-eyebrow" data-i18n="eyebrow">Windows Dynamic Island AI</div>
+        <h2 class="showcase-title" data-i18n="showcaseTitle">不只是一个聊天框，而是住在屏幕里的伙伴</h2>
+        <p class="showcase-sub" data-i18n="showcaseSub">
+          平常缩成一粒会眨眼、打哈欠、随音乐摇摆的黑色胶囊；需要时一秒展开成你的全能桌面工作台。
+        </p>
+      </div>
+
+      <div class="cards">
+        <article class="card reveal reveal-delay-1">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="8" width="18" height="8" rx="4" />
+              <circle cx="9.5" cy="12" r="1.2" fill="currentColor" />
+              <circle cx="14.5" cy="12" r="1.2" fill="currentColor" />
+            </svg>
+          </div>
+          <h3 data-i18n="c1Title">顶栏灵动岛 · 啊呜一口吞下</h3>
+          <p data-i18n="c1Desc">
+            截图、复制的文字、拖过来的文件，Buddy 都会「啊呜」一口吞进去，记上 7 天随取随用。打游戏时它会自己隐身，不来烦你。
+          </p>
+        </article>
+
+        <article class="card reveal reveal-delay-2">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13" />
+              <circle cx="6" cy="18" r="3" />
+              <circle cx="18" cy="16" r="3" />
+            </svg>
+          </div>
+          <h3 data-i18n="c2Title">听见音乐，眼睛跟着打拍</h3>
+          <p data-i18n="c2Desc">
+            你在放歌，它就在顶上跟着晃。不用开麦克风，它直接知道系统在放什么——Lo-Fi 写代码、EDM 提神都合拍。
+          </p>
+        </article>
+
+        <article class="card reveal reveal-delay-3">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+          </div>
+          <h3 data-i18n="c3Title">会请示的桌面助手</h3>
+          <p data-i18n="c3Desc">
+            能帮你盯屏幕、开浏览器、跑任务；碰到危险操作会先弹窗问你，不会乱来。还能按你的习惯加技能。
+          </p>
+        </article>
+
+        <article class="card reveal reveal-delay-4">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
+              <path d="M12 18h.01" />
+              <path d="M9 7h6" />
+              <path d="M9 11h4" />
+            </svg>
+          </div>
+          <h3 data-i18n="c4Title">手机遥控电脑上的 Buddy</h3>
+          <p data-i18n="c4Desc">
+            扫码配对后，出门也能让家里的电脑干活：查文件、跑任务、把结果发回手机。局域网直连，远了也能走加密通道。
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section class="trust">
+      <div class="trust-panel reveal">
+        <div class="showcase-eyebrow" data-i18n="trustEyebrow">Trust & Boundaries</div>
+        <h2 class="showcase-title" data-i18n="trustTitle">边界清晰，才敢让它动手</h2>
+        <p class="showcase-sub" data-i18n="trustSub" style="margin: 0">
+          它很能干，但每一步都在你划的线内。
+        </p>
+        <div class="trust-grid">
+          <div class="trust-item">
+            <div class="trust-check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg>
+            </div>
+            <div>
+              <h3 data-i18n="trust1Title">记忆和密钥只在你本机</h3>
+              <p data-i18n="trust1Desc">素材、对话、密钥都存在本机，不拿去训练，也不往外传。</p>
+            </div>
+          </div>
+          <div class="trust-item">
+            <div class="trust-check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg>
+            </div>
+            <div>
+              <h3 data-i18n="trust2Title">危险操作先问你</h3>
+              <p data-i18n="trust2Desc">删文件、跑命令、写系统路径，都会先弹窗确认，绝不偷偷执行。</p>
+            </div>
+          </div>
+          <div class="trust-item">
+            <div class="trust-check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg>
+            </div>
+            <div>
+              <h3 data-i18n="trust3Title">屏幕共享随时可停</h3>
+              <p data-i18n="trust3Desc">盯屏时你说了算：一个热键暂停，关掉就彻底不看。</p>
+            </div>
+          </div>
+          <div class="trust-item">
+            <div class="trust-check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg>
+            </div>
+            <div>
+              <h3 data-i18n="trust4Title">全屏游戏自动隐身</h3>
+              <p data-i18n="trust4Desc">你打游戏或全屏工作时它会退避，不抢戏、不弹窗。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <span data-i18n="footerNote">Windows 10/11 · Tauri 2 + Rust · 本地 DPAPI 密钥加密</span>
+      <div class="footer-links">
+        <a
+          href="https://github.com/Marcus-dev00/Buddy/blob/main/CHANGELOG.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="changelog"
+          >更新日志</a
+        >
+        <a
+          href="https://github.com/Marcus-dev00/Buddy/releases"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="releases"
+          >历史版本</a
+        >
+        <a href="/app/" data-i18n="web">在线手机端</a>
+      </div>
+    </footer>
 
     <script>
       (function () {
         const COPY = {
           zh: {
-            apk: "下载 Android APK",
+            title: "Buddy — Windows 灵动岛 AI 伴侣",
+            metaDesc: "Buddy — 停在 Windows 顶栏的活体 AI 伴侣：吞素材、听歌打拍、安全帮你干活、手机随时遥控。",
+            tagline: "停靠 Windows 屏幕顶部的活体灵动岛 AI 伴侣",
+            exe: "下载 Windows 版",
+            apk: "Android APK",
             web: "在线手机端",
-            exe: "GitHub 下载 EXE",
+            explore: "30 秒了解 Buddy ↓",
+            changelog: "更新日志",
+            releases: "历史版本",
+            demoEyebrow: "Living Capsule",
+            demoTitle: "一粒会呼吸的胶囊",
+            demoSub: "瞌睡、醒来、眨眼、听歌打拍、一键展开——都是它的日常。",
+            eyebrow: "Windows Dynamic Island AI",
+            showcaseTitle: "不只是一个聊天框，而是住在屏幕里的伙伴",
+            showcaseSub: "平常缩成一粒会眨眼、打哈欠、随音乐摇摆的黑色胶囊；需要时一秒展开成你的全能桌面工作台。",
+            c1Title: "顶栏灵动岛 · 啊呜一口吞下",
+            c1Desc: "截图、复制的文字、拖过来的文件，Buddy 都会「啊呜」一口吞进去，记上 7 天随取随用。打游戏时它会自己隐身，不来烦你。",
+            c2Title: "听见音乐，眼睛跟着打拍",
+            c2Desc: "你在放歌，它就在顶上跟着晃。不用开麦克风，它直接知道系统在放什么——Lo-Fi 写代码、EDM 提神都合拍。",
+            c3Title: "会请示的桌面助手",
+            c3Desc: "能帮你盯屏幕、开浏览器、跑任务；碰到危险操作会先弹窗问你，不会乱来。还能按你的习惯加技能。",
+            c4Title: "手机遥控电脑上的 Buddy",
+            c4Desc: "扫码配对后，出门也能让家里的电脑干活：查文件、跑任务、把结果发回手机。局域网直连，远了也能走加密通道。",
+            trustEyebrow: "Trust & Boundaries",
+            trustTitle: "边界清晰，才敢让它动手",
+            trustSub: "它很能干，但每一步都在你划的线内。",
+            trust1Title: "记忆和密钥只在你本机",
+            trust1Desc: "素材、对话、密钥都存在本机，不拿去训练，也不往外传。",
+            trust2Title: "危险操作先问你",
+            trust2Desc: "删文件、跑命令、写系统路径，都会先弹窗确认，绝不偷偷执行。",
+            trust3Title: "屏幕共享随时可停",
+            trust3Desc: "盯屏时你说了算：一个热键暂停，关掉就彻底不看。",
+            trust4Title: "全屏游戏自动隐身",
+            trust4Desc: "你打游戏或全屏工作时它会退避，不抢戏、不弹窗。",
+            footerNote: "Windows 10/11 · Tauri 2 + Rust · 本地 DPAPI 密钥加密",
+            states: {
+              doze: { label: "瞌睡", desc: "缩成一小粒挂在顶栏" },
+              wake: { label: "醒来", desc: "看见你，眼睛一下子亮了" },
+              blink: { label: "眨眼", desc: "时不时眨一下，像活的" },
+              groove: { label: "听歌", desc: "跟着你放的音乐轻轻摇" },
+              expand: { label: "展开", desc: "一秒打开完整工作台" },
+            },
           },
           en: {
-            apk: "Download Android APK",
+            title: "Buddy — Windows Dynamic Island AI Companion",
+            metaDesc: "Buddy — a living AI companion on your Windows top bar: capture, groove to music, work safely, remote from your phone.",
+            tagline: "A living Dynamic Island AI companion docked to your Windows screen",
+            exe: "Download for Windows",
+            apk: "Android APK",
             web: "Mobile Web App",
-            exe: "Download EXE (GitHub)",
+            explore: "Explore in 30s ↓",
+            changelog: "Changelog",
+            releases: "Releases",
+            demoEyebrow: "Living Capsule",
+            demoTitle: "A capsule that breathes",
+            demoSub: "Dozing, waking, blinking, grooving, expanding — all in a day's work.",
+            eyebrow: "Windows Dynamic Island AI",
+            showcaseTitle: "Not just a chat box — a living companion on your desktop",
+            showcaseSub: "Rests as an expressive capsule that blinks, yawns, and dances to your music; expands in one click into a full AI workbench.",
+            c1Title: "Dynamic Island · gulp it down",
+            c1Desc: "Snip, copy, or drop files onto the capsule — Buddy gulps them into 7-day memory you can recall anytime. It hides itself while you game.",
+            c2Title: "Eyes that groove to your music",
+            c2Desc: "Play a track and Buddy sways along up top. No microphone needed — it hears what your system plays, from Lo-Fi focus to EDM fuel.",
+            c3Title: "A desktop helper that asks first",
+            c3Desc: "It can watch your screen, open a browser, and run tasks — but dangerous actions always get a confirmation card. Add skills as you go.",
+            c4Title: "Remote Buddy from your phone",
+            c4Desc: "Pair via QR code and let your PC work while you're out: look up files, run tasks, get results back on your phone. LAN direct or encrypted tunnel.",
+            trustEyebrow: "Trust & Boundaries",
+            trustTitle: "Clear boundaries, real trust",
+            trustSub: "Powerful, but every step stays inside the lines you draw.",
+            trust1Title: "Memory & keys stay local",
+            trust1Desc: "Captures, chats, and keys live on your machine — never used for training, never sent out.",
+            trust2Title: "Dangerous actions ask first",
+            trust2Desc: "Deleting files, running commands, writing system paths — always a confirmation card. No silent execution.",
+            trust3Title: "Screen watch stops anytime",
+            trust3Desc: "You're in control while it watches: one hotkey to pause, off means it's gone.",
+            trust4Title: "Auto-hides behind games",
+            trust4Desc: "In fullscreen games or work it steps aside — no popups, no interruptions.",
+            footerNote: "Windows 10/11 · Tauri 2 + Rust · Local DPAPI Key Encryption",
+            states: {
+              doze: { label: "Dozing", desc: "Collapsed into a tiny pill on the top bar" },
+              wake: { label: "Waking", desc: "Sees you — and lights right up" },
+              blink: { label: "Blinking", desc: "A little blink now and then, like it's alive" },
+              groove: { label: "Grooving", desc: "Swaying to whatever you're playing" },
+              expand: { label: "Expanding", desc: "One second to a full workbench" },
+            },
           },
         };
 
@@ -323,25 +1135,29 @@
 
         const zhEl = document.getElementById("langZh");
         const enEl = document.getElementById("langEn");
+        const metaDesc = document.getElementById("metaDesc");
+        const ogTitle = document.getElementById("ogTitle");
+        const ogDesc = document.getElementById("ogDesc");
 
         function applyLang(next) {
           lang = next;
+          const dict = COPY[next];
           document.documentElement.lang = next === "zh" ? "zh-CN" : "en";
+          document.title = dict.title;
+          if (metaDesc) metaDesc.setAttribute("content", dict.metaDesc);
+          if (ogTitle) ogTitle.setAttribute("content", dict.title);
+          if (ogDesc) ogDesc.setAttribute("content", dict.metaDesc);
           document.querySelectorAll("[data-i18n]").forEach((el) => {
             const key = el.getAttribute("data-i18n");
-            if (key && COPY[next][key]) el.textContent = COPY[next][key];
+            if (key && dict[key]) el.textContent = dict[key];
           });
           zhEl.className = next === "zh" ? "lang-active" : "lang-muted";
           enEl.className = next === "en" ? "lang-active" : "lang-muted";
           try {
             localStorage.setItem("buddy_site_lang", next);
           } catch (_) {}
+          renderIslandCaption(islandState);
         }
-
-        applyLang(lang);
-        document.getElementById("langToggle").addEventListener("click", () => {
-          applyLang(lang === "zh" ? "en" : "zh");
-        });
 
         // Living Buddy eyes: gentle cursor tracking + natural blinks
         const eyesWrap = document.getElementById("eyesWrap");
@@ -399,6 +1215,76 @@
           }, delay);
         }
         scheduleBlink();
+
+        // Island state demo: auto-cycle, clickable dots
+        const ISLAND_ORDER = ["doze", "wake", "blink", "groove", "expand"];
+        const islandDemo = document.getElementById("islandDemo");
+        const islandCaption = document.getElementById("islandCaption");
+        const islandDots = document.getElementById("islandDots");
+        let islandState = "doze";
+        let islandTimer = null;
+
+        function renderIslandCaption(state) {
+          const s = COPY[lang].states[state];
+          if (s && islandCaption) {
+            islandCaption.innerHTML = "<strong>" + s.label + "</strong> · " + s.desc;
+          }
+        }
+
+        function setIslandState(state, fromUser) {
+          islandState = state;
+          islandDemo.setAttribute("data-state", state);
+          islandDemo.classList.toggle("is-wide", state === "expand");
+          renderIslandCaption(state);
+          islandDots.querySelectorAll(".island-dot").forEach((d) => {
+            d.classList.toggle("is-on", d.getAttribute("data-state") === state);
+          });
+          if (fromUser) restartIslandTimer();
+        }
+
+        function restartIslandTimer() {
+          if (islandTimer) clearInterval(islandTimer);
+          islandTimer = setInterval(() => {
+            const idx = ISLAND_ORDER.indexOf(islandState);
+            setIslandState(ISLAND_ORDER[(idx + 1) % ISLAND_ORDER.length], false);
+          }, 2400);
+        }
+
+        ISLAND_ORDER.forEach((state) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "island-dot" + (state === "doze" ? " is-on" : "");
+          b.setAttribute("data-state", state);
+          b.setAttribute("aria-label", state);
+          b.addEventListener("click", () => setIslandState(state, true));
+          islandDots.appendChild(b);
+        });
+        restartIslandTimer();
+
+        // Scroll reveal
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const revealEls = document.querySelectorAll(".reveal");
+        if (reduceMotion || !("IntersectionObserver" in window)) {
+          revealEls.forEach((el) => el.classList.add("is-in"));
+        } else {
+          const io = new IntersectionObserver(
+            (entries) => {
+              entries.forEach((entry) => {
+                if (entry.isIntersecting) {
+                  entry.target.classList.add("is-in");
+                  io.unobserve(entry.target);
+                }
+              });
+            },
+            { threshold: 0.16, rootMargin: "0px 0px -8% 0px" }
+          );
+          revealEls.forEach((el) => io.observe(el));
+        }
+
+        applyLang(lang);
+        document.getElementById("langToggle").addEventListener("click", () => {
+          applyLang(lang === "zh" ? "en" : "zh");
+        });
       })();
     </script>
   </body>

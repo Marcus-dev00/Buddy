@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -9,6 +10,7 @@ import {
   Settings,
   X,
 } from "lucide-react";
+import { SharedWindowBuddyEyes } from "./MiniBuddyEyes";
 import type { WindowAnimPhase } from "../hooks/useWindowAndDock";
 import { onUiError } from "../utils/log";
 import type { TabId, UiLang } from "../types";
@@ -17,6 +19,8 @@ interface WindowModeShellProps {
   lang: UiLang;
   activeTab: TabId;
   isThinking: boolean;
+  isHeroEmpty?: boolean;
+  heroCurious?: boolean;
   isWindowMaximized: boolean;
   windowAnimPhase: WindowAnimPhase;
   labels: {
@@ -38,6 +42,8 @@ export function WindowModeShell({
   lang,
   activeTab,
   isThinking,
+  isHeroEmpty = false,
+  heroCurious = false,
   isWindowMaximized,
   windowAnimPhase,
   labels,
@@ -46,18 +52,13 @@ export function WindowModeShell({
   onExitWindowMode,
   children,
 }: WindowModeShellProps) {
+  const shellRef = useRef<HTMLDivElement | null>(null);
+
   return (
     <div
-      className={`fixed inset-0 z-40 pointer-events-auto flex flex-col bg-[#050507] text-white overflow-hidden transition-[opacity,transform,border-radius] duration-200 ease-out ${
+      ref={shellRef}
+      className={`fixed inset-0 z-40 pointer-events-auto flex flex-col bg-[#050507] text-white overflow-hidden ${
         isWindowMaximized ? "rounded-none" : "rounded-2xl border border-white/[0.14] shadow-2xl"
-      } ${
-        windowAnimPhase === "leaving-pill"
-          ? "opacity-0 scale-[0.91] -translate-y-7"
-          : windowAnimPhase === "leaving-island"
-          ? "opacity-0 scale-[0.94] -translate-y-4"
-          : windowAnimPhase === "max-pulse"
-          ? "buddy-window-pulse"
-          : "buddy-window-enter"
       }`}
     >
       {/* Draggable Window Title Bar */}
@@ -70,14 +71,24 @@ export function WindowModeShell({
             void invoke("start_window_mode_drag").catch(onUiError("window_drag"));
           }
         }}
-        className="h-12 px-5 border-b border-white/[0.08] bg-black/80 flex items-center justify-between gap-4 shrink-0 select-none cursor-grab active:cursor-grabbing"
+        className={`h-12 px-5 border-b border-white/[0.08] bg-black/80 flex items-center justify-between gap-4 shrink-0 select-none cursor-grab active:cursor-grabbing ${
+          windowAnimPhase === "window-reveal" ? "buddy-content-fade" : ""
+        }`}
       >
-        <div className="flex items-center gap-2.5 shrink-0 w-36">
-          <div className="flex items-center gap-1.5">
-            <span className={`w-[6px] h-[14px] rounded-full bg-white ${isThinking ? "animate-pulse" : ""}`} />
-            <span className={`w-[6px] h-[14px] rounded-full bg-white ${isThinking ? "animate-pulse" : ""}`} />
-          </div>
-          <span className="text-[14px] font-semibold tracking-tight text-white">Buddy</span>
+        <div className="flex items-center gap-2 shrink-0 w-36">
+          {/* Borderless landing slot for the shared flying Buddy eyes */}
+          <div
+            data-buddy-eyes-slot="header"
+            className="w-[22px] h-[16px] shrink-0"
+            aria-hidden="true"
+          />
+          <span
+            className={`text-[14px] font-semibold tracking-tight text-white transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              isHeroEmpty ? "-translate-x-7" : "translate-x-0"
+            }`}
+          >
+            Buddy
+          </span>
         </div>
 
         <div className="flex items-center gap-1 rounded-full bg-white/[0.045] border border-white/[0.09] p-1">
@@ -141,9 +152,21 @@ export function WindowModeShell({
       </div>
 
       {/* Spacious Full Window Body */}
-      <div className={`flex-1 flex flex-col min-h-0 ${activeTab === "chat" ? "p-0" : "px-6 py-4"}`}>
+      <div
+        className={`flex-1 flex flex-col min-h-0 ${activeTab === "chat" ? "p-0" : "px-6 py-4"} ${
+          windowAnimPhase === "window-reveal" ? "buddy-content-fade" : ""
+        }`}
+      >
         {children}
       </div>
+
+      {/* Single shared borderless eyes overlay that glides between Hero center and top-left */}
+      <SharedWindowBuddyEyes
+        shellRef={shellRef}
+        isHeroEmpty={isHeroEmpty}
+        thinking={isThinking}
+        curious={heroCurious}
+      />
     </div>
   );
 }

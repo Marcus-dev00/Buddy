@@ -1,13 +1,15 @@
 use super::{now_ms, sync_sensor_from_settings};
 use crate::ai_client::verify_model_connection;
 use crate::db::{MemoryDb, MemoryItem};
+use crate::hotkeys::{HotkeyBindingStatus, HotkeyConfig, HotkeyManager};
 use crate::media_utils::{self, SelfCopyGuard};
 use crate::settings::{AppSettings, ModelProfile, SettingsManager};
 use crate::thinking::{describe_thinking_capability, ThinkingCapabilityView};
 use crate::win32_sensors::{
     apply_interaction_mode, apply_window_layout, apply_window_mode_bounds, begin_drag,
-    compute_layout_dims, end_drag, reset_dock_to_top, set_window_topmost, step_drag,
-    AppSensorState, DockStatePayload, LayoutDims,
+    commit_window_morph, compute_layout_dims, end_drag, prepare_window_morph, reset_dock_to_top,
+    set_window_topmost, step_drag, AppSensorState, DockStatePayload, LayoutDims, MorphBoxRect,
+    WindowMorphPayload,
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::path::Path;
@@ -143,6 +145,46 @@ pub fn toggle_window_maximize(
         let _ = win.set_focus();
     }
     next
+}
+
+#[tauri::command]
+pub fn begin_window_morph(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppSensorState>>,
+    target: String,
+) -> WindowMorphPayload {
+    if let Some(win) = app.get_webview_window("main") {
+        return prepare_window_morph(&win, &state, &target);
+    }
+    let zero = MorphBoxRect {
+        x: 0.0,
+        y: 0.0,
+        w: 420.0,
+        h: 460.0,
+        r: 20.0,
+    };
+    WindowMorphPayload {
+        from: zero,
+        to: zero,
+        work_w: 1280.0,
+        work_h: 720.0,
+    }
+}
+
+#[tauri::command]
+pub fn finish_window_morph(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppSensorState>>,
+    target: String,
+) -> bool {
+    if let Some(win) = app.get_webview_window("main") {
+        let max = commit_window_morph(&win, &state, &target);
+        if matches!(target.as_str(), "window" | "maximized" | "island") {
+            state.last_expand_ms.store(now_ms(), Ordering::Relaxed);
+        }
+        return max;
+    }
+    false
 }
 
 #[tauri::command]
@@ -539,13 +581,32 @@ pub fn get_thinking_capability(
 }
 
 #[tauri::command]
+pub fn get_hotkey_status(
+    hotkey_mgr: tauri::State<'_, Arc<HotkeyManager>>,
+) -> Vec<HotkeyBindingStatus> {
+    hotkey_mgr.status()
+}
+
+#[tauri::command]
 pub fn save_settings(
     settings_mgr: tauri::State<'_, Arc<SettingsManager>>,
     sensor_state: tauri::State<'_, Arc<AppSensorState>>,
+    hotkey_mgr: tauri::State<'_, Arc<HotkeyManager>>,
     settings: AppSettings,
     new_api_key: Option<String>,
 ) -> Result<AppSettings, String> {
+    let prev = settings_mgr.get();
     let saved = settings_mgr.update(settings, new_api_key)?;
     sync_sensor_from_settings(&sensor_state, &saved);
+    if saved.hotkey_toggle != prev.hotkey_toggle
+        || saved.hotkey_snip != prev.hotkey_snip
+        || saved.hotkey_share != prev.hotkey_share
+    {
+        hotkey_mgr.reload(HotkeyConfig {
+            toggle: saved.hotkey_toggle.clone(),
+            snip: saved.hotkey_snip.clone(),
+            share: saved.hotkey_share.clone(),
+        });
+    }
     Ok(saved)
 }

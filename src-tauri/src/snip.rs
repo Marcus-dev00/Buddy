@@ -14,13 +14,8 @@ use windows::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
 #[cfg(windows)]
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
-};
-#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetMessageW, GetSystemMetrics, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WM_HOTKEY,
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 pub struct SnipSession {
@@ -214,23 +209,4 @@ pub fn cancel_snip(app: AppHandle, snip_state: tauri::State<'_, Arc<SnipState>>)
     if let Some(win) = app.get_webview_window("snip") {
         let _ = win.close();
     }
-}
-
-/// Registers Alt + Shift + S global shortcut via Win32 RegisterHotKey.
-pub fn start_snip_hotkey_listener(app: AppHandle, snip_state: Arc<SnipState>) {
-    #[cfg(windows)]
-    std::thread::spawn(move || unsafe {
-        const HOTKEY_ID: i32 = 101;
-        // VK_S = 0x53
-        if RegisterHotKey(None, HOTKEY_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x53).is_err() {
-            return;
-        }
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID {
-                begin_snip_capture(&app, &snip_state);
-            }
-        }
-        let _ = UnregisterHotKey(None, HOTKEY_ID);
-    });
 }

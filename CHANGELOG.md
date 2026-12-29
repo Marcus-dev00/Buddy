@@ -2,6 +2,11 @@
 
 All notable changes to **Buddy** are documented in this file.
 
+## [0.3.2] - 2026-12-16
+
+### Added
+- **BuddyMobile Silk Transition Suite** (`versionCode` 4): bottom sliding capsule navigation, directional page transitions, springy popup entrances, and Buddy blink sync on the mobile companion.
+
 ## [0.3.1] - 2026-11-20
 
 ### Added

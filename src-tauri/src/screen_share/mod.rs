@@ -39,13 +39,7 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 #[cfg(windows)]
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
-};
-#[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetMessageW, IsIconic, IsWindow, MSG, WM_HOTKEY,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow};
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -838,27 +832,4 @@ impl ScreenShareManager {
             std::thread::sleep(Duration::from_millis(260));
         }
     }
-}
-
-/// Registers global Alt + Shift + P hotkey to toggle Screen Share privacy pause/resume.
-pub fn start_share_hotkey_listener(
-    app: AppHandle,
-    sensor_state: Arc<AppSensorState>,
-    share_mgr: Arc<ScreenShareManager>,
-) {
-    #[cfg(windows)]
-    std::thread::spawn(move || unsafe {
-        const HOTKEY_PAUSE_ID: i32 = 102;
-        // Alt + Shift + P (VK_P = 0x50)
-        if RegisterHotKey(None, HOTKEY_PAUSE_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x50).is_err() {
-            return;
-        }
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_PAUSE_ID {
-                share_mgr.toggle_pause(&app, &sensor_state);
-            }
-        }
-        let _ = UnregisterHotKey(None, HOTKEY_PAUSE_ID);
-    });
 }
