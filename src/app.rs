@@ -915,17 +915,21 @@ impl App {
             }
             Action::ClearMemorySearch => {
                 self.ui.memory_search.clear();
+                self.ui.expanded_memory_id = None;
                 self.reload_memories();
                 self.redraw();
             }
             Action::SetMemoryFilter(code) => {
                 self.memory_filter = MemoryFilter::from_code(code);
                 self.ui.memory_scroll.offset = 0.0;
+                self.ui.expanded_memory_id = None;
                 self.reload_memories();
                 self.redraw();
             }
             Action::StartRegionSnip => self.start_snip(),
             Action::MemoryCopy(id) => self.copy_memory_item(id),
+            Action::MemoryOpen(id) => self.open_memory_item(id),
+            Action::MemoryOpenQuickLook(id) => self.open_memory_quicklook(id),
             Action::MemoryOcr(id) => self.ocr_memory_item(id),
             Action::MemoryPin(id) => self.pin_memory_item(id),
             Action::MemoryAskAi(id) => self.ask_ai_memory_item(id),
@@ -937,6 +941,9 @@ impl App {
             Action::MemoryDelete(id) => {
                 let _ = self.memory_db.delete_memory(id);
                 self.memory_thumbs.remove(&id);
+                if self.ui.expanded_memory_id == Some(id) {
+                    self.ui.expanded_memory_id = None;
+                }
                 self.reload_memories();
                 self.redraw();
             }
@@ -966,7 +973,13 @@ impl App {
             }
             Action::AiAttachClipboard => {
                 if let Some(txt) = read_clipboard_text() {
-                    let preview: String = txt.replace('\n', " ").chars().take(24).collect();
+                    let preview: String = txt
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(24)
+                        .collect();
                     self.ai_attachment = Some(AiAttachment::Text {
                         label: preview,
                         content: txt,
@@ -1017,7 +1030,14 @@ impl App {
                     if write_text_to_clipboard(&m.text, &self.self_copy_guard).is_ok() {
                         self.show_osd(OsdKind::Toast {
                             title: s.memory_copy.to_string(),
-                            subtitle: m.text.replace('\n', " ").chars().take(36).collect(),
+                            subtitle: m
+                                .text
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .chars()
+                                .take(36)
+                                .collect(),
                         });
                     }
                 }
@@ -1588,8 +1608,13 @@ impl App {
                                     self.reload_memories();
                                 }
                                 let _ = write_text_to_clipboard(trimmed, &self.self_copy_guard);
-                                let preview: String =
-                                    trimmed.replace('\n', " ").chars().take(42).collect();
+                                let preview: String = trimmed
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .chars()
+                                    .take(42)
+                                    .collect();
                                 self.show_osd(OsdKind::Toast {
                                     title: s.ocr_done.to_string(),
                                     subtitle: preview,
@@ -1891,21 +1916,52 @@ impl App {
         self.refresh_memory_thumbs();
     }
 
+    fn resolve_memory_image_path(&self, item: &MemoryItem) -> Option<PathBuf> {
+        for raw in [item.file_path.as_deref(), item.thumb_path.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            let direct = PathBuf::from(raw);
+            if direct.exists() {
+                return Some(direct);
+            }
+            let joined = self.data_dir.join(raw);
+            if joined.exists() {
+                return Some(joined);
+            }
+        }
+        None
+    }
+
+    fn resolve_memory_thumb_path(&self, item: &MemoryItem) -> Option<PathBuf> {
+        for raw in [item.thumb_path.as_deref(), item.file_path.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            let direct = PathBuf::from(raw);
+            if direct.exists() {
+                return Some(direct);
+            }
+            let joined = self.data_dir.join(raw);
+            if joined.exists() {
+                return Some(joined);
+            }
+        }
+        None
+    }
+
     fn refresh_memory_thumbs(&mut self) {
         let mut loaded = 0usize;
         for item in self.memory_items.iter().take(24) {
             if self.memory_thumbs.contains_key(&item.id) {
                 continue;
             }
-            if let Some(tp) = item.thumb_path.as_deref().or(item.file_path.as_deref()) {
-                let p = std::path::Path::new(tp);
-                if p.exists() {
-                    if let Some(img) = decode_image_file(p, Some(160)) {
-                        self.memory_thumbs.insert(item.id, img);
-                        loaded += 1;
-                        if loaded >= 8 {
-                            break;
-                        }
+            if let Some(p) = self.resolve_memory_thumb_path(item) {
+                if let Some(img) = decode_image_file(&p, Some(160)) {
+                    self.memory_thumbs.insert(item.id, img);
+                    loaded += 1;
+                    if loaded >= 8 {
+                        break;
                     }
                 }
             }
@@ -1917,6 +1973,93 @@ impl App {
         }
     }
 
+    fn open_memory_item(&mut self, id: i64) {
+        let s = i18n::strings(self.cfg.language);
+        let Ok(item) = self.memory_db.get_by_id(id) else {
+            return;
+        };
+        let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
+        if is_img {
+            if let Some(path) = self.resolve_memory_image_path(&item) {
+                if self.mode == IslandMode::Expanded {
+                    self.set_mode(IslandMode::Collapsed, true);
+                }
+                self.quicklook = None;
+                match QuickLookWindow::open(
+                    &self.device,
+                    self.bus.clone(),
+                    self.self_copy_guard.clone(),
+                    path.clone(),
+                    self.cfg.language,
+                    &self.theme,
+                ) {
+                    Ok(ql) => {
+                        self.quicklook = Some(ql);
+                    }
+                    Err(_) => {
+                        let mut wide: Vec<u16> =
+                            path.to_string_lossy().encode_utf16().collect();
+                        wide.push(0);
+                        unsafe {
+                            let _ = ShellExecuteW(
+                                Some(self.hwnd),
+                                w!("open"),
+                                PCWSTR(wide.as_ptr()),
+                                None,
+                                None,
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                    }
+                }
+            } else {
+                self.show_osd(OsdKind::Toast {
+                    title: s.memory_image_missing.to_string(),
+                    subtitle: String::new(),
+                });
+            }
+        } else {
+            self.ui.expanded_memory_id = if self.ui.expanded_memory_id == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
+            self.redraw();
+        }
+    }
+
+    fn open_memory_quicklook(&mut self, id: i64) {
+        let Ok(item) = self.memory_db.get_by_id(id) else {
+            return;
+        };
+        let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
+        if is_img {
+            self.open_memory_item(id);
+            return;
+        }
+        let text = item.content_text.unwrap_or_default();
+        let meta = match self.cfg.language {
+            config::Lang::Zh => format!("{} 字", text.chars().count()),
+            config::Lang::En => format!("{} chars", text.chars().count()),
+        };
+        if self.mode == IslandMode::Expanded {
+            self.set_mode(IslandMode::Collapsed, true);
+        }
+        self.quicklook = None;
+        if let Ok(ql) = QuickLookWindow::open_text(
+            &self.device,
+            self.bus.clone(),
+            self.self_copy_guard.clone(),
+            item.app_name,
+            meta,
+            text,
+            self.cfg.language,
+            &self.theme,
+        ) {
+            self.quicklook = Some(ql);
+        }
+    }
+
     fn copy_memory_item(&mut self, id: i64) {
         let s = i18n::strings(self.cfg.language);
         let Ok(item) = self.memory_db.get_by_id(id) else {
@@ -1924,8 +2067,8 @@ impl App {
         };
         let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
         if is_img {
-            if let Some(fp) = &item.file_path {
-                if let Some(img) = decode_image_file(std::path::Path::new(fp), None) {
+            if let Some(p) = self.resolve_memory_image_path(&item) {
+                if let Some(img) = decode_image_file(&p, None) {
                     if write_image_to_clipboard(&img, &self.self_copy_guard).is_ok() {
                         self.show_osd(OsdKind::Toast {
                             title: s.snip_copied.to_string(),
@@ -1933,12 +2076,23 @@ impl App {
                         });
                     }
                 }
+            } else {
+                self.show_osd(OsdKind::Toast {
+                    title: s.memory_image_missing.to_string(),
+                    subtitle: String::new(),
+                });
             }
         } else if let Some(txt) = &item.content_text {
             if write_text_to_clipboard(txt, &self.self_copy_guard).is_ok() {
                 self.show_osd(OsdKind::Toast {
                     title: s.memory_copy.to_string(),
-                    subtitle: txt.replace('\n', " ").chars().take(36).collect(),
+                    subtitle: txt
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(36)
+                        .collect(),
                 });
             }
         }
@@ -1949,10 +2103,13 @@ impl App {
         let Ok(item) = self.memory_db.get_by_id(id) else {
             return;
         };
-        let Some(fp) = item.file_path else {
+        let Some(path) = self.resolve_memory_image_path(&item) else {
+            self.show_osd(OsdKind::Toast {
+                title: s.memory_image_missing.to_string(),
+                subtitle: String::new(),
+            });
             return;
         };
-        let path = PathBuf::from(fp);
         let bus = self.bus.clone();
         self.show_osd(OsdKind::Toast {
             title: s.ocr_running.to_string(),
@@ -1968,11 +2125,12 @@ impl App {
     }
 
     fn pin_memory_item(&mut self, id: i64) {
+        let s = i18n::strings(self.cfg.language);
         let Ok(item) = self.memory_db.get_by_id(id) else {
             return;
         };
-        if let Some(fp) = item.file_path {
-            if let Some(img) = decode_image_file(std::path::Path::new(&fp), None) {
+        if let Some(p) = self.resolve_memory_image_path(&item) {
+            if let Some(img) = decode_image_file(&p, None) {
                 pin::spawn_pin_window(
                     img,
                     None,
@@ -1981,6 +2139,11 @@ impl App {
                     self.cfg.language,
                 );
             }
+        } else {
+            self.show_osd(OsdKind::Toast {
+                title: s.memory_image_missing.to_string(),
+                subtitle: String::new(),
+            });
         }
     }
 
@@ -1990,9 +2153,11 @@ impl App {
         };
         let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
         if is_img {
-            if let Some(fp) = item.file_path {
-                let p = PathBuf::from(&fp);
-                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "image.png".into());
+            if let Some(p) = self.resolve_memory_image_path(&item) {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "image.png".into());
                 self.ai_attachment = Some(AiAttachment::Image {
                     label: name,
                     path: p,

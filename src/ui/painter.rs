@@ -83,6 +83,8 @@ pub enum Action {
     SetMemoryFilter(u8),
     StartRegionSnip,
     MemoryCopy(i64),
+    MemoryOpen(i64),
+    MemoryOpenQuickLook(i64),
     MemoryOcr(i64),
     MemoryPin(i64),
     MemoryAskAi(i64),
@@ -467,7 +469,7 @@ impl<'a> Painter<'a> {
         color: Rgba,
         align: TextAlign,
     ) {
-        self.text_inner(rect, value, size, weight, color, align, false, false);
+        self.text_inner_aligned(rect, value, size, weight, color, align, false, false, false);
     }
 
     pub fn text_wrap(
@@ -479,12 +481,24 @@ impl<'a> Painter<'a> {
         color: Rgba,
         align: TextAlign,
     ) {
-        self.text_inner(rect, value, size, weight, color, align, true, false);
+        self.text_inner_aligned(rect, value, size, weight, color, align, true, false, false);
+    }
+
+    pub fn text_wrap_top(
+        &self,
+        rect: RectF,
+        value: &str,
+        size: f32,
+        weight: u16,
+        color: Rgba,
+        align: TextAlign,
+    ) {
+        self.text_inner_aligned(rect, value, size, weight, color, align, true, false, true);
     }
 
     #[allow(dead_code)]
     pub fn text_mono(&self, rect: RectF, value: &str, size: f32, color: Rgba) {
-        self.text_inner(rect, value, size, 400, color, TextAlign::Left, true, true);
+        self.text_inner_aligned(rect, value, size, 400, color, TextAlign::Left, true, true, true);
     }
 
     /// Draws a pixel-sharp native `Segoe Fluent Icons` (Win11) / `Segoe MDL2 Assets` (Win10) glyph.
@@ -528,7 +542,7 @@ impl<'a> Painter<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_inner(
+    fn text_inner_aligned(
         &self,
         rect: RectF,
         value: &str,
@@ -538,6 +552,7 @@ impl<'a> Painter<'a> {
         align: TextAlign,
         wrap: bool,
         mono: bool,
+        top_align: bool,
     ) {
         if value.is_empty() || color.a <= 0.001 {
             return;
@@ -547,7 +562,7 @@ impl<'a> Painter<'a> {
         };
         let Some(fmt) = self
             .device
-            .get_text_format(size, weight, align.code(), wrap, mono)
+            .get_text_format_aligned(size, weight, align.code(), wrap, mono, top_align)
         else {
             return;
         };
@@ -595,6 +610,38 @@ impl<'a> Painter<'a> {
         let mut metrics = Default::default();
         if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
             metrics.widthIncludingTrailingWhitespace
+        } else {
+            0.0
+        }
+    }
+
+    pub fn measure_wrapped_text_height(
+        &self,
+        value: &str,
+        max_w: f32,
+        size: f32,
+        weight: u16,
+    ) -> f32 {
+        if value.is_empty() {
+            return 0.0;
+        }
+        let Some(fmt) = self
+            .device
+            .get_text_format_aligned(size, weight, 0, true, false, true)
+        else {
+            return 0.0;
+        };
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let Ok(layout) = (unsafe {
+            self.device
+                .dwrite
+                .CreateTextLayout(&utf16, &fmt, max_w.max(20.0), 4000.0)
+        }) else {
+            return 0.0;
+        };
+        let mut metrics = Default::default();
+        if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+            metrics.height
         } else {
             0.0
         }

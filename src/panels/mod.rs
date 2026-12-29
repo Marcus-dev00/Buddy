@@ -49,6 +49,7 @@ pub struct IslandUiState {
     pub active_tab: PanelId,
     pub hovered_action: Option<Action>,
     pub hovered_memory_id: Option<i64>,
+    pub expanded_memory_id: Option<i64>,
     pub hovered_shelf_idx: Option<usize>,
     pub ai_input: TextField,
     pub ai_scroll: ScrollView,
@@ -76,6 +77,7 @@ impl Default for IslandUiState {
             active_tab: PanelId::Music,
             hovered_action: None,
             hovered_memory_id: None,
+            expanded_memory_id: None,
             hovered_shelf_idx: None,
             ai_input: TextField::default(),
             ai_scroll: ScrollView::default(),
@@ -594,6 +596,7 @@ fn draw_expanded(
                 data.memory_thumbs,
                 ui.memory_scroll.offset,
                 ui.hovered_memory_id,
+                ui.expanded_memory_id,
                 &mut ui.memory_row_rects,
             );
             ui.memory_scroll.content_h = total_h;

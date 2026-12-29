@@ -37,14 +37,14 @@ use windows::Win32::UI::Shell::{
     ASSOCSTR_SHELLEXTENSION, SID_STopLevelBrowser, SIGDN_FILESYSPATH, SVGIO_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClassNameW, GetClientRect, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
-    GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, LoadCursorW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW,
-    GUITHREADINFO, GWLP_USERDATA, HHOOK, IDC_ARROW, KBDLLHOOKSTRUCT, MSG, SW_SHOW, SW_SHOWNORMAL,
-    SWP_NOZORDER, WH_KEYBOARD_LL, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
-    WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GetClassNameW, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
+    GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, LoadCursorW,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+    CS_HREDRAW, CS_VREDRAW, GUITHREADINFO, GWLP_USERDATA, HHOOK, IDC_ARROW, KBDLLHOOKSTRUCT, MSG,
+    SW_SHOW, SW_SHOWNORMAL, SWP_NOZORDER, WH_KEYBOARD_LL, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
     WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -445,6 +445,7 @@ struct QuickLookCtx {
     hits: Vec<HitRegion>,
     scroll_y: f32,
     content_kind_is_image: bool,
+    is_inline_text: bool,
     image_ref: Option<BgraImage>,
     text_ref: Option<String>,
     is_dir: bool,
@@ -476,7 +477,13 @@ impl QuickLookCtx {
                 Rgba::rgba8(255, 255, 255, 0.08),
             );
 
-            let btn_area_w = if self.content_kind_is_image { 246.0 } else { 132.0 };
+            let btn_area_w = if self.content_kind_is_image {
+                246.0
+            } else if self.is_inline_text {
+                72.0
+            } else {
+                132.0
+            };
             p.text(
                 RectF::new(16.0, 4.0, WIN_W_DIP - btn_area_w - 28.0, 20.0),
                 &self.file_name,
@@ -495,16 +502,20 @@ impl QuickLookCtx {
             );
 
             let bx = WIN_W_DIP - 14.0;
-            let open_r = RectF::new(bx - 56.0, 10.0, 56.0, 24.0);
-            p.pill_button(
-                open_r,
-                s.quicklook_open,
-                theme.accent_soft,
-                theme.accent,
-                Some(theme.accent.with_alpha(0.45)),
-                Action::OpenDataFolder,
-            );
-            let copy_r = RectF::new(open_r.x - 60.0, 10.0, 54.0, 24.0);
+            let copy_r = if self.is_inline_text {
+                RectF::new(bx - 56.0, 10.0, 56.0, 24.0)
+            } else {
+                let open_r = RectF::new(bx - 56.0, 10.0, 56.0, 24.0);
+                p.pill_button(
+                    open_r,
+                    s.quicklook_open,
+                    theme.accent_soft,
+                    theme.accent,
+                    Some(theme.accent.with_alpha(0.45)),
+                    Action::OpenDataFolder,
+                );
+                RectF::new(open_r.x - 60.0, 10.0, 54.0, 24.0)
+            };
             p.pill_button(
                 copy_r,
                 s.quicklook_copy,
@@ -555,17 +566,33 @@ impl QuickLookCtx {
                 p.draw_bgra_bitmap(dst, img.width, img.height, &img.pixels);
             } else if let Some(txt) = &self.text_ref {
                 p.push_clip(body);
-                p.text_mono(
-                    RectF::new(
-                        body.x,
-                        body.y - self.scroll_y,
-                        body.w,
-                        body.h + self.scroll_y + 4000.0,
-                    ),
-                    txt,
-                    12.0,
-                    theme.text_primary,
-                );
+                if self.is_inline_text {
+                    p.text_wrap_top(
+                        RectF::new(
+                            body.x + 4.0,
+                            body.y - self.scroll_y,
+                            body.w - 8.0,
+                            body.h + self.scroll_y + 8000.0,
+                        ),
+                        txt,
+                        13.0,
+                        450,
+                        theme.text_primary,
+                        TextAlign::Left,
+                    );
+                } else {
+                    p.text_mono(
+                        RectF::new(
+                            body.x,
+                            body.y - self.scroll_y,
+                            body.w,
+                            body.h + self.scroll_y + 4000.0,
+                        ),
+                        txt,
+                        12.0,
+                        theme.text_primary,
+                    );
+                }
                 p.pop_clip();
             } else if !self.has_handler {
                 p.fill_round_rect(body, 16.0, theme.card);
@@ -860,6 +887,7 @@ impl QuickLookWindow {
             hits: Vec::new(),
             scroll_y: 0.0,
             content_kind_is_image: is_img,
+            is_inline_text: false,
             image_ref: img_clone,
             text_ref: txt_clone,
             is_dir,
@@ -870,6 +898,7 @@ impl QuickLookWindow {
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *ctx as *mut QuickLookCtx as isize);
             let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
 
@@ -880,6 +909,162 @@ impl QuickLookWindow {
             _root: root,
             _bg_brush: bg_brush,
             content,
+            _ctx: ctx,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_text(
+        device: &RenderDevice,
+        bus: EventBus,
+        guard: Arc<SelfCopyGuard>,
+        title: String,
+        meta: String,
+        text: String,
+        lang: Lang,
+        theme: &Theme,
+    ) -> windows_core::Result<Self> {
+        let m = primary_monitor_metrics();
+        let scale = m.scale();
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        let ex_style = WS_EX_NOREDIRECTIONBITMAP;
+
+        let mut wr = RECT {
+            left: 0,
+            top: 0,
+            right: (WIN_W_DIP * scale).round() as i32,
+            bottom: (WIN_H_DIP * scale).round() as i32,
+        };
+        let _ = unsafe { AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, m.dpi) };
+        let outer_w = wr.right - wr.left;
+        let outer_h = wr.bottom - wr.top;
+        let x = m.work_x + ((m.work_w - outer_w) / 2).max(0);
+        let y = m.work_y + ((m.work_h - outer_h) / 2).max(0);
+
+        let hwnd = unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(quicklook_wnd_proc),
+                hInstance: hinst.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: QL_CLASS,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let mut title_w: Vec<u16> = title.encode_utf16().collect();
+            title_w.push(0);
+            CreateWindowExW(
+                ex_style,
+                QL_CLASS,
+                PCWSTR(title_w.as_ptr()),
+                style,
+                x,
+                y,
+                outer_w,
+                outer_h,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )?
+        };
+
+        unsafe {
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+
+        let actual_dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+        let actual_scale = actual_dpi as f32 / 96.0;
+        if actual_dpi != m.dpi {
+            let mut rwr = RECT {
+                left: 0,
+                top: 0,
+                right: (WIN_W_DIP * actual_scale).round() as i32,
+                bottom: (WIN_H_DIP * actual_scale).round() as i32,
+            };
+            let _ =
+                unsafe { AdjustWindowRectExForDpi(&mut rwr, style, false, ex_style, actual_dpi) };
+            let rw = rwr.right - rwr.left;
+            let rh = rwr.bottom - rwr.top;
+            let rx = m.work_x + ((m.work_w - rw) / 2).max(0);
+            let ry = m.work_y + ((m.work_h - rh) / 2).max(0);
+            let _ = unsafe { SetWindowPos(hwnd, None, rx, ry, rw, rh, SWP_NOZORDER) };
+        }
+
+        let mut cr = RECT::default();
+        let _ = unsafe { GetClientRect(hwnd, &mut cr) };
+        let surf_w = (cr.right - cr.left).max(1) as f32;
+        let surf_h = (cr.bottom - cr.top).max(1) as f32;
+
+        let c = &device.compositor;
+        let interop: ICompositorDesktopInterop = c.cast()?;
+        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
+        let root = c.CreateContainerVisual()?;
+        root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        target.SetRoot(&root)?;
+
+        let bg_brush = c.CreateColorBrush()?;
+        bg_brush.SetColor(to_winrt_color(Rgba::rgba8(14, 16, 22, 1.0)))?;
+        let bg_vis = c.CreateSpriteVisual()?;
+        bg_vis.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        bg_vis.SetBrush(&bg_brush)?;
+
+        let surface = device.create_surface(surf_w, surf_h)?;
+        let content_brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+        content_brush.SetStretch(CompositionStretch::None)?;
+        content_brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+        let content_vis = c.CreateSpriteVisual()?;
+        content_vis.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        content_vis.SetBrush(&content_brush)?;
+
+        let kids = root.Children()?;
+        kids.InsertAtTop(&bg_vis)?;
+        kids.InsertAtTop(&content_vis)?;
+
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut ctx = Box::new(QuickLookCtx {
+            bus,
+            guard,
+            device: device.clone(),
+            surface,
+            path: PathBuf::new(),
+            file_name: title,
+            meta_label: meta,
+            lang,
+            theme: *theme,
+            scale: actual_scale,
+            hits: Vec::new(),
+            scroll_y: 0.0,
+            content_kind_is_image: false,
+            is_inline_text: true,
+            image_ref: None,
+            text_ref: Some(normalized),
+            is_dir: false,
+            info_detail: String::new(),
+            has_handler: false,
+        });
+        ctx.redraw();
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *ctx as *mut QuickLookCtx as isize);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+
+        Ok(Self {
+            hwnd,
+            path: PathBuf::new(),
+            _target: target,
+            _root: root,
+            _bg_brush: bg_brush,
+            content: PreviewContent::Text,
             _ctx: ctx,
         })
     }
@@ -923,10 +1108,20 @@ unsafe extern "system" fn quicklook_wnd_proc(
                     let s = i18n::strings(ctx.lang);
                     match act {
                         Action::OpenDataFolder => {
-                            let mut w: Vec<u16> = ctx.path.to_string_lossy().encode_utf16().collect();
-                            w.push(0);
-                            unsafe {
-                                let _ = ShellExecuteW(Some(hwnd), w!("open"), PCWSTR(w.as_ptr()), None, None, SW_SHOWNORMAL);
+                            if !ctx.path.as_os_str().is_empty() {
+                                let mut w: Vec<u16> =
+                                    ctx.path.to_string_lossy().encode_utf16().collect();
+                                w.push(0);
+                                unsafe {
+                                    let _ = ShellExecuteW(
+                                        Some(hwnd),
+                                        w!("open"),
+                                        PCWSTR(w.as_ptr()),
+                                        None,
+                                        None,
+                                        SW_SHOWNORMAL,
+                                    );
+                                }
                             }
                             ctx.bus.send(AppEvent::QuickLookClosed);
                         }
@@ -997,12 +1192,21 @@ unsafe extern "system" fn quicklook_wnd_proc(
                     return LRESULT(0);
                 }
                 if vk == VK_RETURN.0 as u32 {
-                    let mut w: Vec<u16> = ctx.path.to_string_lossy().encode_utf16().collect();
-                    w.push(0);
-                    unsafe {
-                        let _ = ShellExecuteW(Some(hwnd), w!("open"), PCWSTR(w.as_ptr()), None, None, SW_SHOWNORMAL);
+                    if !ctx.path.as_os_str().is_empty() {
+                        let mut w: Vec<u16> = ctx.path.to_string_lossy().encode_utf16().collect();
+                        w.push(0);
+                        unsafe {
+                            let _ = ShellExecuteW(
+                                Some(hwnd),
+                                w!("open"),
+                                PCWSTR(w.as_ptr()),
+                                None,
+                                None,
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                        ctx.bus.send(AppEvent::QuickLookClosed);
                     }
-                    ctx.bus.send(AppEvent::QuickLookClosed);
                     return LRESULT(0);
                 }
             }

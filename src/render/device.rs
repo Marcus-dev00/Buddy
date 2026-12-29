@@ -35,7 +35,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIDevice3, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
@@ -49,7 +50,7 @@ use windows_numerics::Matrix3x2;
 use crate::config::Rgba;
 use crate::winver;
 
-type TextFormatKey = (u16, u16, u8, bool, bool);
+type TextFormatKey = (u16, u16, u8, bool, bool, bool);
 
 pub fn to_d2d_color(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -151,7 +152,7 @@ impl RenderDevice {
         &self.dashed_stroke
     }
 
-    /// Returns a cached `IDWriteTextFormat` keyed by `(size*10, weight_bucket, align, wrap, mono)`.
+    /// Returns a cached `IDWriteTextFormat` keyed by `(size*10, weight_bucket, align, wrap, mono, top_align)`.
     pub fn get_text_format(
         &self,
         size: f32,
@@ -160,13 +161,27 @@ impl RenderDevice {
         wrap: bool,
         mono: bool,
     ) -> Option<IDWriteTextFormat> {
+        self.get_text_format_aligned(size, weight, align, wrap, mono, mono)
+    }
+
+    /// Returns a cached `IDWriteTextFormat` with explicit paragraph alignment and ellipsis trimming
+    /// for single-line (`!wrap`) text.
+    pub fn get_text_format_aligned(
+        &self,
+        size: f32,
+        weight: u16,
+        align: u8,
+        wrap: bool,
+        mono: bool,
+        top_align: bool,
+    ) -> Option<IDWriteTextFormat> {
         let size_key = (size.max(6.0) * 10.0).round() as u16;
         let w_bucket = match weight {
             650.. => 600,
             500..=649 => 500,
             _ => 400,
         };
-        let key: TextFormatKey = (size_key, w_bucket, align, wrap, mono);
+        let key: TextFormatKey = (size_key, w_bucket, align, wrap, mono, top_align);
         if let Some(cached) = self.text_formats.borrow().get(&key) {
             return Some(cached.clone());
         }
@@ -204,7 +219,7 @@ impl RenderDevice {
                 2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
                 _ => DWRITE_TEXT_ALIGNMENT_LEADING,
             });
-            let _ = fmt.SetParagraphAlignment(if mono {
+            let _ = fmt.SetParagraphAlignment(if top_align || mono {
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR
             } else {
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER
@@ -214,6 +229,16 @@ impl RenderDevice {
             } else {
                 DWRITE_WORD_WRAPPING_NO_WRAP
             });
+            if !wrap {
+                let trim = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&fmt) {
+                    let _ = fmt.SetTrimming(&trim, Some(&sign));
+                }
+            }
         }
         self.text_formats.borrow_mut().insert(key, fmt.clone());
         Some(fmt)
