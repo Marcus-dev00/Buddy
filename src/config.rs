@@ -1,0 +1,364 @@
+//! Configuration persistence (TOML), visual theme resolution, portable data dir,
+//! backup export/restore (JSON), and Windows startup registration.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
+use windows::core::w;
+
+use crate::winver;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lang {
+    #[default]
+    Zh,
+    En,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleFace {
+    #[default]
+    Tool,
+    Eyes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backdrop {
+    #[default]
+    Glass,
+    Solid,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentMode {
+    #[default]
+    Cyan,
+    Wallpaper,
+    Windows,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenTrigger {
+    #[default]
+    Hover,
+    Click,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub language: Lang,
+    pub idle_face: IdleFace,
+    pub backdrop: Backdrop,
+    pub accent_mode: AccentMode,
+    pub opacity: u8,
+    pub open_trigger: OpenTrigger,
+    pub oled_hide: bool,
+    pub slim_on_maximize: bool,
+    pub hide_in_games: bool,
+    pub clock_show_date: bool,
+    pub autostart: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            language: if winver::system_prefers_zh() {
+                Lang::Zh
+            } else {
+                Lang::En
+            },
+            idle_face: IdleFace::Tool,
+            backdrop: Backdrop::Glass,
+            accent_mode: AccentMode::Cyan,
+            opacity: 78,
+            open_trigger: OpenTrigger::Hover,
+            oled_hide: false,
+            slim_on_maximize: true,
+            hide_in_games: true,
+            clock_show_date: false,
+            autostart: false,
+        }
+    }
+}
+
+impl Config {
+    pub fn clamped(mut self) -> Self {
+        self.opacity = self.opacity.clamp(40, 100);
+        self
+    }
+
+    pub fn load_from(dir: &Path) -> Self {
+        let path = dir.join("config.toml");
+        if let Ok(text) = fs::read_to_string(&path) {
+            match toml::from_str::<Config>(&text) {
+                Ok(cfg) => return cfg.clamped(),
+                Err(_) => {
+                    let bad = dir.join("config.toml.bad");
+                    let _ = fs::rename(&path, bad);
+                }
+            }
+        }
+        let def = Config::default();
+        let _ = def.save_to(dir);
+        def
+    }
+
+    pub fn save_to(&self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|e| format!("create data dir failed: {e}"))?;
+        let path = dir.join("config.toml");
+        let tmp = dir.join("config.toml.tmp");
+        let body = toml::to_string_pretty(&self.clone().clamped())
+            .map_err(|e| format!("serialize config failed: {e}"))?;
+        fs::write(&tmp, body).map_err(|e| format!("write temp config failed: {e}"))?;
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        fs::rename(&tmp, &path).map_err(|e| format!("commit config failed: {e}"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Rgba {
+    pub const fn rgba8(r: u8, g: u8, b: u8, a: f32) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a,
+        }
+    }
+
+    pub fn with_alpha(self, a: f32) -> Self {
+        Self { a, ..self }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub use_host_blur: bool,
+    pub tint: Rgba,
+    pub border: Rgba,
+    pub card: Rgba,
+    #[allow(dead_code)]
+    pub card_hover: Rgba,
+    pub pill_active: Rgba,
+    pub text_primary: Rgba,
+    pub text_secondary: Rgba,
+    pub text_muted: Rgba,
+    pub accent: Rgba,
+    pub accent_soft: Rgba,
+}
+
+impl Theme {
+    pub fn resolve(cfg: &Config, blur_available: bool, accent_rgb: (u8, u8, u8)) -> Self {
+        let opacity = (cfg.opacity.clamp(40, 100) as f32) / 100.0;
+        let use_host_blur = cfg.backdrop == Backdrop::Glass && blur_available;
+        let tint_alpha = match cfg.backdrop {
+            Backdrop::Solid => (opacity.max(0.94)).min(1.0),
+            Backdrop::Glass if use_host_blur => (opacity * 0.72).clamp(0.32, 0.88),
+            // Graceful fallback on Windows 10 or when transparency effects are off:
+            Backdrop::Glass => (opacity.max(0.86)).min(0.96),
+        };
+        let (ar, ag, ab) = accent_rgb;
+        let accent = Rgba::rgba8(ar, ag, ab, 1.0);
+
+        Self {
+            use_host_blur,
+            tint: Rgba::rgba8(10, 12, 16, tint_alpha),
+            border: Rgba::rgba8(255, 255, 255, if use_host_blur { 0.14 } else { 0.11 }),
+            card: Rgba::rgba8(255, 255, 255, 0.065),
+            card_hover: Rgba::rgba8(255, 255, 255, 0.12),
+            pill_active: Rgba::rgba8(255, 255, 255, 0.16),
+            text_primary: Rgba::rgba8(248, 250, 252, 0.96),
+            text_secondary: Rgba::rgba8(203, 213, 225, 0.78),
+            text_muted: Rgba::rgba8(148, 163, 184, 0.58),
+            accent,
+            accent_soft: accent.with_alpha(0.20),
+        }
+    }
+}
+
+/// Resolves the data directory (portable-aware):
+/// Uses `<exe_dir>/data` when `--portable` is passed or `data/` already exists next to the exe;
+/// otherwise uses `%LOCALAPPDATA%\Buddy`.
+pub fn data_dir() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+    let force_portable = std::env::args().any(|a| a == "--portable");
+    if let Some(dir) = &exe_dir {
+        let local_data = dir.join("data");
+        if force_portable || local_data.is_dir() {
+            let _ = fs::create_dir_all(&local_data);
+            return local_data;
+        }
+    }
+    let app_local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = app_local.join("Buddy");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupBundle {
+    pub version: u32,
+    pub exported_at: String,
+    pub config: Config,
+}
+
+pub fn export_backup(cfg: &Config, target: &Path) -> Result<(), String> {
+    let bundle = BackupBundle {
+        version: 1,
+        exported_at: chrono::Local::now().to_rfc3339(),
+        config: cfg.clone().clamped(),
+    };
+    let json = serde_json::to_string_pretty(&bundle)
+        .map_err(|e| format!("serialize backup failed: {e}"))?;
+    let tmp = target.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| format!("write backup failed: {e}"))?;
+    if target.exists() {
+        let _ = fs::remove_file(target);
+    }
+    fs::rename(&tmp, target).map_err(|e| format!("commit backup failed: {e}"))?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn restore_backup(source: &Path) -> Result<Config, String> {
+    let text = fs::read_to_string(source).map_err(|e| format!("read backup failed: {e}"))?;
+    let bundle: BackupBundle =
+        serde_json::from_str(&text).map_err(|e| format!("invalid backup file: {e}"))?;
+    Ok(bundle.config.clamped())
+}
+
+/// Registers or removes Buddy from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub fn sync_autostart(enabled: bool) {
+    let run_key = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run");
+    let value_name = w!("Buddy");
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            run_key,
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        if enabled {
+            if let Ok(exe) = std::env::current_exe() {
+                let cmd = format!("\"{}\"", exe.display());
+                let mut wide: Vec<u16> = cmd.encode_utf16().collect();
+                wide.push(0);
+                let bytes =
+                    std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+                let _ = RegSetValueExW(hkey, value_name, Some(0), REG_SZ, Some(bytes));
+            }
+        } else {
+            let _ = RegDeleteValueW(hkey, value_name);
+        }
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("buddy_v2_cfg_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn config_roundtrip_and_partial_toml() {
+        let dir = temp_dir("roundtrip");
+        let cfg = Config {
+            language: Lang::En,
+            idle_face: IdleFace::Eyes,
+            backdrop: Backdrop::Solid,
+            accent_mode: AccentMode::Windows,
+            opacity: 150, // clamped to 100
+            open_trigger: OpenTrigger::Click,
+            oled_hide: true,
+            slim_on_maximize: false,
+            hide_in_games: true,
+            clock_show_date: true,
+            autostart: false,
+        };
+        cfg.save_to(&dir).unwrap();
+        let loaded = Config::load_from(&dir);
+        assert_eq!(loaded.opacity, 100);
+        assert_eq!(loaded.idle_face, IdleFace::Eyes);
+        assert_eq!(loaded.open_trigger, OpenTrigger::Click);
+
+        // Partial TOML tolerates missing fields cleanly
+        fs::write(dir.join("config.toml"), "opacity = 12\nidle_face = \"tool\"\n").unwrap();
+        let partial = Config::load_from(&dir);
+        assert_eq!(partial.opacity, 40);
+        assert_eq!(partial.idle_face, IdleFace::Tool);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_falls_back_cleanly_without_blur() {
+        let cfg = Config {
+            backdrop: Backdrop::Glass,
+            opacity: 70,
+            ..Config::default()
+        };
+        let glass = Theme::resolve(&cfg, true, (56, 189, 248));
+        assert!(glass.use_host_blur);
+        assert!(glass.tint.a < 0.70);
+
+        let fallback = Theme::resolve(&cfg, false, (56, 189, 248));
+        assert!(!fallback.use_host_blur);
+        assert!(fallback.tint.a >= 0.85);
+    }
+
+    #[test]
+    fn backup_export_and_restore_roundtrip() {
+        let dir = temp_dir("backup");
+        let file = dir.join("buddy-backup.json");
+        let cfg = Config {
+            language: Lang::Zh,
+            idle_face: IdleFace::Eyes,
+            opacity: 84,
+            ..Config::default()
+        };
+        export_backup(&cfg, &file).unwrap();
+        let restored = restore_backup(&file).unwrap();
+        assert_eq!(restored, cfg);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

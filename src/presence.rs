@@ -1,0 +1,456 @@
+//! Island geometry, idle-mode state machine, DPI/monitor lookup, idle nap check,
+//! and accurate game-only fullscreen detection (ported from Buddy v1).
+
+use std::path::Path;
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsZoomed, GWL_STYLE, WS_CAPTION,
+};
+use windows::core::PWSTR;
+
+use crate::config::IdleFace;
+
+/// Fixed overlay window logical size (DIPs). Only the visible island rect accepts clicks.
+pub const CANVAS_W: f32 = 600.0;
+pub const CANVAS_H: f32 = 420.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandMode {
+    Hidden,
+    Slim,
+    Collapsed,
+    Expanded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectF {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl RectF {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IslandShape {
+    pub rect: RectF,
+    pub radius: f32,
+}
+
+/// Computes the centered top island geometry in canvas DIP coordinates.
+pub fn target_shape(mode: IslandMode, face: IdleFace, show_date: bool, canvas_w: f32) -> IslandShape {
+    let (w, h, y, r) = match mode {
+        IslandMode::Hidden => (148.0, 2.0, -6.0, 2.0),
+        IslandMode::Slim => (116.0, 6.0, 4.0, 3.0),
+        IslandMode::Collapsed => match face {
+            IdleFace::Tool if show_date => (236.0, 34.0, 8.0, 17.0),
+            IdleFace::Tool => (178.0, 34.0, 8.0, 17.0),
+            IdleFace::Eyes => (148.0, 36.0, 8.0, 18.0),
+        },
+        IslandMode::Expanded => (560.0, 380.0, 8.0, 24.0),
+    };
+    let x = ((canvas_w - w) * 0.5).round();
+    IslandShape {
+        rect: RectF::new(x, y, w, h),
+        radius: r,
+    }
+}
+
+/// Pure policy determining which idle mode the island should adopt when not expanded.
+pub fn decide_idle_mode(
+    in_game: bool,
+    hide_in_games: bool,
+    maximized_fg: bool,
+    slim_on_max: bool,
+    oled_hide: bool,
+    cursor_near_top: bool,
+) -> IslandMode {
+    if in_game && hide_in_games {
+        return IslandMode::Hidden;
+    }
+    if oled_hide && !cursor_near_top {
+        return IslandMode::Hidden;
+    }
+    if maximized_fg && slim_on_max && !cursor_near_top {
+        return IslandMode::Slim;
+    }
+    IslandMode::Collapsed
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MonitorMetrics {
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub width_px: i32,
+    pub dpi: u32,
+}
+
+impl MonitorMetrics {
+    pub fn scale(&self) -> f32 {
+        (self.dpi as f32 / 96.0).max(1.0)
+    }
+}
+
+pub fn primary_monitor_metrics() -> MonitorMetrics {
+    unsafe {
+        let pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(hmon, &mut mi);
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+        MonitorMetrics {
+            origin_x: mi.rcMonitor.left,
+            origin_y: mi.rcMonitor.top,
+            width_px: mi.rcMonitor.right - mi.rcMonitor.left,
+            dpi: dpi_x.max(96),
+        }
+    }
+}
+
+/// Returns milliseconds elapsed since the last keyboard or mouse input.
+pub fn system_idle_ms() -> u32 {
+    unsafe {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if GetLastInputInfo(&mut info).as_bool() {
+            GetTickCount().wrapping_sub(info.dwTime)
+        } else {
+            0
+        }
+    }
+}
+
+/// Returns true if the foreground window is a maximized normal application.
+pub fn is_foreground_maximized(own_pid: u32) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 || pid == own_pid {
+            return false;
+        }
+        let cls = get_window_class(fg);
+        if is_shell_or_desktop_class(&cls) {
+            return false;
+        }
+        IsZoomed(fg).as_bool()
+    }
+}
+
+fn get_window_class(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, &mut buf);
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn get_window_title_lower(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 128];
+        let len = GetWindowTextW(hwnd, &mut buf);
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase()
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn query_process_image_path_lower(pid: u32) -> Option<String> {
+    unsafe {
+        let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut path_buf = [0u16; 512];
+        let mut len = path_buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            proc_handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(path_buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(proc_handle);
+        if ok && len > 0 {
+            return Some(String::from_utf16_lossy(&path_buf[..len as usize]).to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn is_shell_or_desktop_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Windows.UI.Core.CoreWindow"
+            | "MultitaskingViewFrame"
+            | "ForegroundStaging"
+    )
+}
+
+fn is_non_game_window_class(win_class: &str) -> bool {
+    matches!(
+        win_class,
+        "Chrome_WidgetWin_0"
+            | "Chrome_WidgetWin_1"
+            | "Chrome_RenderWidgetHostHWND"
+            | "MozillaWindowClass"
+            | "MozillaDialogClass"
+            | "ApplicationFrameWindow"
+            | "CASCADIA_HOSTING_WINDOW_CLASS"
+            | "ConsoleWindowClass"
+            | "VirtualConsoleClass"
+            | "CabinetWClass"
+            | "ExploreWClass"
+            | "Electron"
+    ) || (win_class.starts_with("Qt") && win_class.ends_with("QWindowIcon"))
+        || win_class.starts_with("HwndWrapper[")
+}
+
+fn is_known_game_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "UnityWndClass"
+            | "UnrealWindow"
+            | "RiotWindowClass"
+            | "Valve001"
+            | "TslGame"
+            | "Respawn001"
+            | "CryENGINE"
+            | "Frostbite"
+            | "LaunchUnrealUWindowsClient"
+            | "grcWindow"
+            | "sgaWinClass"
+            | "LWJGL"
+    )
+}
+
+fn is_non_game_exe(exe_name: &str) -> bool {
+    const NON_GAME_EXES: &[&str] = &[
+        "chrome.exe", "msedge.exe", "msedgewebview2.exe", "firefox.exe", "brave.exe",
+        "opera.exe", "vivaldi.exe", "arc.exe", "zen.exe", "code.exe", "devenv.exe",
+        "cursor.exe", "windsurf.exe", "antigravity.exe", "trae.exe", "zed.exe",
+        "explorer.exe", "applicationframehost.exe", "notepad.exe", "obsidian.exe",
+        "notion.exe", "winword.exe", "excel.exe", "powerpnt.exe", "vlc.exe",
+        "potplayermini64.exe", "mpv.exe", "bilibili.exe", "qq.exe", "wechat.exe",
+        "weixin.exe", "feishu.exe", "dingtalk.exe", "wemeetapp.exe", "zoom.exe",
+        "teams.exe", "discord.exe", "spotify.exe", "cloudmusic.exe", "qqmusic.exe",
+        "windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "taskmgr.exe",
+        "buddy.exe", "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe",
+        "riotclientservices.exe", "wegame.exe", "hoyoplay.exe", "launcher.exe",
+        "wallpaper32.exe", "wallpaper64.exe", "wallpaperui.exe", "ui32.exe",
+        "webwallpaper32.exe", "obs64.exe", "gamebar.exe",
+    ];
+    NON_GAME_EXES.contains(&exe_name)
+}
+
+fn is_known_game_signature(exe_path_lower: &str, exe_name: &str, cls: &str, title_lower: &str) -> bool {
+    if is_known_game_class(cls) {
+        return true;
+    }
+    if exe_name.starts_with("unins") || exe_name.contains("crashhandler") || exe_name.contains("crashpad") {
+        return false;
+    }
+    const PATH_FRAGMENTS: &[&str] = &[
+        "\\steamapps\\common\\", "\\steamlibrary\\", "\\epic games\\", "\\riot games\\",
+        "\\wegameapps\\", "\\xboxgames\\", "\\ubisoft game launcher\\games\\",
+        "\\ea games\\", "\\battle.net\\", "\\hoyoverse\\", "\\hoyoplay\\games\\",
+        "\\mihoyo\\", "\\genshin impact\\", "\\kuro games\\", "\\rockstar games\\",
+    ];
+    if PATH_FRAGMENTS.iter().any(|f| exe_path_lower.contains(f)) {
+        return true;
+    }
+    if exe_name.ends_with("-win64-shipping.exe") || exe_name.ends_with("-win32-shipping.exe") {
+        return true;
+    }
+    if (exe_name == "javaw.exe" || exe_name == "java.exe") && title_lower.contains("minecraft") {
+        return true;
+    }
+    const GAME_EXES: &[&str] = &[
+        "valorant-win64-shipping.exe", "league of legends.exe", "yuanshen.exe",
+        "genshinimpact.exe", "starrail.exe", "zenlesszonezero.exe", "cs2.exe",
+        "dota2.exe", "overwatch.exe", "r5apex.exe", "eldenring.exe", "sekiro.exe",
+        "cyberpunk2077.exe", "gtav.exe", "gta5.exe", "rdr2.exe", "helldivers2.exe",
+        "palworld-win64-shipping.exe", "b1-win64-shipping.exe", "wow.exe", "bg3.exe",
+        "witcher3.exe", "monsterhunterwilds.exe",
+    ];
+    GAME_EXES.contains(&exe_name)
+}
+
+pub fn classify_foreground_game(
+    exe_path_opt: Option<&str>,
+    win_class: &str,
+    title_lower: &str,
+    covers_screen: bool,
+    is_d3d_exclusive: bool,
+    has_caption: bool,
+    large_window: bool,
+) -> bool {
+    if is_shell_or_desktop_class(win_class) || is_non_game_window_class(win_class) {
+        return false;
+    }
+    let Some(raw_path) = exe_path_opt else {
+        if is_known_game_class(win_class) {
+            return large_window || covers_screen || is_d3d_exclusive;
+        }
+        return is_d3d_exclusive && covers_screen && !has_caption;
+    };
+    let path_lower = raw_path.to_ascii_lowercase();
+    let exe_name = Path::new(&path_lower)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if is_non_game_exe(exe_name) {
+        return false;
+    }
+    if is_known_game_signature(&path_lower, exe_name, win_class, title_lower) {
+        return large_window || covers_screen || is_d3d_exclusive;
+    }
+    is_d3d_exclusive && covers_screen && !has_caption
+}
+
+pub fn detect_active_game(own_pid: u32) -> bool {
+    unsafe {
+        let d3d_exclusive = SHQueryUserNotificationState()
+            .map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+            .unwrap_or(false);
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == own_pid || fg_pid == 0 {
+            return false;
+        }
+        let cls = get_window_class(fg);
+        if is_shell_or_desktop_class(&cls) || is_non_game_window_class(&cls) {
+            return false;
+        }
+        let mut fg_rect = RECT::default();
+        if GetWindowRect(fg, &mut fg_rect).is_err() {
+            return false;
+        }
+        let large_window = (fg_rect.right - fg_rect.left) >= 640 && (fg_rect.bottom - fg_rect.top) >= 480;
+        let mut covers_screen = false;
+        let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let m = mi.rcMonitor;
+            covers_screen = fg_rect.left <= m.left + 3
+                && fg_rect.top <= m.top + 3
+                && fg_rect.right >= m.right - 3
+                && fg_rect.bottom >= m.bottom - 3;
+        }
+        let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+        let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+        let exe_path = query_process_image_path_lower(fg_pid);
+        let title_lower = get_window_title_lower(fg);
+        classify_foreground_game(
+            exe_path.as_deref(),
+            &cls,
+            &title_lower,
+            covers_screen,
+            d3d_exclusive,
+            has_caption,
+            large_window,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_shape_centers_horizontally() {
+        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, CANVAS_W);
+        assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
+        let exp = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, CANVAS_W);
+        assert_eq!(exp.rect.w, 560.0);
+        assert_eq!(exp.rect.h, 380.0);
+    }
+
+    #[test]
+    fn idle_mode_priority_matches_spec() {
+        assert_eq!(decide_idle_mode(true, true, false, true, false, true), IslandMode::Hidden);
+        assert_eq!(decide_idle_mode(true, false, false, true, false, false), IslandMode::Collapsed);
+        assert_eq!(decide_idle_mode(false, true, false, true, true, false), IslandMode::Hidden);
+        assert_eq!(decide_idle_mode(false, true, false, true, true, true), IslandMode::Collapsed);
+        assert_eq!(decide_idle_mode(false, true, true, true, false, false), IslandMode::Slim);
+        assert_eq!(decide_idle_mode(false, true, true, true, false, true), IslandMode::Collapsed);
+    }
+
+    #[test]
+    fn game_detector_skips_browsers_and_launchers() {
+        assert!(!classify_foreground_game(
+            Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            "Chrome_WidgetWin_1",
+            "youtube",
+            true,
+            false,
+            false,
+            true
+        ));
+        assert!(!classify_foreground_game(
+            Some(r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"),
+            "WallpaperClass",
+            "wallpaper engine",
+            true,
+            true,
+            false,
+            true
+        ));
+        assert!(classify_foreground_game(
+            Some(r"D:\SteamLibrary\steamapps\common\EldenRing\Game\eldenring.exe"),
+            "ELDEN RING",
+            "elden ring",
+            false,
+            false,
+            true,
+            true
+        ));
+    }
+}
