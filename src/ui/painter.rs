@@ -3,15 +3,15 @@
 
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
-    D2D_RECT_F, D2D_SIZE_U,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES1,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -541,14 +541,55 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws a soft ambient radial wash (used exclusively for subtle album-cover glow).
+    /// Draws a smooth hardware radial gradient wash (used for subtle album-cover glow).
     pub fn radial_soft_glow(&self, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba) {
-        if color.a <= 0.001 {
+        if color.a <= 0.001 || rx <= 0.5 || ry <= 0.5 {
             return;
         }
-        self.fill_ellipse(cx, cy, rx * 1.15, ry * 1.15, color.with_alpha(color.a * 0.25));
-        self.fill_ellipse(cx, cy, rx * 0.82, ry * 0.82, color.with_alpha(color.a * 0.36));
-        self.fill_ellipse(cx, cy, rx * 0.52, ry * 0.52, color.with_alpha(color.a * 0.45));
+        let a = color.a * self.alpha_mul;
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: to_d2d_color(color.with_alpha(a)),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.55,
+                color: to_d2d_color(color.with_alpha(a * 0.36)),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: to_d2d_color(color.with_alpha(0.0)),
+            },
+        ];
+        let Ok(stop_col) = (unsafe {
+            ID2D1RenderTarget::CreateGradientStopCollection(
+                self.dc,
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+        }) else {
+            return;
+        };
+        let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+            center: Vector2 { X: cx, Y: cy },
+            gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+            radiusX: rx,
+            radiusY: ry,
+        };
+        let Ok(brush) =
+            (unsafe { ID2D1RenderTarget::CreateRadialGradientBrush(self.dc, &props, None, &stop_col) })
+        else {
+            return;
+        };
+        let ellipse = D2D1_ELLIPSE {
+            point: Vector2 { X: cx, Y: cy },
+            radiusX: rx,
+            radiusY: ry,
+        };
+        unsafe {
+            self.dc.FillEllipse(&ellipse, &brush);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

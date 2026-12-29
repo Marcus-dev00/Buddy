@@ -62,20 +62,23 @@ pub fn draw_music_panel(
         return;
     }
 
-    // Subtle borderless album-dominant radial ambient wash behind cover
-    let cov = RectF::new(area.x + 4.0, area.y + 8.0, 96.0, 96.0);
-    p.radial_soft_glow(
-        cov.x + cov.w * 0.5,
-        cov.y + cov.h * 0.5,
-        74.0,
-        66.0,
-        glow_rgb.with_alpha(if snap.playing { 0.28 } else { 0.14 }),
-    );
+    // Album cover with bounded smooth radial ambient halo (no glow on empty placeholder!)
+    let cov = RectF::new(area.x + 8.0, area.y + 8.0, 92.0, 92.0);
     if let Some(bm) = &snap.cover {
+        if let Some(col) = album_color {
+            p.radial_soft_glow(
+                cov.x + cov.w * 0.5,
+                cov.y + cov.h * 0.5,
+                54.0,
+                54.0,
+                col.with_alpha(if snap.playing { 0.32 } else { 0.16 }),
+            );
+        }
         p.draw_rounded_bgra_bitmap(cov, 14.0, bm.width, bm.height, &bm.bgra);
         p.stroke_round_rect(cov, 14.0, 1.0, Rgba::rgba8(255, 255, 255, 0.12));
     } else {
-        p.fill_round_rect(cov, 14.0, Rgba::rgba8(255, 255, 255, 0.08));
+        p.fill_round_rect(cov, 14.0, Rgba::rgba8(255, 255, 255, 0.07));
+        p.stroke_round_rect(cov, 14.0, 1.0, Rgba::rgba8(255, 255, 255, 0.10));
         p.fluent_icon(cov, icons::MUSIC, 30.0, theme.text_secondary);
     }
 
