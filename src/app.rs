@@ -188,7 +188,17 @@ impl App {
         let metrics = primary_monitor_metrics();
         let device = RenderDevice::new()?;
         let mode = IslandMode::Collapsed;
-        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, PanelId::Music, None, CANVAS_W);
+        let shape = target_shape(
+            mode,
+            cfg.idle_face,
+            cfg.clock_show_date,
+            false,
+            PanelId::Home,
+            None,
+            false,
+            0,
+            CANVAS_W,
+        );
         let mut visual = IslandVisual::attach(
             &device,
             hwnd,
@@ -324,6 +334,8 @@ impl App {
             } else {
                 None
             },
+            self.music.has_track(),
+            self.controls.apps.len().min(3),
             CANVAS_W,
         )
     }
@@ -365,7 +377,9 @@ impl App {
             && ((self.mode == IslandMode::Collapsed
                 && self.cfg.idle_face == IdleFace::Tool
                 && self.cfg.closed_lyrics)
-                || (self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music));
+                || (self.mode == IslandMode::Expanded
+                    && !self.ui.settings.open
+                    && self.ui.active_tab == PanelId::Home));
         let sleep_visible = self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Eyes
             && self.ui.is_sleeping;
@@ -504,7 +518,9 @@ impl App {
                 }
             }
             TIMER_LYRICS => {
-                if (self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music)
+                if (self.mode == IslandMode::Expanded
+                    && !self.ui.settings.open
+                    && self.ui.active_tab == PanelId::Home)
                     || (self.mode == IslandMode::Collapsed
                         && self.cfg.idle_face == IdleFace::Tool
                         && self.has_live_media_pill())
@@ -691,7 +707,7 @@ impl App {
             }
             self.ui.active_osd = None;
             set_activatable(self.hwnd, true);
-            if self.ui.active_tab == PanelId::Controls {
+            if !self.ui.settings.open && self.ui.active_tab == PanelId::Home {
                 self.controls_svc.send(ControlsAction::Refresh);
             }
         } else {
@@ -972,7 +988,7 @@ impl App {
                     !was_settings,
                 );
                 self.sync_sub_pill(false);
-                if tab == PanelId::Controls {
+                if tab == PanelId::Home {
                     self.controls_svc.send(ControlsAction::Refresh);
                 } else if tab == PanelId::Memory {
                     self.reload_memories();
@@ -1767,8 +1783,8 @@ impl App {
                     self.refresh_theme();
                 }
                 AppEvent::MusicUpdated(snap) => {
+                    let old_shape = self.current_shape();
                     let prev_key = self.lyrics_key.clone();
-                    let prev_live = self.has_live_media_pill();
                     let new_key = snap.track_key();
                     self.music = *snap;
                     if new_key != prev_key {
@@ -1790,12 +1806,11 @@ impl App {
                     }
                     self.sync_rhythm_flag();
                     self.sync_lyrics_timer();
-                    if self.mode == IslandMode::Collapsed && self.has_live_media_pill() != prev_live
-                    {
-                        let shape = self.current_shape();
+                    let new_shape = self.current_shape();
+                    if new_shape != old_shape {
                         let _ = self.visual.animate_to_shape(
                             &self.device,
-                            shape,
+                            new_shape,
                             self.mode,
                             &self.theme,
                             self.metrics.scale(),
@@ -1807,7 +1822,9 @@ impl App {
                         );
                     }
                     self.sync_ambient_timer();
-                    if (self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music)
+                    if (self.mode == IslandMode::Expanded
+                        && !self.ui.settings.open
+                        && self.ui.active_tab == PanelId::Home)
                         || self.mode == IslandMode::Collapsed
                     {
                         self.redraw();
@@ -1830,6 +1847,7 @@ impl App {
                     }
                 }
                 AppEvent::ControlsUpdated(mut snap) => {
+                    let old_shape = self.current_shape();
                     match self.active_slider {
                         Some(ActiveSlider::MasterVol) => {
                             snap.master_vol = self.controls.master_vol;
@@ -1855,8 +1873,25 @@ impl App {
                         _ => {}
                     }
                     self.controls = snap;
-                    if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Controls
+                    if self.mode == IslandMode::Expanded
+                        && !self.ui.settings.open
+                        && self.ui.active_tab == PanelId::Home
                     {
+                        let new_shape = self.current_shape();
+                        if self.active_slider.is_none() && new_shape != old_shape {
+                            let _ = self.visual.animate_to_shape(
+                                &self.device,
+                                new_shape,
+                                self.mode,
+                                &self.theme,
+                                self.metrics.scale(),
+                                self.cfg.motion,
+                                true,
+                                false,
+                                false,
+                                false,
+                            );
+                        }
                         self.redraw();
                     }
                 }
@@ -1866,7 +1901,8 @@ impl App {
                             self.controls.master_vol = percent;
                             self.controls.master_muted = muted;
                             if self.mode == IslandMode::Expanded
-                                && self.ui.active_tab == PanelId::Controls
+                                && !self.ui.settings.open
+                                && self.ui.active_tab == PanelId::Home
                             {
                                 self.redraw();
                             }
@@ -2569,6 +2605,29 @@ impl App {
             self.ui.ai_input.set_text(&txt);
         }
         self.ui.active_tab = PanelId::Ai;
+        let shape = self.current_shape();
+        let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
+        let _ = self.visual.set_tab_pill(
+            &self.device,
+            self.mode == IslandMode::Expanded && !self.ui.settings.open,
+            pill_r,
+            self.metrics.scale(),
+            self.cfg.motion,
+            true,
+        );
+        self.sync_sub_pill(false);
+        let _ = self.visual.animate_to_shape(
+            &self.device,
+            shape,
+            self.mode,
+            &self.theme,
+            self.metrics.scale(),
+            self.cfg.motion,
+            true,
+            false,
+            false,
+            false,
+        );
         self.redraw();
     }
 

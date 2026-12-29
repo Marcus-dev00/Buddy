@@ -316,8 +316,10 @@ mod tests {
             IdleFace::Eyes,
             false,
             false,
-            PanelId::Music,
+            PanelId::Home,
             None,
+            false,
+            0,
             CANVAS_W,
         );
         let expanded = target_shape(
@@ -327,6 +329,8 @@ mod tests {
             false,
             PanelId::Ai,
             None,
+            false,
+            0,
             CANVAS_W,
         );
 

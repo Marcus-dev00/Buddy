@@ -98,7 +98,7 @@ pub struct IslandUiState {
 impl Default for IslandUiState {
     fn default() -> Self {
         Self {
-            active_tab: PanelId::Music,
+            active_tab: PanelId::Home,
             hovered_action: None,
             hovered_memory_id: None,
             expanded_memory_id: None,
@@ -597,8 +597,9 @@ fn draw_expanded(
         ui.settings.scroll_target = ui.settings.scroll_target.min(max_off);
     } else {
         match ui.active_tab {
-            PanelId::Music => {
-                music::draw_music_panel(
+            PanelId::Home => {
+                ui.music_rects.seek_bar = RectF::new(0.0, 0.0, 0.0, 0.0);
+                let music_h = music::draw_compact_music_strip(
                     p,
                     content,
                     cfg,
@@ -610,6 +611,20 @@ fn draw_expanded(
                     data.lyrics_loading,
                     ui.ambient_phase,
                     &mut ui.music_rects,
+                );
+                let controls_area = RectF::new(
+                    content.x,
+                    content.y + music_h,
+                    content.w,
+                    (content.h - music_h).max(40.0),
+                );
+                controls::draw_controls_panel(
+                    p,
+                    controls_area,
+                    cfg,
+                    theme,
+                    data.controls,
+                    &mut ui.controls_rects,
                 );
             }
             PanelId::Ai => {
@@ -665,16 +680,6 @@ fn draw_expanded(
                 ui.shelf_scroll.view_h = content.w;
                 ui.shelf_scroll.content_h = total_w;
                 ui.shelf_scroll.offset = ui.shelf_scroll.offset.min(ui.shelf_scroll.max_offset());
-            }
-            PanelId::Controls => {
-                controls::draw_controls_panel(
-                    p,
-                    content,
-                    cfg,
-                    theme,
-                    data.controls,
-                    &mut ui.controls_rects,
-                );
             }
         }
     }

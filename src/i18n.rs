@@ -6,11 +6,10 @@ use crate::config::Lang;
 #[allow(dead_code)]
 pub struct Strings {
     // Tabs
-    pub tab_music: &'static str,
+    pub tab_home: &'static str,
     pub tab_ai: &'static str,
     pub tab_memory: &'static str,
     pub tab_shelf: &'static str,
-    pub tab_controls: &'static str,
 
     // Common / header
     pub switch_face_tool: &'static str,
@@ -169,6 +168,7 @@ pub struct Strings {
     pub controls_night_light: &'static str,
     pub controls_dnd: &'static str,
     pub controls_keep_awake: &'static str,
+    pub controls_snip_tile: &'static str,
     pub controls_mixer_title: &'static str,
     pub controls_mixer_empty: &'static str,
     pub controls_unavailable: &'static str,
@@ -237,11 +237,10 @@ pub struct Strings {
 }
 
 const ZH: Strings = Strings {
-    tab_music: "音乐",
+    tab_home: "主页",
     tab_ai: "AI",
     tab_memory: "记忆",
     tab_shelf: "暂存",
-    tab_controls: "快捷",
 
     switch_face_tool: "工具胶囊",
     switch_face_eyes: "发光眼睛",
@@ -384,6 +383,7 @@ const ZH: Strings = Strings {
     controls_night_light: "夜间模式",
     controls_dnd: "勿扰模式",
     controls_keep_awake: "防休眠",
+    controls_snip_tile: "区域截图",
     controls_mixer_title: "应用音量",
     controls_mixer_empty: "当前无活跃音频应用",
     controls_unavailable: "不可用",
@@ -448,11 +448,10 @@ const ZH: Strings = Strings {
 };
 
 const EN: Strings = Strings {
-    tab_music: "Music",
+    tab_home: "Home",
     tab_ai: "AI",
     tab_memory: "Memory",
     tab_shelf: "Shelf",
-    tab_controls: "Controls",
 
     switch_face_tool: "Tool Pill",
     switch_face_eyes: "Buddy Eyes",
@@ -595,6 +594,7 @@ const EN: Strings = Strings {
     controls_night_light: "Night Light",
     controls_dnd: "Do Not Disturb",
     controls_keep_awake: "Keep Awake",
+    controls_snip_tile: "Snip",
     controls_mixer_title: "App Mixer",
     controls_mixer_empty: "No active app audio streams",
     controls_unavailable: "N/A",
@@ -673,11 +673,10 @@ mod tests {
     fn both_locales_have_core_labels() {
         for lang in [Lang::Zh, Lang::En] {
             let s = strings(lang);
-            assert!(!s.tab_music.is_empty());
+            assert!(!s.tab_home.is_empty());
             assert!(!s.tab_ai.is_empty());
             assert!(!s.tab_memory.is_empty());
             assert!(!s.tab_shelf.is_empty());
-            assert!(!s.tab_controls.is_empty());
             assert!(!s.settings_title.is_empty());
             assert!(!s.settings_motion.is_empty());
             assert!(!s.motion_bouncy.is_empty());
@@ -689,6 +688,6 @@ mod tests {
         }
         assert_ne!(strings(Lang::Zh).settings_title, strings(Lang::En).settings_title);
         assert_ne!(strings(Lang::Zh).motion_bouncy, strings(Lang::En).motion_bouncy);
-        assert_ne!(strings(Lang::Zh).tab_music, strings(Lang::En).tab_music);
+        assert_ne!(strings(Lang::Zh).tab_home, strings(Lang::En).tab_home);
     }
 }

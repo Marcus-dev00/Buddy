@@ -2,7 +2,7 @@
 //! 1:1 pixel-accurate full-width white capsule sliders (zero cursor offset!),
 //! 3×2 borderless tiles with pure-white active fill + obsidian icons, and slim mixer.
 
-use crate::config::{Config, IdleFace, Rgba, Theme};
+use crate::config::{Config, Rgba, Theme};
 use crate::controls::ControlsSnapshot;
 use crate::i18n;
 use crate::presence::RectF;
@@ -31,7 +31,7 @@ pub fn draw_controls_panel(
     let white = Rgba::rgba8(245, 245, 247, 0.96);
     let warm_white = Rgba::rgba8(255, 244, 214, 0.96);
     let obsidian = Rgba::rgba8(10, 11, 14, 0.96);
-    let track_bg = Rgba::rgba8(255, 255, 255, 0.09);
+    let track_bg = theme.surface_elevated;
 
     // 1. Pixel-accurate full-width Volume capsule slider (0..100% maps across ENTIRE pill!)
     let pill_h = 34.0;
@@ -42,6 +42,7 @@ pub fn draw_controls_panel(
         snap.master_vol as f32 / 100.0
     };
     p.fill_round_rect(vol_r, pill_h * 0.5, track_bg);
+    p.stroke_round_rect(vol_r, pill_h * 0.5, 1.0, theme.border);
     if vol_frac > 0.01 {
         let fw = (vol_r.w * vol_frac).max(pill_h);
         p.fill_round_rect(RectF::new(vol_r.x, vol_r.y, fw, pill_h), pill_h * 0.5, white);
@@ -87,6 +88,7 @@ pub fn draw_controls_panel(
     let br_pct = snap.brightness.unwrap_or(0);
     let br_frac = br_pct as f32 / 100.0;
     p.fill_round_rect(br_r, pill_h * 0.5, track_bg);
+    p.stroke_round_rect(br_r, pill_h * 0.5, 1.0, theme.border);
     if br_avail && br_frac > 0.01 {
         let fw = (br_r.w * br_frac).max(pill_h);
         p.fill_round_rect(RectF::new(br_r.x, br_r.y, fw, pill_h), pill_h * 0.5, warm_white);
@@ -210,19 +212,12 @@ pub fn draw_controls_panel(
             icons::KEEP_AWAKE,
         ),
         (
-            s.settings_idle_face,
-            match cfg.idle_face {
-                IdleFace::Tool => s.face_tool,
-                IdleFace::Eyes => s.face_eyes,
-            },
-            cfg.idle_face == IdleFace::Eyes,
+            s.controls_snip_tile,
+            "Alt+Shift+S",
+            false,
             true,
-            Action::ToggleIdleFace,
-            if cfg.idle_face == IdleFace::Eyes {
-                icons::EYES
-            } else {
-                icons::CLOCK
-            },
+            Action::StartRegionSnip,
+            icons::SNIP,
         ),
     ];
 
@@ -234,11 +229,14 @@ pub fn draw_controls_panel(
         let bg = if *active {
             if hov { Rgba::rgba8(255, 255, 255, 1.0) } else { white }
         } else if hov {
-            Rgba::rgba8(255, 255, 255, 0.12)
+            Rgba::rgba8(255, 255, 255, 0.14)
         } else {
-            Rgba::rgba8(255, 255, 255, 0.065)
+            theme.surface_elevated
         };
         p.fill_round_rect(tr, 14.0, bg);
+        if !*active {
+            p.stroke_round_rect(tr, 14.0, 1.0, theme.border);
+        }
 
         let icon_fg = if *active {
             obsidian
@@ -284,9 +282,9 @@ pub fn draw_controls_panel(
         }
     }
 
-    // 4. Clean borderless per-app audio mixer
-    let mut ry = grid_y + th * 2.0 + gap + 12.0;
-    for app in snap.apps.iter().take(2) {
+    // 4. Clean borderless per-app audio mixer (up to 3 active streams)
+    let mut ry = grid_y + th * 2.0 + gap + 8.0;
+    for app in snap.apps.iter().take(3) {
         if ry + 20.0 > area.y + area.h {
             break;
         }

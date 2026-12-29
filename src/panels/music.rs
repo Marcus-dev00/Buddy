@@ -1,6 +1,5 @@
-//! Music tab (`492×222`): Borderless hero album stage with extracted album-dominant
-//! ambient wash, crisp Fluent transport controls, pure-white Play/Pause, thin scrubber,
-//! and floating single-line karaoke lyrics.
+//! Compact adaptive Music Strip rendered at the top of `Home` (`496×76` card + `12` gap = `88`).
+//! Automatically collapses to `0px` when no active media session exists.
 
 use crate::config::{Config, Rgba, Theme};
 use crate::i18n;
@@ -20,8 +19,10 @@ pub fn format_mm_ss(ms: u64) -> String {
     format!("{m}:{s:02}")
 }
 
+/// Draws the compact glass media control strip at the top of the `Home` panel.
+/// Returns the vertical height consumed including bottom spacing (`88.0` or `0.0`).
 #[allow(clippy::too_many_arguments)]
-pub fn draw_music_panel(
+pub fn draw_compact_music_strip(
     p: &mut Painter,
     area: RectF,
     cfg: &Config,
@@ -33,128 +34,81 @@ pub fn draw_music_panel(
     lyrics_loading: bool,
     anim_phase: f32,
     out_rects: &mut MusicHitRects,
-) {
-    let s = i18n::strings(cfg.language);
+) -> f32 {
     out_rects.seek_bar = RectF::new(0.0, 0.0, 0.0, 0.0);
-
-    let white = Rgba::rgba8(245, 245, 247, 0.96);
-    let obsidian = Rgba::rgba8(10, 11, 14, 0.96);
-    let glow_rgb = album_color.unwrap_or(Rgba::rgba8(210, 214, 224, 1.0));
-
     if !snap.has_track() {
-        let cx = area.x + area.w * 0.5;
-        let cy = area.y + area.h * 0.44;
-        p.fill_ellipse(cx, cy, 24.0, 24.0, Rgba::rgba8(255, 255, 255, 0.07));
-        p.fluent_icon(
-            RectF::new(cx - 14.0, cy - 14.0, 28.0, 28.0),
-            icons::MUSIC,
-            19.0,
-            theme.text_secondary,
-        );
-        p.text(
-            RectF::new(area.x + 20.0, cy + 32.0, area.w - 40.0, 22.0),
-            s.music_empty_hint,
-            12.5,
-            450,
-            theme.text_muted,
-            TextAlign::Center,
-        );
-        return;
+        return 0.0;
     }
 
-    // Album cover with bounded smooth radial ambient halo (no glow on empty placeholder!)
-    let cov = RectF::new(area.x + 8.0, area.y + 8.0, 92.0, 92.0);
+    let s = i18n::strings(cfg.language);
+    let white = Rgba::rgba8(245, 245, 247, 0.96);
+    let obsidian = Rgba::rgba8(10, 11, 14, 0.96);
+    let transparent = Rgba::rgba8(0, 0, 0, 0.0);
+    let ghost_hov = Rgba::rgba8(255, 255, 255, 0.12);
+
+    let card_h = 76.0;
+    let card_r = RectF::new(area.x, area.y, area.w, card_h);
+    p.fill_round_rect(card_r, 16.0, theme.surface_elevated);
+    p.stroke_round_rect(card_r, 16.0, 1.0, theme.border);
+
+    // Left: 44×44 rounded cover with bounded smooth glow ONLY when real art exists
+    let cov = RectF::new(card_r.x + 10.0, card_r.y + 8.0, 44.0, 44.0);
     if let Some(bm) = &snap.cover {
         if let Some(col) = album_color {
             p.radial_soft_glow(
                 cov.x + cov.w * 0.5,
                 cov.y + cov.h * 0.5,
-                54.0,
-                54.0,
-                col.with_alpha(if snap.playing { 0.32 } else { 0.16 }),
+                32.0,
+                32.0,
+                col.with_alpha(if snap.playing { 0.30 } else { 0.15 }),
             );
         }
-        p.draw_rounded_bgra_bitmap(cov, 14.0, bm.width, bm.height, &bm.bgra);
-        p.stroke_round_rect(cov, 14.0, 1.0, Rgba::rgba8(255, 255, 255, 0.12));
+        p.draw_rounded_bgra_bitmap(cov, 10.0, bm.width, bm.height, &bm.bgra);
+        p.stroke_round_rect(cov, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.12));
     } else {
-        p.fill_round_rect(cov, 14.0, Rgba::rgba8(255, 255, 255, 0.07));
-        p.stroke_round_rect(cov, 14.0, 1.0, Rgba::rgba8(255, 255, 255, 0.10));
-        p.fluent_icon(cov, icons::MUSIC, 30.0, theme.text_secondary);
+        p.fill_round_rect(cov, 10.0, Rgba::rgba8(255, 255, 255, 0.08));
+        p.stroke_round_rect(cov, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.10));
+        p.fluent_icon(cov, icons::MUSIC, 18.0, theme.text_secondary);
     }
 
-    // Right column: title, artist, multi-player chips, transport, scrubber
-    let rx = cov.x + cov.w + 18.0;
-    let rw = (area.x + area.w - rx - 4.0).max(120.0);
+    // Right side transport controls (aligned vertically with cover)
+    let lyr_btn = RectF::new(card_r.x + card_r.w - 32.0, card_r.y + 18.0, 24.0, 24.0);
+    let next_r = RectF::new(lyr_btn.x - 30.0, card_r.y + 17.0, 26.0, 26.0);
+    let play_r = RectF::new(next_r.x - 36.0, card_r.y + 14.0, 32.0, 32.0);
+    let prev_r = RectF::new(play_r.x - 30.0, card_r.y + 17.0, 26.0, 26.0);
+    let mut ctrl_left_x = prev_r.x;
 
-    // Optional multi-player subtle chips top-right
-    let mut title_right_reserve = 0.0f32;
-    if snap.sessions.len() > 1 {
-        let mut sx = area.x + area.w - 4.0;
-        for sess in snap.sessions.iter().rev().take(3) {
-            let label = sess.name.as_str();
-            let bw = (p.measure_text_width(label, 10.0, 500) + 14.0).clamp(36.0, 74.0);
-            sx -= bw;
-            let br = RectF::new(sx, area.y + 8.0, bw, 19.0);
-            let active = sess.index == snap.active_index;
-            p.pill_button(
-                br,
-                label,
-                if active {
-                    Rgba::rgba8(255, 255, 255, 0.16)
-                } else {
-                    Rgba::rgba8(0, 0, 0, 0.0)
-                },
-                if active { white } else { theme.text_muted },
-                None,
-                Action::MusicSelectSession(sess.index),
-            );
-            sx -= 3.0;
-            title_right_reserve += bw + 3.0;
-        }
-    }
-
-    p.text(
-        RectF::new(rx, area.y + 10.0, (rw - title_right_reserve - 6.0).max(80.0), 24.0),
-        &snap.title,
-        16.0,
-        650,
-        white,
-        TextAlign::Left,
-    );
-    let artist = if snap.artist.trim().is_empty() {
-        s.music_unknown_artist
-    } else {
-        snap.artist.trim()
-    };
-    p.text(
-        RectF::new(rx, area.y + 34.0, rw, 18.0),
-        artist,
-        12.5,
-        450,
-        theme.text_secondary,
-        TextAlign::Left,
-    );
-
-    // Transport controls: ghost prev, pure white circle play/pause, ghost next
-    let ty = area.y + 62.0;
-    let transparent = Rgba::rgba8(0, 0, 0, 0.0);
-    let ghost_hov = Rgba::rgba8(255, 255, 255, 0.11);
-
-    let prev_r = RectF::new(rx - 4.0, ty + 3.0, 32.0, 32.0);
-    let play_r = RectF::new(rx + 36.0, ty, 38.0, 38.0);
-    let next_r = RectF::new(rx + 82.0, ty + 3.0, 32.0, 32.0);
-
-    p.icon_button(prev_r, 16.0, transparent, ghost_hov, None, Action::MusicPrev, |p, br, _| {
-        p.fluent_icon(
-            br,
-            icons::PREV,
-            13.5,
-            if snap.can_prev { white } else { theme.text_muted },
+    if snap.playing {
+        let eq_col = album_color.unwrap_or(white);
+        let eq_x = prev_r.x - 20.0;
+        p.equalizer_bars(
+            RectF::new(eq_x, card_r.y + 24.0, 14.0, 12.0),
+            anim_phase,
+            0.85,
+            eq_col.with_alpha(0.92),
         );
-    });
+        ctrl_left_x = eq_x;
+    }
+
+    p.icon_button(
+        prev_r,
+        13.0,
+        transparent,
+        ghost_hov,
+        None,
+        Action::MusicPrev,
+        |p, br, _| {
+            p.fluent_icon(
+                br,
+                icons::PREV,
+                12.0,
+                if snap.can_prev { white } else { theme.text_muted },
+            );
+        },
+    );
     p.icon_button(
         play_r,
-        19.0,
+        16.0,
         white,
         Rgba::rgba8(255, 255, 255, 1.0),
         None,
@@ -167,37 +121,37 @@ pub fn draw_music_panel(
             };
             p.fluent_icon(
                 icon_r,
-                if snap.playing { icons::PAUSE } else { icons::PLAY },
-                14.5,
+                if snap.playing {
+                    icons::PAUSE
+                } else {
+                    icons::PLAY
+                },
+                13.0,
                 obsidian,
             );
         },
     );
-    p.icon_button(next_r, 16.0, transparent, ghost_hov, None, Action::MusicNext, |p, br, _| {
-        p.fluent_icon(
-            br,
-            icons::NEXT,
-            13.5,
-            if snap.can_next { white } else { theme.text_muted },
-        );
-    });
-
-    if snap.playing {
-        p.equalizer_bars(
-            RectF::new(next_r.x + next_r.w + 16.0, ty + 12.0, 18.0, 14.0),
-            anim_phase,
-            0.85,
-            glow_rgb.with_alpha(0.92),
-        );
-    }
-
-    // Lyrics toggle ghost icon on far right of transport row
-    let lyr_btn = RectF::new(area.x + area.w - 30.0, ty + 6.0, 26.0, 26.0);
+    p.icon_button(
+        next_r,
+        13.0,
+        transparent,
+        ghost_hov,
+        None,
+        Action::MusicNext,
+        |p, br, _| {
+            p.fluent_icon(
+                br,
+                icons::NEXT,
+                12.0,
+                if snap.can_next { white } else { theme.text_muted },
+            );
+        },
+    );
     p.icon_button(
         lyr_btn,
-        13.0,
+        12.0,
         if cfg.synced_lyrics {
-            Rgba::rgba8(255, 255, 255, 0.12)
+            Rgba::rgba8(255, 255, 255, 0.14)
         } else {
             transparent
         },
@@ -208,14 +162,85 @@ pub fn draw_music_panel(
             p.fluent_icon(
                 br,
                 icons::LYRICS,
-                12.5,
-                if cfg.synced_lyrics { white } else { theme.text_muted },
+                11.5,
+                if cfg.synced_lyrics {
+                    white
+                } else {
+                    theme.text_muted
+                },
             );
         },
     );
 
-    // Thin borderless progress scrubber across full width below hero row
-    let sy = area.y + 120.0;
+    // Title + optional compact multi-player chips + artist / live single-line lyric
+    let tx = cov.x + cov.w + 12.0;
+    let avail_w = (ctrl_left_x - 8.0 - tx).max(60.0);
+
+    let mut chip_reserve = 0.0f32;
+    if snap.sessions.len() > 1 {
+        let mut sx = tx + avail_w;
+        for sess in snap.sessions.iter().rev().take(2) {
+            let label = sess.name.as_str();
+            let bw = (p.measure_text_width(label, 9.5, 500) + 12.0).clamp(32.0, 62.0);
+            if chip_reserve + bw + 4.0 > avail_w * 0.45 {
+                break;
+            }
+            sx -= bw;
+            let br = RectF::new(sx, card_r.y + 9.0, bw, 17.0);
+            let active = sess.index == snap.active_index;
+            p.pill_button(
+                br,
+                label,
+                if active {
+                    Rgba::rgba8(255, 255, 255, 0.18)
+                } else {
+                    transparent
+                },
+                if active { white } else { theme.text_muted },
+                None,
+                Action::MusicSelectSession(sess.index),
+            );
+            sx -= 3.0;
+            chip_reserve += bw + 3.0;
+        }
+    }
+
+    p.text(
+        RectF::new(tx, card_r.y + 8.0, (avail_w - chip_reserve - 4.0).max(40.0), 20.0),
+        &snap.title,
+        13.0,
+        650,
+        white,
+        TextAlign::Left,
+    );
+
+    let artist = if snap.artist.trim().is_empty() {
+        s.music_unknown_artist
+    } else {
+        snap.artist.trim()
+    };
+    let (sub_txt, sub_col) = if cfg.synced_lyrics {
+        if let Some(line) = active_lyric_index(lyrics, pos_ms).and_then(|i| lyrics.get(i)) {
+            (line.text.as_str(), white.with_alpha(0.88))
+        } else if lyrics_loading {
+            (s.music_lyrics_loading, theme.text_muted)
+        } else {
+            (artist, theme.text_secondary)
+        }
+    } else {
+        (artist, theme.text_secondary)
+    };
+    p.text(
+        RectF::new(tx, card_r.y + 28.0, avail_w, 18.0),
+        sub_txt,
+        11.0,
+        500,
+        sub_col,
+        TextAlign::Left,
+    );
+
+    // Thin progress scrubber along bottom of card
+    let sy = card_r.y + 62.0;
     let left_ts = format_mm_ss(pos_ms);
     let right_ts = if snap.duration_ms > 0 {
         format_mm_ss(snap.duration_ms)
@@ -223,23 +248,22 @@ pub fn draw_music_panel(
         "--:--".into()
     };
     p.text(
-        RectF::new(area.x + 2.0, sy - 6.0, 38.0, 16.0),
+        RectF::new(card_r.x + 12.0, sy - 6.0, 34.0, 16.0),
         &left_ts,
-        10.5,
+        10.0,
         500,
         theme.text_muted,
         TextAlign::Left,
     );
     p.text(
-        RectF::new(area.x + area.w - 40.0, sy - 6.0, 38.0, 16.0),
+        RectF::new(card_r.x + card_r.w - 46.0, sy - 6.0, 34.0, 16.0),
         &right_ts,
-        10.5,
+        10.0,
         500,
         theme.text_muted,
         TextAlign::Right,
     );
-
-    let bar_r = RectF::new(area.x + 44.0, sy, area.w - 88.0, 4.0);
+    let bar_r = RectF::new(card_r.x + 48.0, sy, card_r.w - 96.0, 4.0);
     let frac = if snap.duration_ms > 0 {
         (pos_ms as f32 / snap.duration_ms as f32).clamp(0.0, 1.0)
     } else {
@@ -247,38 +271,10 @@ pub fn draw_music_panel(
     };
     p.progress_bar(bar_r, frac, Rgba::rgba8(255, 255, 255, 0.14), white, false);
     if snap.can_seek {
-        let hit_r = RectF::new(bar_r.x, bar_r.y - 8.0, bar_r.w, bar_r.h + 16.0);
+        let hit_r = RectF::new(bar_r.x, bar_r.y - 7.0, bar_r.w, bar_r.h + 14.0);
         out_rects.seek_bar = hit_r;
         p.hit(hit_r, Action::MusicSeekStart);
     }
 
-    // Floating borderless single-line karaoke lyric
-    let lyr_r = RectF::new(area.x + 12.0, area.y + 138.0, area.w - 24.0, 26.0);
-    if !cfg.synced_lyrics {
-        return;
-    }
-    let line_txt = if lyrics.is_empty() {
-        if lyrics_loading {
-            s.music_lyrics_loading
-        } else {
-            s.music_no_lyrics
-        }
-    } else {
-        active_lyric_index(lyrics, pos_ms)
-            .and_then(|i| lyrics.get(i))
-            .map(|l| l.text.as_str())
-            .unwrap_or("…")
-    };
-    p.text(
-        lyr_r,
-        line_txt,
-        13.0,
-        550,
-        if lyrics.is_empty() {
-            theme.text_muted
-        } else {
-            white.with_alpha(0.92)
-        },
-        TextAlign::Center,
-    );
+    88.0
 }

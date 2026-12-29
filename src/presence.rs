@@ -63,8 +63,23 @@ pub struct IslandShape {
     pub ear_radius: f32,
 }
 
+/// Computes the dynamic expanded height for the unified `Home` panel
+/// (always multiples of 4 DIPs for crisp 125% DPI rendering).
+pub fn home_expanded_height(has_music_strip: bool, mixer_apps: usize) -> f32 {
+    let mut h = 256.0;
+    if has_music_strip {
+        h += 88.0;
+    }
+    let apps = mixer_apps.min(3);
+    if apps > 0 {
+        h += 8.0 + apps as f32 * 24.0;
+    }
+    h
+}
+
 /// Computes the centered flush-top macOS notch geometry in canvas DIP coordinates.
 /// `rect.w` is the inner notch body width (between the two outward concave top ears).
+#[allow(clippy::too_many_arguments)]
 pub fn target_shape(
     mode: IslandMode,
     face: IdleFace,
@@ -72,6 +87,8 @@ pub fn target_shape(
     has_live_media: bool,
     active_tab: PanelId,
     settings_tab: Option<SettingsTab>,
+    home_has_music: bool,
+    home_mixer_apps: usize,
     canvas_w: f32,
 ) -> IslandShape {
     let (w, h, r, ear) = match mode {
@@ -89,9 +106,13 @@ pub fn target_shape(
             Some(SettingsTab::General) => (536.0, 416.0, 26.0, 14.0),
             Some(SettingsTab::Ai) => (536.0, 392.0, 26.0, 14.0),
             None => match active_tab {
-                PanelId::Music => (536.0, 228.0, 26.0, 14.0),
+                PanelId::Home => (
+                    536.0,
+                    home_expanded_height(home_has_music, home_mixer_apps),
+                    26.0,
+                    14.0,
+                ),
                 PanelId::Shelf => (536.0, 216.0, 26.0, 14.0),
-                PanelId::Controls => (536.0, 284.0, 26.0, 14.0),
                 PanelId::Memory => (536.0, 388.0, 26.0, 14.0),
                 PanelId::Ai => (536.0, 392.0, 26.0, 14.0),
             },
@@ -442,34 +463,40 @@ mod tests {
 
     #[test]
     fn target_shape_centers_horizontally() {
-        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PanelId::Music, None, CANVAS_W);
+        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
         assert_eq!(s.rect.y, 0.0);
         assert_eq!(s.rect.w, 248.0);
         assert_eq!(s.rect.h, 48.0);
         assert_eq!(s.ear_radius, 14.0);
-        let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PanelId::Music, None, CANVAS_W);
+        let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(date.rect.w, 304.0);
         assert_eq!(date.rect.h, 48.0);
-        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PanelId::Music, None, CANVAS_W);
+        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(eyes.rect.w, 248.0);
         assert_eq!(eyes.rect.h, 48.0);
-        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, true, PanelId::Music, None, CANVAS_W);
+        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, true, PanelId::Home, None, true, 0, CANVAS_W);
         assert_eq!(live.rect.w, 396.0);
         assert!(live.rect.w > date.rect.w);
-        let exp_m = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Music, None, CANVAS_W);
-        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Ai, None, CANVAS_W);
-        let exp_set_g = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Music, Some(SettingsTab::General), CANVAS_W);
-        let exp_set_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Music, Some(SettingsTab::Ai), CANVAS_W);
-        assert_eq!(exp_m.rect.w, 536.0);
-        assert_eq!(exp_ai.rect.w, 536.0);
-        assert_eq!(exp_set_g.rect.w, 536.0);
-        assert_eq!(exp_set_ai.rect.w, 536.0);
-        assert_eq!(exp_m.rect.h, 228.0);
+
+        assert_eq!(home_expanded_height(false, 0), 256.0);
+        assert_eq!(home_expanded_height(true, 0), 344.0);
+        assert_eq!(home_expanded_height(false, 2), 312.0);
+        assert_eq!(home_expanded_height(true, 3), 424.0);
+        assert_eq!(home_expanded_height(true, 8), 424.0);
+
+        let exp_h0 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let exp_h1 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Home, None, true, 3, CANVAS_W);
+        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Ai, None, false, 0, CANVAS_W);
+        let exp_set_g = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W);
+        let exp_set_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Home, Some(SettingsTab::Ai), false, 0, CANVAS_W);
+        assert_eq!(exp_h0.rect.w, 536.0);
+        assert_eq!(exp_h0.rect.h, 256.0);
+        assert_eq!(exp_h1.rect.h, 424.0);
         assert_eq!(exp_ai.rect.h, 392.0);
         assert_eq!(exp_set_g.rect.h, 416.0);
         assert_eq!(exp_set_ai.rect.h, 392.0);
-        assert_eq!(exp_m.ear_radius, 14.0);
+        assert_eq!(exp_h0.ear_radius, 14.0);
     }
 
     #[test]
