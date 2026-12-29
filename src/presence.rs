@@ -112,6 +112,10 @@ pub struct MonitorMetrics {
     pub origin_x: i32,
     pub origin_y: i32,
     pub width_px: i32,
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_w: i32,
+    pub work_h: i32,
     pub dpi: u32,
 }
 
@@ -137,6 +141,10 @@ pub fn primary_monitor_metrics() -> MonitorMetrics {
             origin_x: mi.rcMonitor.left,
             origin_y: mi.rcMonitor.top,
             width_px: mi.rcMonitor.right - mi.rcMonitor.left,
+            work_x: mi.rcWork.left,
+            work_y: mi.rcWork.top,
+            work_w: mi.rcWork.right - mi.rcWork.left,
+            work_h: mi.rcWork.bottom - mi.rcWork.top,
             dpi: dpi_x.max(96),
         }
     }

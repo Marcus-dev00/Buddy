@@ -25,6 +25,38 @@ fn target_kind(t: RadioTarget) -> RadioKind {
     }
 }
 
+pub fn query_wifi_and_bluetooth() -> (RadioAvailability, RadioAvailability) {
+    let mut wifi = RadioAvailability::default();
+    let mut bt = RadioAvailability::default();
+    let Ok(op) = Radio::GetRadiosAsync() else {
+        return (wifi, bt);
+    };
+    let Ok(list) = op.join() else {
+        return (wifi, bt);
+    };
+    let count = list.Size().unwrap_or(0);
+    for i in 0..count {
+        if let Ok(radio) = list.GetAt(i) {
+            match radio.Kind().ok() {
+                Some(RadioKind::WiFi) => {
+                    wifi = RadioAvailability {
+                        supported: true,
+                        on: radio.State().ok() == Some(RadioState::On),
+                    };
+                }
+                Some(RadioKind::Bluetooth) => {
+                    bt = RadioAvailability {
+                        supported: true,
+                        on: radio.State().ok() == Some(RadioState::On),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+    (wifi, bt)
+}
+
 pub fn query_radio(target: RadioTarget) -> RadioAvailability {
     let want = target_kind(target);
     let Ok(op) = Radio::GetRadiosAsync() else {

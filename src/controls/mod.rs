@@ -7,6 +7,7 @@ pub mod dnd;
 pub mod nightlight;
 pub mod radios;
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -94,6 +95,50 @@ pub fn apply_keep_awake(enable: bool) {
     }
 }
 
+fn coalesce_next_action(first: ControlsAction, pending: &mut VecDeque<ControlsAction>) -> ControlsAction {
+    match first {
+        ControlsAction::SetMasterVol(mut v) => {
+            pending.retain(|a| {
+                if let ControlsAction::SetMasterVol(nv) = *a {
+                    v = nv;
+                    false
+                } else {
+                    true
+                }
+            });
+            ControlsAction::SetMasterVol(v)
+        }
+        ControlsAction::SetBrightness(mut v) => {
+            pending.retain(|a| {
+                if let ControlsAction::SetBrightness(nv) = *a {
+                    v = nv;
+                    false
+                } else {
+                    true
+                }
+            });
+            ControlsAction::SetBrightness(v)
+        }
+        ControlsAction::SetAppVol(pid, mut v) => {
+            pending.retain(|a| {
+                if let ControlsAction::SetAppVol(p, nv) = *a {
+                    if p == pid {
+                        v = nv;
+                        return false;
+                    }
+                }
+                true
+            });
+            ControlsAction::SetAppVol(pid, v)
+        }
+        ControlsAction::Refresh => {
+            pending.retain(|a| !matches!(a, ControlsAction::Refresh));
+            ControlsAction::Refresh
+        }
+        other => other,
+    }
+}
+
 fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<AtomicBool>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -102,13 +147,14 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
 
     let send_snapshot = |bp: &mut display::BrightnessControl| {
         let (vol, muted) = audio::get_master_volume().unwrap_or((0, false));
+        let (wifi, bluetooth) = radios::query_wifi_and_bluetooth();
         let snap = ControlsSnapshot {
             master_vol: vol,
             master_muted: muted,
             mic_muted: audio::get_mic_muted(),
             brightness: bp.get(),
-            wifi: radios::query_radio(radios::RadioTarget::WiFi),
-            bluetooth: radios::query_radio(radios::RadioTarget::Bluetooth),
+            wifi,
+            bluetooth,
             night_light: nightlight::is_enabled(),
             dnd: dnd::is_enabled(),
             keep_awake: keep_awake.load(Ordering::Acquire),
@@ -117,7 +163,21 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
         bus.send(AppEvent::ControlsUpdated(snap));
     };
 
-    while let Ok(action) = rx.recv() {
+    let mut pending = VecDeque::new();
+    loop {
+        if pending.is_empty() {
+            match rx.recv() {
+                Ok(a) => pending.push_back(a),
+                Err(_) => break,
+            }
+        }
+        while let Ok(more) = rx.try_recv() {
+            pending.push_back(more);
+        }
+        let Some(first) = pending.pop_front() else {
+            continue;
+        };
+        let action = coalesce_next_action(first, &mut pending);
         match action {
             ControlsAction::Shutdown => break,
             ControlsAction::Refresh => {
@@ -125,7 +185,6 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
             }
             ControlsAction::SetMasterVol(v) => {
                 audio::set_master_volume(v);
-                send_snapshot(&mut brightness_probe);
             }
             ControlsAction::ToggleMasterMute => {
                 audio::toggle_master_mute();
@@ -137,7 +196,6 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
             }
             ControlsAction::SetBrightness(v) => {
                 brightness_probe.set(v);
-                send_snapshot(&mut brightness_probe);
             }
             ControlsAction::ToggleWifi => {
                 let cur = radios::query_radio(radios::RadioTarget::WiFi);
@@ -163,7 +221,6 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
             }
             ControlsAction::SetAppVol(pid, v) => {
                 audio::set_app_volume(pid, v);
-                send_snapshot(&mut brightness_probe);
             }
             ControlsAction::ToggleAppMute(pid) => {
                 audio::toggle_app_mute(pid);
@@ -178,5 +235,68 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
 
     unsafe {
         CoUninitialize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_rapid_slider_updates_and_preserves_other_actions() {
+        let mut q = VecDeque::from([
+            ControlsAction::SetMasterVol(20),
+            ControlsAction::ToggleDnd,
+            ControlsAction::SetMasterVol(55),
+            ControlsAction::SetMasterVol(80),
+        ]);
+        let first = q.pop_front().unwrap();
+        assert!(matches!(
+            coalesce_next_action(first, &mut q),
+            ControlsAction::SetMasterVol(80)
+        ));
+        assert_eq!(q.len(), 1);
+        assert!(matches!(q[0], ControlsAction::ToggleDnd));
+    }
+
+    #[test]
+    fn coalesces_brightness_app_vol_and_refresh() {
+        let mut qb = VecDeque::from([
+            ControlsAction::SetBrightness(10),
+            ControlsAction::SetBrightness(42),
+            ControlsAction::SetBrightness(77),
+        ]);
+        let fb = qb.pop_front().unwrap();
+        assert!(matches!(
+            coalesce_next_action(fb, &mut qb),
+            ControlsAction::SetBrightness(77)
+        ));
+        assert!(qb.is_empty());
+
+        let mut qa = VecDeque::from([
+            ControlsAction::SetAppVol(100, 10),
+            ControlsAction::SetAppVol(200, 30),
+            ControlsAction::SetAppVol(100, 90),
+        ]);
+        let fa = qa.pop_front().unwrap();
+        assert!(matches!(
+            coalesce_next_action(fa, &mut qa),
+            ControlsAction::SetAppVol(100, 90)
+        ));
+        assert_eq!(qa.len(), 1);
+        assert!(matches!(qa[0], ControlsAction::SetAppVol(200, 30)));
+
+        let mut qr = VecDeque::from([
+            ControlsAction::Refresh,
+            ControlsAction::ToggleWifi,
+            ControlsAction::Refresh,
+        ]);
+        let fr = qr.pop_front().unwrap();
+        assert!(matches!(
+            coalesce_next_action(fr, &mut qr),
+            ControlsAction::Refresh
+        ));
+        assert_eq!(qr.len(), 1);
+        assert!(matches!(qr[0], ControlsAction::ToggleWifi));
     }
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
+    ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -296,7 +296,8 @@ impl App {
             _ => shape.rect,
         };
         let inside = hit_rect.contains(lx, ly) && !self.in_game;
-        set_click_through(self.hwnd, !inside);
+        let click_through = !inside && self.active_slider.is_none();
+        set_click_through(self.hwnd, click_through);
 
         if near_top != self.cursor_near_top {
             self.cursor_near_top = near_top;
@@ -417,6 +418,9 @@ impl App {
         self.mode = next;
         self.hover_open_ticks = 0;
         self.hover_leave_ticks = 0;
+        if self.active_slider.is_some() {
+            let _ = unsafe { ReleaseCapture() };
+        }
         self.active_slider = None;
         self.pending_drag_out = None;
         if next == IslandMode::Expanded {
@@ -508,6 +512,14 @@ impl App {
     }
 
     pub fn on_mouse_up(&mut self) {
+        if self.active_slider.is_some() {
+            let _ = unsafe { ReleaseCapture() };
+        }
+        self.active_slider = None;
+        self.pending_drag_out = None;
+    }
+
+    pub fn on_capture_lost(&mut self) {
         self.active_slider = None;
         self.pending_drag_out = None;
     }
@@ -519,29 +531,35 @@ impl App {
                 if r.w > 1.0 && self.music.duration_ms > 0 {
                     let frac = ((x - r.x) / r.w).clamp(0.0, 1.0);
                     let target_ms = (frac * self.music.duration_ms as f32).round() as u64;
-                    self.music.position_ms = target_ms;
-                    self.music.timeline_updated_epoch_ms = now_epoch_ms();
-                    self.music_ctrl.send(MusicAction::SeekMs(target_ms));
-                    self.redraw();
+                    if target_ms.abs_diff(self.music.position_ms) >= 200 {
+                        self.music.position_ms = target_ms;
+                        self.music.timeline_updated_epoch_ms = now_epoch_ms();
+                        self.music_ctrl.send(MusicAction::SeekMs(target_ms));
+                        self.redraw();
+                    }
                 }
             }
             ActiveSlider::MasterVol => {
                 let r = self.ui.controls_rects.master_vol_bar;
                 if r.w > 1.0 {
                     let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
-                    self.controls.master_vol = pct;
-                    self.controls.master_muted = pct == 0;
-                    self.controls_svc.send(ControlsAction::SetMasterVol(pct));
-                    self.redraw();
+                    if pct != self.controls.master_vol || (pct > 0 && self.controls.master_muted) {
+                        self.controls.master_vol = pct;
+                        self.controls.master_muted = pct == 0;
+                        self.controls_svc.send(ControlsAction::SetMasterVol(pct));
+                        self.redraw();
+                    }
                 }
             }
             ActiveSlider::Brightness => {
                 let r = self.ui.controls_rects.brightness_bar;
                 if r.w > 1.0 {
                     let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
-                    self.controls.brightness = Some(pct);
-                    self.controls_svc.send(ControlsAction::SetBrightness(pct));
-                    self.redraw();
+                    if self.controls.brightness != Some(pct) {
+                        self.controls.brightness = Some(pct);
+                        self.controls_svc.send(ControlsAction::SetBrightness(pct));
+                        self.redraw();
+                    }
                 }
             }
             ActiveSlider::AppVol(pid) => {
@@ -555,12 +573,18 @@ impl App {
                 {
                     if r.w > 1.0 {
                         let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        let mut changed = false;
                         if let Some(a) = self.controls.apps.iter_mut().find(|a| a.pid == pid) {
-                            a.volume = pct;
-                            a.muted = pct == 0;
+                            if a.volume != pct || (pct > 0 && a.muted) {
+                                a.volume = pct;
+                                a.muted = pct == 0;
+                                changed = true;
+                            }
                         }
-                        self.controls_svc.send(ControlsAction::SetAppVol(pid, pct));
-                        self.redraw();
+                        if changed {
+                            self.controls_svc.send(ControlsAction::SetAppVol(pid, pct));
+                            self.redraw();
+                        }
                     }
                 }
             }
@@ -608,6 +632,9 @@ impl App {
             }
             Action::MusicSeekStart => {
                 self.active_slider = Some(ActiveSlider::MusicSeek);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
                 self.apply_slider_at(ActiveSlider::MusicSeek, x);
             }
             Action::ToggleSyncedLyrics => {
@@ -622,11 +649,17 @@ impl App {
             // Controls
             Action::MasterVolStart => {
                 self.active_slider = Some(ActiveSlider::MasterVol);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
                 self.apply_slider_at(ActiveSlider::MasterVol, x);
             }
             Action::ToggleMasterMute => self.controls_svc.send(ControlsAction::ToggleMasterMute),
             Action::BrightnessStart => {
                 self.active_slider = Some(ActiveSlider::Brightness);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
                 self.apply_slider_at(ActiveSlider::Brightness, x);
             }
             Action::ToggleWifi => self.controls_svc.send(ControlsAction::ToggleWifi),
@@ -642,6 +675,9 @@ impl App {
             }
             Action::AppVolStart(pid) => {
                 self.active_slider = Some(ActiveSlider::AppVol(pid));
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
                 self.apply_slider_at(ActiveSlider::AppVol(pid), x);
             }
             Action::ToggleAppMute(pid) => self.controls_svc.send(ControlsAction::ToggleAppMute(pid)),
@@ -847,14 +883,51 @@ impl App {
                         self.redraw();
                     }
                 }
-                AppEvent::ControlsUpdated(snap) => {
+                AppEvent::ControlsUpdated(mut snap) => {
+                    match self.active_slider {
+                        Some(ActiveSlider::MasterVol) => {
+                            snap.master_vol = self.controls.master_vol;
+                            snap.master_muted = self.controls.master_muted;
+                        }
+                        Some(ActiveSlider::Brightness) => {
+                            snap.brightness = self.controls.brightness;
+                        }
+                        Some(ActiveSlider::AppVol(pid)) => {
+                            if let Some((vol, muted)) = self
+                                .controls
+                                .apps
+                                .iter()
+                                .find(|a| a.pid == pid)
+                                .map(|a| (a.volume, a.muted))
+                            {
+                                if let Some(dst) = snap.apps.iter_mut().find(|a| a.pid == pid) {
+                                    dst.volume = vol;
+                                    dst.muted = muted;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                     self.controls = snap;
                     if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Controls
                     {
                         self.redraw();
                     }
                 }
-                AppEvent::Osd(kind) => self.show_osd(kind),
+                AppEvent::Osd(kind) => {
+                    if let OsdKind::Volume { percent, muted } = kind {
+                        if !matches!(self.active_slider, Some(ActiveSlider::MasterVol)) {
+                            self.controls.master_vol = percent;
+                            self.controls.master_muted = muted;
+                            if self.mode == IslandMode::Expanded
+                                && self.ui.active_tab == PanelId::Controls
+                            {
+                                self.redraw();
+                            }
+                        }
+                    }
+                    self.show_osd(kind);
+                }
                 AppEvent::DragHoverStart => {
                     self.ui.active_tab = PanelId::Shelf;
                     if self.mode != IslandMode::Expanded {
@@ -949,6 +1022,9 @@ impl App {
     }
 
     fn open_settings(&mut self) {
+        if self.mode == IslandMode::Expanded {
+            self.set_mode(IslandMode::Collapsed, true);
+        }
         if let Some(sw) = &self.settings_win {
             sw.bring_to_front();
             return;

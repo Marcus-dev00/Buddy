@@ -10,10 +10,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, LoadCursorW, PostQuitMessage,
     RegisterClassW, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
     GWL_EXSTYLE, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, WNDCLASSW, WM_CHAR, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOMOVE, SWP_NOSIZE, WNDCLASSW, WM_CAPTURECHANGED, WM_CHAR, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_core::{w, PCWSTR};
 
@@ -180,6 +180,10 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             WM_LBUTTONUP => {
                 app.on_mouse_up();
+                return LRESULT(0);
+            }
+            WM_CAPTURECHANGED => {
+                app.on_capture_lost();
                 return LRESULT(0);
             }
             WM_MOUSEWHEEL => {

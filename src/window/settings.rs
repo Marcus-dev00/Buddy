@@ -7,16 +7,18 @@ use windows::UI::Composition::{
     CompositionBitmapInterpolationMode, CompositionColorBrush, CompositionDrawingSurface,
     CompositionStretch, ContainerVisual,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, RegisterClassW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    IDC_ARROW, LoadCursorW, SW_SHOW, WM_DESTROY, WM_LBUTTONDOWN, WNDCLASSW, WS_CAPTION,
-    WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic,
+    LoadCursorW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW,
+    WS_CAPTION, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 use windows_core::{w, Interface, PCWSTR};
 use windows_numerics::Vector2;
@@ -38,6 +40,7 @@ struct SettingsCtx {
     scale: f32,
     cfg: Config,
     slider_rect: RectF,
+    dragging_opacity: bool,
     backup_note: bool,
 }
 
@@ -60,10 +63,20 @@ impl SettingsWindow {
     ) -> windows_core::Result<Self> {
         let m = primary_monitor_metrics();
         let scale = m.scale();
-        let w_px = (WIN_W_DIP * scale).round() as i32;
-        let h_px = (WIN_H_DIP * scale).round() as i32;
-        let x = m.origin_x + (m.width_px - w_px) / 2;
-        let y = m.origin_y + 120;
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let ex_style = WS_EX_NOREDIRECTIONBITMAP;
+        let mut wr = RECT {
+            left: 0,
+            top: 0,
+            right: (WIN_W_DIP * scale).round() as i32,
+            bottom: (WIN_H_DIP * scale).round() as i32,
+        };
+        let _ = unsafe { AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, m.dpi) };
+        let outer_w = wr.right - wr.left;
+        let outer_h = wr.bottom - wr.top;
+        let min_y = m.work_y + (64.0 * scale).round() as i32;
+        let x = m.work_x + ((m.work_w - outer_w) / 2).max(0);
+        let y = (m.work_y + (m.work_h - outer_h) / 2).max(min_y);
 
         let hwnd = unsafe {
             let hinst = GetModuleHandleW(None)?;
@@ -82,14 +95,14 @@ impl SettingsWindow {
             title_w.push(0);
 
             CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP,
+                ex_style,
                 CLASS_NAME,
                 PCWSTR(title_w.as_ptr()),
-                WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                style,
                 x,
                 y,
-                w_px,
-                h_px,
+                outer_w,
+                outer_h,
                 None,
                 None,
                 Some(hinst.into()),
@@ -107,8 +120,29 @@ impl SettingsWindow {
             );
         }
 
-        let actual_dpi = unsafe { GetDpiForWindow(hwnd).max(96) } as f32;
-        let actual_scale = actual_dpi / 96.0;
+        let actual_dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+        let actual_scale = actual_dpi as f32 / 96.0;
+        if actual_dpi != m.dpi {
+            let mut rwr = RECT {
+                left: 0,
+                top: 0,
+                right: (WIN_W_DIP * actual_scale).round() as i32,
+                bottom: (WIN_H_DIP * actual_scale).round() as i32,
+            };
+            let _ =
+                unsafe { AdjustWindowRectExForDpi(&mut rwr, style, false, ex_style, actual_dpi) };
+            let rw = rwr.right - rwr.left;
+            let rh = rwr.bottom - rwr.top;
+            let r_min_y = m.work_y + (64.0 * actual_scale).round() as i32;
+            let rx = m.work_x + ((m.work_w - rw) / 2).max(0);
+            let ry = (m.work_y + (m.work_h - rh) / 2).max(r_min_y);
+            let _ = unsafe { SetWindowPos(hwnd, None, rx, ry, rw, rh, SWP_NOZORDER) };
+        }
+
+        let mut cr = RECT::default();
+        let _ = unsafe { GetClientRect(hwnd, &mut cr) };
+        let surf_w = (cr.right - cr.left).max(1) as f32;
+        let surf_h = (cr.bottom - cr.top).max(1) as f32;
 
         let c = &device.compositor;
         let interop: ICompositorDesktopInterop = c.cast()?;
@@ -122,9 +156,9 @@ impl SettingsWindow {
         bg_vis.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         bg_vis.SetBrush(&bg_brush)?;
 
-        let surface = device.create_surface(WIN_W_DIP * actual_scale, WIN_H_DIP * actual_scale)?;
+        let surface = device.create_surface(surf_w, surf_h)?;
         let content_brush = c.CreateSurfaceBrushWithSurface(&surface)?;
-        content_brush.SetStretch(CompositionStretch::Fill)?;
+        content_brush.SetStretch(CompositionStretch::None)?;
         content_brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
         let content_vis = c.CreateSpriteVisual()?;
         content_vis.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
@@ -140,6 +174,7 @@ impl SettingsWindow {
             scale: actual_scale,
             cfg,
             slider_rect: RectF::new(0.0, 0.0, 0.0, 0.0),
+            dragging_opacity: false,
             backup_note: false,
         });
         unsafe {
@@ -165,6 +200,9 @@ impl SettingsWindow {
 
     pub fn bring_to_front(&self) {
         unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
             let _ = SetForegroundWindow(self.hwnd);
         }
     }
@@ -194,7 +232,7 @@ impl SettingsWindow {
             let mut p = Painter::new(dc, dwrite, self.scale);
             let s = i18n::strings(cfg.language);
             let x = 22.0;
-            let w = WIN_W_DIP - 56.0;
+            let w = WIN_W_DIP - 44.0;
             let mut y = 16.0;
 
             p.text(
@@ -390,10 +428,18 @@ unsafe extern "system" fn settings_wnd_proc(
                 let y = y_px / ctx.scale;
 
                 if ctx.slider_rect.contains(x, y) && ctx.slider_rect.w > 1.0 {
+                    ctx.dragging_opacity = true;
+                    unsafe {
+                        SetCapture(hwnd);
+                    }
                     let frac = ((x - ctx.slider_rect.x) / ctx.slider_rect.w).clamp(0.0, 1.0);
-                    let mut next = ctx.cfg.clone();
-                    next.opacity = (40.0 + frac * 60.0).round() as u8;
-                    ctx.bus.send_cmd(AppCommand::ApplyConfig(next));
+                    let opacity = (40.0 + frac * 60.0).round() as u8;
+                    if opacity != ctx.cfg.opacity {
+                        let mut next = ctx.cfg.clone();
+                        next.opacity = opacity;
+                        ctx.cfg.opacity = opacity;
+                        ctx.bus.send_cmd(AppCommand::ApplyConfig(next));
+                    }
                     return LRESULT(0);
                 }
 
@@ -436,6 +482,32 @@ unsafe extern "system" fn settings_wnd_proc(
                     }
                     return LRESULT(0);
                 }
+            }
+            WM_MOUSEMOVE => {
+                if ctx.dragging_opacity && ctx.slider_rect.w > 1.0 {
+                    let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let x = x_px / ctx.scale;
+                    let frac = ((x - ctx.slider_rect.x) / ctx.slider_rect.w).clamp(0.0, 1.0);
+                    let opacity = (40.0 + frac * 60.0).round() as u8;
+                    if opacity != ctx.cfg.opacity {
+                        let mut next = ctx.cfg.clone();
+                        next.opacity = opacity;
+                        ctx.cfg.opacity = opacity;
+                        ctx.bus.send_cmd(AppCommand::ApplyConfig(next));
+                    }
+                    return LRESULT(0);
+                }
+            }
+            WM_LBUTTONUP => {
+                if ctx.dragging_opacity {
+                    ctx.dragging_opacity = false;
+                    let _ = unsafe { ReleaseCapture() };
+                    return LRESULT(0);
+                }
+            }
+            WM_CAPTURECHANGED => {
+                ctx.dragging_opacity = false;
+                return LRESULT(0);
             }
             WM_DESTROY => {
                 ctx.bus.send(AppEvent::SettingsClosed);
