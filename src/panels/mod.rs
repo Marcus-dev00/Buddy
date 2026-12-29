@@ -522,27 +522,12 @@ fn draw_tool_pill(
         let wave_col = data.album_color.unwrap_or(pure_white);
         let luminous_wave = lerp_rgba(wave_col, pure_white, 0.25);
 
-        // Soft bounded album glow clipped cleanly inside the enlarged 420×52 pill.
-        p.push_clip(r);
-        let cov = RectF::new(r.x + 12.0, cy - 19.0, 38.0, 38.0);
-        if data.music.cover.is_some() {
-            p.radial_soft_glow(
-                cov.x + cov.w * 0.5,
-                cov.y + cov.h * 0.5,
-                25.0,
-                25.0,
-                wave_col.with_alpha(0.28),
-            );
-        }
-        p.pop_clip();
-
-        // Left: enlarged 38×38 rounded album cover with crisp 1px glass rim.
+        // Left: enlarged 38×38 rounded album cover (14px margin matching the right equalizer).
+        let cov = RectF::new(r.x + 14.0, cy - 19.0, 38.0, 38.0);
         if let Some(bm) = &data.music.cover {
             p.draw_rounded_bgra_bitmap(cov, 10.0, bm.width, bm.height, &bm.bgra);
-            p.stroke_round_rect(cov, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.14));
         } else {
             p.fill_round_rect(cov, 10.0, Rgba::rgba8(255, 255, 255, 0.12));
-            p.stroke_round_rect(cov, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.14));
             p.fluent_icon(cov, icons::MUSIC, 16.0, pure_white);
         }
 
@@ -558,7 +543,7 @@ fn draw_tool_pill(
             .and_then(|i| data.lyrics.get(i))
             .map(|l| l.text.as_str());
         let fallback_txt = lyric.unwrap_or(data.music.title.as_str());
-        let text_r = RectF::new(r.x + 58.0, r.y + 4.0, r.w - 108.0, r.h - 8.0);
+        let text_r = RectF::new(r.x + 60.0, r.y + 4.0, r.w - 110.0, r.h - 8.0);
         draw_rolling_text(
             p,
             text_r,
