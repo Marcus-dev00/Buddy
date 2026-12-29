@@ -202,6 +202,9 @@ pub struct IslandVisual {
     tab_pill_visual: SpriteVisual,
     tab_pill_geom: CompositionRoundedRectangleGeometry,
     tab_pill_brush: CompositionColorBrush,
+    sub_pill_visual: SpriteVisual,
+    sub_pill_geom: CompositionRoundedRectangleGeometry,
+    sub_pill_brush: CompositionColorBrush,
     content_visual: SpriteVisual,
     content_brush: CompositionSurfaceBrush,
     pub surface: CompositionDrawingSurface,
@@ -223,6 +226,7 @@ pub struct IslandVisual {
     surface_h_dip: f32,
     last_eyes_visible: bool,
     last_tab_rect: Option<RectF>,
+    last_sub_rect: Option<RectF>,
 }
 
 impl IslandVisual {
@@ -278,6 +282,16 @@ impl IslandVisual {
         tab_pill_visual.SetClip(&tab_pill_clip)?;
         tab_pill_visual.SetBrush(&tab_pill_brush)?;
         tab_pill_visual.SetIsVisible(false)?;
+
+        // GPU-sliding secondary pill (Settings `常规/AI 模型` & Shelf `复制拖出/移动拖出`)
+        let sub_pill_geom = c.CreateRoundedRectangleGeometry()?;
+        let sub_pill_clip = c.CreateGeometricClip()?;
+        sub_pill_clip.SetGeometry(&sub_pill_geom)?;
+        let sub_pill_brush = c.CreateColorBrush()?;
+        let sub_pill_visual = c.CreateSpriteVisual()?;
+        sub_pill_visual.SetClip(&sub_pill_clip)?;
+        sub_pill_visual.SetBrush(&sub_pill_brush)?;
+        sub_pill_visual.SetIsVisible(false)?;
 
         // Direct2D content surface (always stays at canvas Offset = (0,0), exact 1:1 pixels!)
         let surface = device.create_surface(root_sz.X, root_sz.Y)?;
@@ -346,6 +360,7 @@ impl IslandVisual {
         shell_children.InsertAtTop(&backdrop)?;
         shell_children.InsertAtTop(&tint_visual)?;
         shell_children.InsertAtTop(&tab_pill_visual)?;
+        shell_children.InsertAtTop(&sub_pill_visual)?;
         shell_children.InsertAtTop(&content_visual)?;
         shell_children.InsertAtTop(&eyes_layer)?;
         shell_children.InsertAtTop(&border_visual)?;
@@ -364,6 +379,9 @@ impl IslandVisual {
             tab_pill_visual,
             tab_pill_geom,
             tab_pill_brush,
+            sub_pill_visual,
+            sub_pill_geom,
+            sub_pill_brush,
             content_visual,
             content_brush,
             surface,
@@ -382,6 +400,7 @@ impl IslandVisual {
             surface_h_dip: canvas_h_dip,
             last_eyes_visible: false,
             last_tab_rect: None,
+            last_sub_rect: None,
         };
         vis.apply_theme(device, theme, IslandMode::Collapsed)?;
         vis.set_shape_immediate(device, initial_shape, scale)?;
@@ -466,6 +485,8 @@ impl IslandVisual {
         self.border_brush
             .SetColor(to_winrt_color(theme.border_bottom))?;
         self.tab_pill_brush
+            .SetColor(to_winrt_color(theme.pill_active))?;
+        self.sub_pill_brush
             .SetColor(to_winrt_color(theme.pill_active))?;
         Ok(())
     }
@@ -708,6 +729,92 @@ impl IslandVisual {
         self.tab_pill_visual.StartAnimation(h!("Offset"), &off_anim)?;
         self.tab_pill_visual.StartAnimation(h!("Size"), &sz_anim)?;
         self.tab_pill_geom.StartAnimation(h!("Size"), &sz_anim)?;
+        Ok(())
+    }
+
+    /// Shows/hides and 180Hz-GPU-glides the secondary pill (Settings sub-tabs & Shelf Copy/Move).
+    pub fn set_sub_pill(
+        &mut self,
+        device: &RenderDevice,
+        visible: bool,
+        to_r: RectF,
+        scale: f32,
+        profile: MotionProfile,
+        animate: bool,
+    ) -> Result<()> {
+        self.sub_pill_visual.SetIsVisible(visible)?;
+        if !visible {
+            self.last_sub_rect = None;
+            return Ok(());
+        }
+
+        let prev_r = self.last_sub_rect.unwrap_or(to_r);
+        self.last_sub_rect = Some(to_r);
+        let c = &device.compositor;
+        let rad = to_r.h * 0.5 * scale;
+
+        let end_off = Vector3 {
+            X: to_r.x * scale,
+            Y: to_r.y * scale,
+            Z: 0.0,
+        };
+        let end_sz = Vector2 {
+            X: to_r.w * scale,
+            Y: to_r.h * scale,
+        };
+
+        if !animate
+            || profile == MotionProfile::Reduced
+            || ((prev_r.x - to_r.x).abs() < 0.5 && (prev_r.w - to_r.w).abs() < 0.5)
+        {
+            let _ = self.sub_pill_visual.StopAnimation(h!("Offset"));
+            let _ = self.sub_pill_visual.StopAnimation(h!("Size"));
+            let _ = self.sub_pill_geom.StopAnimation(h!("Size"));
+            self.sub_pill_visual.SetOffset(end_off)?;
+            self.sub_pill_visual.SetSize(end_sz)?;
+            self.sub_pill_geom.SetSize(end_sz)?;
+            self.sub_pill_geom
+                .SetCornerRadius(Vector2 { X: rad, Y: rad })?;
+            return Ok(());
+        }
+
+        let (dur_ms, samples) = sample_tab_pill_keyframes(prev_r.x, to_r.x, to_r.w, profile);
+        let lin = c.CreateLinearEasingFunction()?;
+        let dur = ts_ms(dur_ms);
+        let off_anim = c.CreateVector3KeyFrameAnimation()?;
+        let sz_anim = c.CreateVector2KeyFrameAnimation()?;
+        off_anim.SetDuration(dur)?;
+        sz_anim.SetDuration(dur)?;
+
+        for &(t, x, w) in &samples {
+            off_anim.InsertKeyFrameWithEasingFunction(
+                t,
+                Vector3 {
+                    X: x * scale,
+                    Y: to_r.y * scale,
+                    Z: 0.0,
+                },
+                &lin,
+            )?;
+            sz_anim.InsertKeyFrameWithEasingFunction(
+                t,
+                Vector2 {
+                    X: w * scale,
+                    Y: to_r.h * scale,
+                },
+                &lin,
+            )?;
+        }
+
+        self.sub_pill_geom
+            .SetCornerRadius(Vector2 { X: rad, Y: rad })?;
+        self.sub_pill_visual.SetOffset(end_off)?;
+        self.sub_pill_visual.SetSize(end_sz)?;
+        self.sub_pill_geom.SetSize(end_sz)?;
+
+        self.sub_pill_visual.StartAnimation(h!("Offset"), &off_anim)?;
+        self.sub_pill_visual.StartAnimation(h!("Size"), &sz_anim)?;
+        self.sub_pill_geom.StartAnimation(h!("Size"), &sz_anim)?;
         Ok(())
     }
 

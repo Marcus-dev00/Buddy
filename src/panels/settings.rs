@@ -57,11 +57,8 @@ pub struct InlineSettingsState {
     pub focused_ai: Option<SettingsAiField>,
     pub ai_status: Option<(bool, String)>,
     pub ai_testing: bool,
-    // Spring animation states (on-demand 16ms timer, killed immediately when settled!)
+    // Spring animation states (on-demand 10ms timer for controls/scroll ONLY — sub-tab pill runs 180Hz on GPU!)
     anim_initialized: bool,
-    pub subtab_spring: Spring,
-    pub tab_enter: Spring,
-    pub tab_enter_dir: f32,
     pub seg_springs: [Spring; 7],
     pub toggle_springs: [Spring; 13],
 }
@@ -82,9 +79,6 @@ impl Default for InlineSettingsState {
             ai_status: None,
             ai_testing: false,
             anim_initialized: false,
-            subtab_spring: Spring::new(0.0),
-            tab_enter: Spring::new(1.0),
-            tab_enter_dir: 0.0,
             seg_springs: [Spring::new(0.0); 7],
             toggle_springs: [Spring::new(0.0); 13],
         }
@@ -148,10 +142,6 @@ impl InlineSettingsState {
     }
 
     pub fn sync_anim_targets(&mut self, cfg: &Config, snap: bool) {
-        self.subtab_spring.set_target(match self.tab {
-            SettingsTab::General => 0.0,
-            SettingsTab::Ai => 1.0,
-        });
         let segs = Self::config_seg_targets(cfg);
         for (sp, t) in self.seg_springs.iter_mut().zip(segs) {
             sp.set_target(t);
@@ -161,53 +151,14 @@ impl InlineSettingsState {
             sp.set_target(t);
         }
         if snap || !self.anim_initialized {
-            self.subtab_spring.snap();
             for sp in &mut self.seg_springs {
                 sp.snap();
             }
             for sp in &mut self.toggle_springs {
                 sp.snap();
             }
-            self.tab_enter.target = 1.0;
-            self.tab_enter.snap();
             self.scroll_target = self.scroll.offset;
             self.anim_initialized = true;
-        }
-    }
-
-    pub fn trigger_open_fade(&mut self, profile: MotionProfile) {
-        self.tab_enter_dir = 0.0;
-        if profile == MotionProfile::Reduced {
-            self.tab_enter = Spring::new(1.0);
-        } else {
-            self.tab_enter = Spring {
-                pos: 0.0,
-                vel: 0.0,
-                target: 1.0,
-            };
-        }
-    }
-
-    pub fn trigger_tab_switch(&mut self, next: SettingsTab, profile: MotionProfile) {
-        let dir = if next == SettingsTab::Ai { 1.0 } else { -1.0 };
-        self.tab = next;
-        self.subtab_spring.set_target(if next == SettingsTab::Ai {
-            1.0
-        } else {
-            0.0
-        });
-        self.tab_enter_dir = dir;
-        self.scroll.offset = 0.0;
-        self.scroll_target = 0.0;
-        if profile == MotionProfile::Reduced {
-            self.subtab_spring.snap();
-            self.tab_enter = Spring::new(1.0);
-        } else {
-            self.tab_enter = Spring {
-                pos: 0.0,
-                vel: 0.0,
-                target: 1.0,
-            };
         }
     }
 
@@ -219,17 +170,13 @@ impl InlineSettingsState {
     }
 
     pub fn is_animating(&self) -> bool {
-        !self.subtab_spring.is_settled(0.002)
-            || !self.tab_enter.is_settled(0.003)
-            || self.seg_springs.iter().any(|s| !s.is_settled(0.002))
+        self.seg_springs.iter().any(|s| !s.is_settled(0.002))
             || self.toggle_springs.iter().any(|s| !s.is_settled(0.003))
             || (self.scroll.offset - self.scroll_target).abs() > 0.35
     }
 
     pub fn step_animations(&mut self, dt: f32, profile: MotionProfile) {
         if profile == MotionProfile::Reduced {
-            self.subtab_spring.snap();
-            self.tab_enter.snap();
             for sp in &mut self.seg_springs {
                 sp.snap();
             }
@@ -250,16 +197,6 @@ impl InlineSettingsState {
         } else {
             0.96
         };
-
-        self.subtab_spring.step(dt, omega, zeta);
-        if self.subtab_spring.is_settled(0.002) {
-            self.subtab_spring.snap();
-        }
-
-        self.tab_enter.step(dt, 22.0, 0.86);
-        if self.tab_enter.is_settled(0.003) {
-            self.tab_enter.snap();
-        }
 
         for sp in &mut self.seg_springs {
             sp.step(dt, omega, zeta);
@@ -429,45 +366,33 @@ pub fn draw_settings_panel(
     let white = Rgba::rgba8(245, 245, 247, 0.96);
     let obsidian = Rgba::rgba8(10, 11, 14, 0.96);
 
-    // Top sub-tab bar (常规 / AI 模型) with spring-sliding active pill
+    // Top sub-tab bar (常规 / AI 模型) — active pill glides at 180Hz on GPU `sub_pill_visual`!
     let top_y = area.y + 2.0;
-    let w0 = (p.measure_text_width(s.settings_tab_general, 11.5, 550) + 26.0).max(62.0);
-    let w1 = (p.measure_text_width(s.settings_tab_ai, 11.5, 550) + 26.0).max(68.0);
-    let r0 = RectF::new(area.x + 2.0, top_y + 2.0, w0, 24.0);
-    let r1 = RectF::new(r0.x + r0.w + 4.0, top_y + 2.0, w1, 24.0);
+    let r0 = RectF::new(area.x + 2.0, top_y + 2.0, 76.0, 24.0);
+    let r1 = RectF::new(area.x + 82.0, top_y + 2.0, 84.0, 24.0);
 
-    // Shared recessed pill track behind both sub-tabs
-    let track_r = RectF::new(area.x, top_y, (r1.x + r1.w) - area.x + 2.0, 28.0);
-    p.fill_round_rect(track_r, 14.0, theme.surface_elevated);
+    // Hollow outline so the GPU `sub_pill_visual` behind `content_visual` shines through cleanly
+    let track_r = RectF::new(area.x, top_y, 168.0, 28.0);
+    p.stroke_round_rect(track_r, 14.0, 1.0, theme.border);
 
-    // Smoothly sliding active sub-tab pill (clamped softly so bouncy overshoot stays tasteful)
-    let sub_t = st.subtab_spring.pos.clamp(-0.08, 1.08);
-    let pill_x = lerp_f32(r0.x, r1.x, sub_t);
-    let pill_w = lerp_f32(r0.w, r1.w, sub_t).max(20.0);
-    p.fill_round_rect(
-        RectF::new(pill_x, r0.y, pill_w, r0.h),
-        12.0,
-        Rgba::rgba8(255, 255, 255, 0.16),
-    );
-
-    for (r, label, idx, act) in [
-        (r0, s.settings_tab_general, 0.0f32, Action::SetSettingsTab(0)),
-        (r1, s.settings_tab_ai, 1.0f32, Action::SetSettingsTab(1)),
+    for (r, label, tab, act) in [
+        (r0, s.settings_tab_general, SettingsTab::General, Action::SetSettingsTab(0)),
+        (r1, s.settings_tab_ai, SettingsTab::Ai, Action::SetSettingsTab(1)),
     ] {
-        let active_w = (1.0 - (st.subtab_spring.pos - idx).abs()).clamp(0.0, 1.0);
+        let active = st.tab == tab;
         let hov = p.is_hovered(act);
-        let base = if hov {
-            Rgba::rgba8(245, 245, 247, 0.80)
-        } else {
-            theme.text_muted
-        };
-        let fg = lerp_rgba(base, white, active_w);
         p.text(
             r,
             label,
             11.5,
-            if active_w > 0.5 { 600 } else { 500 },
-            fg,
+            if active { 600 } else { 500 },
+            if active {
+                white
+            } else if hov {
+                theme.text_secondary
+            } else {
+                theme.text_muted
+            },
             TextAlign::Center,
         );
         p.hit(r, act);
@@ -478,7 +403,7 @@ pub fn draw_settings_panel(
     p.pill_button(
         back_r,
         s.settings_back,
-        Rgba::rgba8(255, 255, 255, 0.06),
+        theme.surface_elevated,
         theme.text_secondary,
         None,
         Action::CloseSettings,
@@ -486,15 +411,12 @@ pub fn draw_settings_panel(
 
     // Scrollable body viewport (right 8px lane reserved for subtle scrollbar thumb)
     let list_r = RectF::new(area.x, area.y + 38.0, area.w - 8.0, (area.h - 40.0).max(40.0));
-    let enter_alpha = st.tab_enter.pos.clamp(0.0, 1.0);
-    let slide_dx = (1.0 - st.tab_enter.pos) * st.tab_enter_dir * 26.0;
-    let x = list_r.x + slide_dx;
+    let x = list_r.x;
     let w = list_r.w;
     let start_y = list_r.y - st.scroll.offset;
     let mut y = start_y;
 
     p.push_clip(list_r);
-    p.set_alpha(enter_alpha);
 
     match st.tab {
         SettingsTab::General => {
@@ -964,7 +886,6 @@ pub fn draw_settings_panel(
         }
     }
 
-    p.set_alpha(1.0);
     p.pop_clip();
 
     let total_h = (y - start_y).max(0.0);
@@ -1010,23 +931,21 @@ mod tests {
     }
 
     #[test]
-    fn settings_springs_converge_and_settle_on_tab_switch() {
+    fn settings_scroll_and_control_springs_converge() {
         let cfg = Config::default();
         let mut st = InlineSettingsState::default();
+        st.scroll.content_h = 600.0;
+        st.scroll.view_h = 300.0;
         st.sync_anim_targets(&cfg, true);
         assert!(!st.is_animating());
 
-        st.trigger_tab_switch(SettingsTab::Ai, MotionProfile::Bouncy);
+        st.wheel_smooth(-120.0, MotionProfile::Bouncy);
         assert!(st.is_animating());
-        assert_eq!(st.tab_enter.pos, 0.0);
-        assert_eq!(st.tab_enter_dir, 1.0);
-
         for _ in 0..80 {
             st.step_animations(1.0 / 60.0, MotionProfile::Bouncy);
         }
         assert!(!st.is_animating());
-        assert_eq!(st.subtab_spring.pos, 1.0);
-        assert_eq!(st.tab_enter.pos, 1.0);
+        assert_eq!(st.scroll.offset, 120.0);
     }
 
     #[test]

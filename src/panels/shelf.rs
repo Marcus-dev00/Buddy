@@ -33,39 +33,36 @@ pub fn draw_shelf_panel(
     let white = Rgba::rgba8(245, 245, 247, 0.96);
     let transparent = Rgba::rgba8(0, 0, 0, 0.0);
 
-    // Subtle inline toolbar
-    let seg = RectF::new(area.x, area.y + 2.0, 118.0, 24.0);
-    p.fill_round_rect(seg, 12.0, Rgba::rgba8(255, 255, 255, 0.06));
-    let copy_r = RectF::new(seg.x + 2.0, seg.y + 2.0, seg.w * 0.5 - 3.0, seg.h - 4.0);
-    let move_r = RectF::new(seg.x + seg.w * 0.5 + 1.0, seg.y + 2.0, seg.w * 0.5 - 3.0, seg.h - 4.0);
-    p.pill_button(
-        copy_r,
-        s.shelf_copy,
-        if !cfg.shelf_move_mode {
-            Rgba::rgba8(255, 255, 255, 0.16)
-        } else {
-            transparent
-        },
-        if !cfg.shelf_move_mode { white } else { theme.text_muted },
-        None,
-        Action::SetShelfMoveMode(false),
-    );
-    p.pill_button(
-        move_r,
-        s.shelf_move,
-        if cfg.shelf_move_mode {
-            Rgba::rgba8(255, 255, 255, 0.16)
-        } else {
-            transparent
-        },
-        if cfg.shelf_move_mode { white } else { theme.text_muted },
-        None,
-        Action::SetShelfMoveMode(true),
-    );
+    // Subtle inline toolbar — active pill glides at 180Hz on GPU `sub_pill_visual`!
+    let seg = RectF::new(area.x, area.y + 2.0, 148.0, 28.0);
+    p.stroke_round_rect(seg, 14.0, 1.0, theme.border);
+    let copy_r = RectF::new(seg.x + 2.0, seg.y + 2.0, 70.0, 24.0);
+    let move_r = RectF::new(seg.x + 76.0, seg.y + 2.0, 70.0, 24.0);
+    for (r, label, active, act) in [
+        (copy_r, s.shelf_copy, !cfg.shelf_move_mode, Action::SetShelfMoveMode(false)),
+        (move_r, s.shelf_move, cfg.shelf_move_mode, Action::SetShelfMoveMode(true)),
+    ] {
+        let hov = p.is_hovered(act);
+        p.text(
+            r,
+            label,
+            11.0,
+            if active { 600 } else { 500 },
+            if active {
+                white
+            } else if hov {
+                theme.text_secondary
+            } else {
+                theme.text_muted
+            },
+            TextAlign::Center,
+        );
+        p.hit(r, act);
+    }
 
     if !items.is_empty() {
         p.pill_button(
-            RectF::new(area.x + area.w - 114.0, area.y + 2.0, 62.0, 24.0),
+            RectF::new(area.x + area.w - 114.0, area.y + 4.0, 62.0, 24.0),
             s.shelf_drag_all,
             transparent,
             theme.text_secondary,
@@ -73,7 +70,7 @@ pub fn draw_shelf_panel(
             Action::ShelfDragAll,
         );
         p.pill_button(
-            RectF::new(area.x + area.w - 48.0, area.y + 2.0, 48.0, 24.0),
+            RectF::new(area.x + area.w - 48.0, area.y + 4.0, 48.0, 24.0),
             s.shelf_clear,
             transparent,
             theme.text_muted,
@@ -82,7 +79,7 @@ pub fn draw_shelf_panel(
         );
     }
 
-    let tray_r = RectF::new(area.x, area.y + 36.0, area.w, area.h - 40.0);
+    let tray_r = RectF::new(area.x, area.y + 38.0, area.w, area.h - 42.0);
     if items.is_empty() {
         p.fill_round_rect(tray_r, 16.0, Rgba::rgba8(255, 255, 255, 0.03));
         p.stroke_round_rect_dashed(tray_r, 16.0, 1.2, Rgba::rgba8(255, 255, 255, 0.16));

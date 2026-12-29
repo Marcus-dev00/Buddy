@@ -38,8 +38,8 @@ use crate::music::{
 };
 use crate::osd::{start_osd_watcher, OsdKind};
 use crate::panels::{
-    draw_island, tab_pill_canvas_rect, IslandRenderData, IslandUiState, SettingsAiField,
-    SettingsTab,
+    draw_island, settings_sub_pill_canvas_rect, shelf_mode_pill_canvas_rect,
+    tab_pill_canvas_rect, IslandRenderData, IslandUiState, SettingsAiField, SettingsTab,
 };
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
@@ -409,13 +409,38 @@ impl App {
             self.ui_anim_timer_on = true;
             self.last_ui_anim_tick = Instant::now();
             unsafe {
-                let _ = SetTimer(Some(self.hwnd), TIMER_UI_ANIM, 16, None);
+                let _ = SetTimer(Some(self.hwnd), TIMER_UI_ANIM, 10, None);
             }
         } else if !want && self.ui_anim_timer_on {
             self.ui_anim_timer_on = false;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_UI_ANIM);
             }
+        }
+    }
+
+    fn sync_sub_pill(&mut self, animate: bool) {
+        let shape = self.current_shape();
+        let scale = self.metrics.scale();
+        if self.mode == IslandMode::Expanded && self.ui.settings.open {
+            let r = settings_sub_pill_canvas_rect(shape, self.ui.settings.tab);
+            let _ = self
+                .visual
+                .set_sub_pill(&self.device, true, r, scale, self.cfg.motion, animate);
+        } else if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Shelf {
+            let r = shelf_mode_pill_canvas_rect(shape, self.cfg.shelf_move_mode);
+            let _ = self
+                .visual
+                .set_sub_pill(&self.device, true, r, scale, self.cfg.motion, animate);
+        } else {
+            let _ = self.visual.set_sub_pill(
+                &self.device,
+                false,
+                RectF::default(),
+                scale,
+                self.cfg.motion,
+                false,
+            );
         }
     }
 
@@ -695,6 +720,7 @@ impl App {
             self.cfg.motion,
             false,
         );
+        self.sync_sub_pill(false);
         self.redraw();
         let _ = self.visual.animate_to_shape(
             &self.device,
@@ -945,6 +971,7 @@ impl App {
                     self.cfg.motion,
                     !was_settings,
                 );
+                self.sync_sub_pill(false);
                 if tab == PanelId::Controls {
                     self.controls_svc.send(ControlsAction::Refresh);
                 } else if tab == PanelId::Memory {
@@ -1043,12 +1070,15 @@ impl App {
                     SettingsTab::General
                 };
                 if self.ui.settings.tab != next {
-                    self.ui.settings.trigger_tab_switch(next, self.cfg.motion);
+                    self.ui.settings.tab = next;
+                    self.ui.settings.scroll.offset = 0.0;
+                    self.ui.settings.scroll_target = 0.0;
                     self.ui.settings.focused_ai = None;
                     if next == SettingsTab::Ai {
                         self.ui.settings.sync_ai_fields(&self.cfg.ai);
                     }
                     self.sync_ui_anim_timer();
+                    self.sync_sub_pill(true);
                     self.redraw();
                     let _ = self.visual.animate_to_shape(
                         &self.device,
@@ -1439,9 +1469,12 @@ impl App {
 
             // Shelf
             Action::SetShelfMoveMode(move_mode) => {
-                let mut next = self.cfg.clone();
-                next.shelf_move_mode = move_mode;
-                self.apply_config(next);
+                if self.cfg.shelf_move_mode != move_mode {
+                    let mut next = self.cfg.clone();
+                    next.shelf_move_mode = move_mode;
+                    self.apply_config(next);
+                    self.sync_sub_pill(true);
+                }
             }
             Action::ShelfItemPress(idx) => {
                 if let Some(it) = self.shelf.items.get(idx) {
@@ -1511,6 +1544,7 @@ impl App {
                         self.cfg.motion,
                         true,
                     );
+                    self.sync_sub_pill(false);
                     let _ = self.visual.animate_to_shape(
                         &self.device,
                         shape,
@@ -1855,6 +1889,7 @@ impl App {
                             self.cfg.motion,
                             true,
                         );
+                        self.sync_sub_pill(false);
                         let _ = self.visual.animate_to_shape(
                             &self.device,
                             shape,
@@ -1876,6 +1911,7 @@ impl App {
                     if self.mode != IslandMode::Expanded {
                         self.set_mode(IslandMode::Expanded, true);
                     } else {
+                        self.sync_sub_pill(false);
                         self.redraw();
                     }
                 }
@@ -2131,16 +2167,15 @@ impl App {
 
     fn open_settings(&mut self, tab: SettingsTab) {
         let was_open = self.ui.settings.open;
+        let prev_tab = self.ui.settings.tab;
         if !was_open {
             self.ui.settings.sync_ai_fields(&self.cfg.ai);
             self.ui.settings.tab = tab;
             self.ui.settings.sync_anim_targets(&self.cfg, true);
-            self.ui.settings.trigger_open_fade(self.cfg.motion);
-        } else if self.ui.settings.tab != tab {
-            self.ui.settings.trigger_tab_switch(tab, self.cfg.motion);
+        } else {
+            self.ui.settings.tab = tab;
         }
         self.ui.settings.open = true;
-        self.ui.settings.tab = tab;
         self.ui.settings.scroll.offset = 0.0;
         self.ui.settings.scroll_target = 0.0;
         self.ui.settings.backup_note = false;
@@ -2163,6 +2198,7 @@ impl App {
                 self.cfg.motion,
                 false,
             );
+            self.sync_sub_pill(was_open && prev_tab != tab);
             self.sync_ui_anim_timer();
             self.redraw();
             let _ = self.visual.animate_to_shape(
@@ -2198,6 +2234,7 @@ impl App {
             self.cfg.motion,
             false,
         );
+        self.sync_sub_pill(false);
         self.redraw();
         let _ = self.visual.animate_to_shape(
             &self.device,

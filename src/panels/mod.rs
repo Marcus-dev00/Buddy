@@ -47,6 +47,27 @@ pub fn tab_pill_canvas_rect(expanded_shape: IslandShape, tab_idx: usize) -> Rect
     )
 }
 
+/// Shared canvas DIP rect for the 180Hz GPU sliding pill in Settings (`常规 | AI 模型`).
+pub fn settings_sub_pill_canvas_rect(expanded_shape: IslandShape, tab: SettingsTab) -> RectF {
+    let cx = expanded_shape.rect.x + HEADER_PAD_X;
+    let cy = expanded_shape.rect.y + HEADER_TOP + HEADER_H + 8.0;
+    match tab {
+        SettingsTab::General => RectF::new(cx + 2.0, cy + 4.0, 76.0, 24.0),
+        SettingsTab::Ai => RectF::new(cx + 82.0, cy + 4.0, 84.0, 24.0),
+    }
+}
+
+/// Shared canvas DIP rect for the 180Hz GPU sliding pill in File Shelf (`复制拖出 | 移动拖出`).
+pub fn shelf_mode_pill_canvas_rect(expanded_shape: IslandShape, move_mode: bool) -> RectF {
+    let cx = expanded_shape.rect.x + HEADER_PAD_X;
+    let cy = expanded_shape.rect.y + HEADER_TOP + HEADER_H + 8.0;
+    if move_mode {
+        RectF::new(cx + 76.0, cy + 4.0, 70.0, 24.0)
+    } else {
+        RectF::new(cx + 2.0, cy + 4.0, 70.0, 24.0)
+    }
+}
+
 pub struct IslandUiState {
     pub active_tab: PanelId,
     pub hovered_action: Option<Action>,
