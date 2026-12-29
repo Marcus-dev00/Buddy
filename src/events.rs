@@ -31,6 +31,9 @@ pub enum AppCommand {
     ApplyConfig(Config),
     ExportBackup,
     OpenDataFolder,
+    StartSnip,
+    ToggleQuickSearch,
+    CloseQuickLook,
     Quit,
 }
 
@@ -48,6 +51,13 @@ pub enum AppEvent {
     Osd(OsdKind),
     DragHoverStart,
     FilesDropped(Vec<PathBuf>),
+    MemoryUpdated,
+    MemoryOcrDone { memory_id: Option<i64>, result: Result<String, String> },
+    QuickSearchClosed,
+    QuickSearchAskAi(String),
+    QuickLookTrigger(isize),
+    QuickLookToggle,
+    QuickLookClosed,
 }
 
 #[derive(Clone)]

@@ -7,11 +7,13 @@ mod music;
 mod shelf;
 
 use chrono::Local;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::config::{Config, IdleFace, Rgba, Theme};
 use crate::controls::ControlsSnapshot;
 use crate::i18n;
+use crate::memory::{BgraImage, MemoryFilter, MemoryItem};
 use crate::music::{active_lyric_index, LyricLine, MusicSnapshot};
 use crate::osd::OsdKind;
 use crate::presence::{IslandMode, IslandShape, RectF};
@@ -25,6 +27,8 @@ pub struct IslandUiState {
     pub active_tab: PanelId,
     pub ai_input: TextField,
     pub ai_attached_file: Option<PathBuf>,
+    pub memory_search: TextField,
+    pub memory_scroll: ScrollView,
     pub shelf_scroll: ScrollView,
     pub hover_dx: f32,
     pub hover_dy: f32,
@@ -44,6 +48,8 @@ impl Default for IslandUiState {
             active_tab: PanelId::Music,
             ai_input: TextField::default(),
             ai_attached_file: None,
+            memory_search: TextField::default(),
+            memory_scroll: ScrollView::default(),
             shelf_scroll: ScrollView::default(),
             hover_dx: 0.0,
             hover_dy: 0.0,
@@ -66,6 +72,9 @@ pub struct IslandRenderData<'a> {
     pub lyrics_loading: bool,
     pub controls: &'a ControlsSnapshot,
     pub shelf_items: &'a [ShelfItem],
+    pub memory_items: &'a [MemoryItem],
+    pub memory_filter: MemoryFilter,
+    pub memory_thumbs: &'a HashMap<i64, BgraImage>,
 }
 
 pub fn draw_island(
@@ -227,6 +236,36 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
                 theme.text_primary,
                 TextAlign::Left,
             );
+        }
+        OsdKind::Toast { title, subtitle } => {
+            p.fill_ellipse(r.x + 20.0, r.y + r.h * 0.5, 4.5, 4.5, theme.accent);
+            if subtitle.is_empty() {
+                p.text(
+                    RectF::new(r.x + 32.0, r.y, r.w - 46.0, r.h),
+                    title,
+                    12.0,
+                    600,
+                    theme.text_primary,
+                    TextAlign::Left,
+                );
+            } else {
+                p.text(
+                    RectF::new(r.x + 32.0, r.y + 4.0, r.w - 46.0, 18.0),
+                    title,
+                    11.5,
+                    600,
+                    theme.text_primary,
+                    TextAlign::Left,
+                );
+                p.text(
+                    RectF::new(r.x + 32.0, r.y + 21.0, r.w - 46.0, 16.0),
+                    subtitle,
+                    10.0,
+                    450,
+                    theme.text_secondary,
+                    TextAlign::Left,
+                );
+            }
         }
     }
 }
@@ -432,7 +471,23 @@ fn draw_expanded(
                 ui.ai_attached_file.as_deref(),
             );
         }
-        PanelId::Memory => memory::draw_memory_panel(p, content, cfg, theme),
+        PanelId::Memory => {
+            ui.memory_scroll.view_h = (content.h - 62.0).max(40.0);
+            let total_h = memory::draw_memory_panel(
+                p,
+                content,
+                cfg,
+                theme,
+                &ui.memory_search,
+                ui.caret_visible,
+                data.memory_filter,
+                data.memory_items,
+                data.memory_thumbs,
+                ui.memory_scroll.offset,
+            );
+            ui.memory_scroll.content_h = total_h;
+            ui.memory_scroll.offset = ui.memory_scroll.offset.min(ui.memory_scroll.max_offset());
+        }
         PanelId::Shelf => {
             ui.shelf_scroll.view_h = (content.h - 52.0).max(0.0);
             let total_h = shelf::draw_shelf_panel(
@@ -474,7 +529,7 @@ fn draw_expanded(
     );
     p.text(
         footer_r,
-        "M2 · Music / Controls / Shelf / OSD",
+        "M3 · Memory / Snip / Search / QuickLook",
         10.5,
         450,
         theme.text_muted,

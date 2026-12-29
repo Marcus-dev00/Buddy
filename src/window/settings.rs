@@ -31,7 +31,7 @@ use crate::render::device::{to_winrt_color, RenderDevice};
 use crate::ui::{Action, HitRegion, Painter, TextAlign};
 
 const WIN_W_DIP: f32 = 520.0;
-const WIN_H_DIP: f32 = 592.0;
+const WIN_H_DIP: f32 = 648.0;
 const CLASS_NAME: PCWSTR = w!("BuddySettingsWindowClass");
 
 struct SettingsCtx {
@@ -350,6 +350,8 @@ impl SettingsWindow {
                 (s.settings_closed_lyrics, cfg.closed_lyrics, Action::ToggleClosedLyrics),
                 (s.settings_music_rhythm, cfg.music_rhythm, Action::ToggleMusicRhythm),
                 (s.settings_osd_popups, cfg.osd_popups, Action::ToggleOsdPopups),
+                (s.settings_quick_search, cfg.quick_search_enabled, Action::ToggleQuickSearch),
+                (s.settings_quicklook, cfg.quicklook_enabled, Action::ToggleQuickLook),
                 (s.settings_autostart, cfg.autostart, Action::ToggleAutostart),
             ] {
                 p.toggle_row(
@@ -466,6 +468,12 @@ unsafe extern "system" fn settings_wnd_proc(
                         Action::ToggleClosedLyrics => next.closed_lyrics = !next.closed_lyrics,
                         Action::ToggleMusicRhythm => next.music_rhythm = !next.music_rhythm,
                         Action::ToggleOsdPopups => next.osd_popups = !next.osd_popups,
+                        Action::ToggleQuickSearch => {
+                            next.quick_search_enabled = !next.quick_search_enabled;
+                        }
+                        Action::ToggleQuickLook => {
+                            next.quicklook_enabled = !next.quicklook_enabled;
+                        }
                         Action::ToggleAutostart => next.autostart = !next.autostart,
                         Action::ExportBackup => {
                             ctx.bus.send_cmd(AppCommand::ExportBackup);

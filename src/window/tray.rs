@@ -20,6 +20,8 @@ const TRAY_UID: u32 = 1;
 
 const CMD_TOGGLE: usize = 1001;
 const CMD_FACE: usize = 1002;
+const CMD_SEARCH: usize = 1006;
+const CMD_SNIP: usize = 1007;
 const CMD_SETTINGS: usize = 1003;
 const CMD_DATA_DIR: usize = 1004;
 const CMD_QUIT: usize = 1005;
@@ -70,12 +72,16 @@ impl TrayIcon {
             let Ok(menu) = CreatePopupMenu() else { return };
             let toggle_txt = to_wide(if expanded { s.tray_close } else { s.tray_open });
             let face_txt = to_wide(s.tray_face_toggle);
+            let search_txt = to_wide(s.tray_search);
+            let snip_txt = to_wide(s.tray_snip);
             let set_txt = to_wide(s.tray_settings);
             let dir_txt = to_wide(s.tray_data_dir);
             let quit_txt = to_wide(s.tray_quit);
 
             let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE, PCWSTR(toggle_txt.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, CMD_FACE, PCWSTR(face_txt.as_ptr()));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_SEARCH, PCWSTR(search_txt.as_ptr()));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_SNIP, PCWSTR(snip_txt.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, PCWSTR(set_txt.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, CMD_DATA_DIR, PCWSTR(dir_txt.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, PCWSTR(quit_txt.as_ptr()));
@@ -99,6 +105,8 @@ impl TrayIcon {
             match picked.0 as usize {
                 CMD_TOGGLE => bus.send_cmd(AppCommand::ToggleIsland),
                 CMD_FACE => bus.send_cmd(AppCommand::ToggleIdleFace),
+                CMD_SEARCH => bus.send_cmd(AppCommand::ToggleQuickSearch),
+                CMD_SNIP => bus.send_cmd(AppCommand::StartSnip),
                 CMD_SETTINGS => bus.send_cmd(AppCommand::OpenSettings),
                 CMD_DATA_DIR => bus.send_cmd(AppCommand::OpenDataFolder),
                 CMD_QUIT => bus.send_cmd(AppCommand::Quit),

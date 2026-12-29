@@ -1,6 +1,7 @@
 //! Single UI-thread application controller coordinating state, timers, sensors, M2 services, and rendering.
 
 use chrono::{Local, Timelike};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -18,6 +19,13 @@ use windows_core::{w, PCWSTR};
 use crate::config::{self, AccentMode, Config, IdleFace, OpenTrigger, Theme};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
+use crate::i18n;
+use crate::memory::media::{decode_image_file, write_image_to_clipboard, write_text_to_clipboard};
+use crate::memory::ocr;
+use crate::memory::{
+    start_clipboard_watcher, start_screenshot_folder_watcher, BgraImage, MemoryDb, MemoryFilter,
+    MemoryItem, SelfCopyGuard,
+};
 use crate::music::smtc::now_epoch_ms;
 use crate::music::{
     fetch_lrclib_async, start_rhythm_worker, LyricLine, MusicAction, MusicController,
@@ -33,6 +41,13 @@ use crate::render::{IslandVisual, RenderDevice};
 use crate::shelf::dragout::start_file_drag_out;
 use crate::shelf::drop::{register_drop_target, revoke_drop_target};
 use crate::shelf::ShelfStore;
+use crate::tools::hotkeys::{
+    register_hotkeys, unregister_hotkeys, HK_QUICK_SEARCH, HK_REGION_SNIP, HK_TOGGLE_ISLAND,
+};
+use crate::tools::pin;
+use crate::tools::quicklook::{self, QuickLookHook, QuickLookWindow};
+use crate::tools::search::{AppIndex, QuickSearchWindow};
+use crate::tools::snip;
 use crate::ui::{Action, HitRegion, Painter, PanelId};
 use crate::window::overlay::{
     ensure_topmost, position_overlay_hwnd, run_modal, set_activatable, set_click_through,
@@ -93,6 +108,17 @@ pub struct App {
     pending_drag_out: Option<(Vec<PathBuf>, f32, f32)>,
     active_slider: Option<ActiveSlider>,
 
+    // M3 services
+    memory_db: Arc<MemoryDb>,
+    self_copy_guard: Arc<SelfCopyGuard>,
+    memory_items: Vec<MemoryItem>,
+    memory_filter: MemoryFilter,
+    memory_thumbs: HashMap<i64, BgraImage>,
+    app_index: AppIndex,
+    quick_search: Option<QuickSearchWindow>,
+    quicklook_hook: QuickLookHook,
+    quicklook: Option<QuickLookWindow>,
+
     mode: IslandMode,
     ui: IslandUiState,
     hits: Vec<HitRegion>,
@@ -141,9 +167,29 @@ impl App {
         start_osd_watcher(bus.clone(), osd_enabled.clone(), workers_stop.clone());
 
         let shelf = ShelfStore::load(&data_dir);
+        let memory_db = Arc::new(
+            MemoryDb::open_at(&data_dir)
+                .expect("failed to initialize SQLite memory database"),
+        );
+        let self_copy_guard = Arc::new(SelfCopyGuard::default());
+        start_clipboard_watcher(
+            memory_db.clone(),
+            self_copy_guard.clone(),
+            bus.clone(),
+            workers_stop.clone(),
+        );
+        start_screenshot_folder_watcher(memory_db.clone(), bus.clone(), workers_stop.clone());
+
+        let app_index = AppIndex::default();
+        app_index.build_async();
+        register_hotkeys(hwnd, cfg.quick_search_enabled);
+        let quicklook_hook = QuickLookHook::start(bus.clone(), cfg.quicklook_enabled);
+        let memory_items = memory_db
+            .list_memories(None, MemoryFilter::All, 50)
+            .unwrap_or_default();
         let now = Local::now();
 
-        let mut app = Self {
+        let app = Self {
             hwnd,
             bus,
             data_dir,
@@ -169,6 +215,15 @@ impl App {
             shelf,
             pending_drag_out: None,
             active_slider: None,
+            memory_db,
+            self_copy_guard,
+            memory_items,
+            memory_filter: MemoryFilter::All,
+            memory_thumbs: HashMap::new(),
+            app_index,
+            quick_search: None,
+            quicklook_hook,
+            quicklook: None,
             mode,
             ui: IslandUiState::default(),
             hits: Vec::new(),
@@ -183,6 +238,8 @@ impl App {
             hover_leave_ticks: 0,
         };
 
+        let mut app = app;
+        app.refresh_memory_thumbs();
         app.redraw();
         unsafe {
             let _ = SetTimer(Some(hwnd), TIMER_CURSOR, 50, None);
@@ -247,7 +304,9 @@ impl App {
             }
             TIMER_BLINK => self.step_blink(),
             TIMER_CARET => {
-                if self.mode == IslandMode::Expanded && self.ui.ai_input.focused {
+                if self.mode == IslandMode::Expanded
+                    && (self.ui.ai_input.focused || self.ui.memory_search.focused)
+                {
                     self.ui.caret_visible = !self.ui.caret_visible;
                     self.redraw();
                 }
@@ -338,7 +397,7 @@ impl App {
                     self.hover_open_ticks = 0;
                 }
             } else if self.mode == IslandMode::Expanded {
-                if !inside && !self.ui.ai_input.focused {
+                if !inside && !self.ui.ai_input.focused && !self.ui.memory_search.focused {
                     self.hover_leave_ticks = self.hover_leave_ticks.saturating_add(1);
                     if self.hover_leave_ticks >= 10 {
                         self.hover_leave_ticks = 0;
@@ -436,6 +495,7 @@ impl App {
             }
         } else {
             self.ui.ai_input.focused = false;
+            self.ui.memory_search.focused = false;
             set_activatable(self.hwnd, false);
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
@@ -474,8 +534,9 @@ impl App {
             .map(|h| h.action);
 
         let Some(action) = hit else {
-            if self.ui.ai_input.focused {
+            if self.ui.ai_input.focused || self.ui.memory_search.focused {
                 self.ui.ai_input.focused = false;
+                self.ui.memory_search.focused = false;
                 self.redraw();
             }
             return;
@@ -483,6 +544,9 @@ impl App {
 
         if action != Action::FocusAiInput && self.ui.ai_input.focused {
             self.ui.ai_input.focused = false;
+        }
+        if action != Action::FocusMemorySearch && self.ui.memory_search.focused {
+            self.ui.memory_search.focused = false;
         }
         self.handle_action(action, x, y);
     }
@@ -599,17 +663,57 @@ impl App {
                 self.ui.active_tab = tab;
                 if tab == PanelId::Controls {
                     self.controls_svc.send(ControlsAction::Refresh);
+                } else if tab == PanelId::Memory {
+                    self.reload_memories();
                 }
                 self.redraw();
             }
             Action::FocusAiInput => {
                 self.ui.ai_input.focused = true;
+                self.ui.memory_search.focused = false;
                 self.ui.caret_visible = true;
                 unsafe {
                     let _ = SetForegroundWindow(self.hwnd);
                 }
                 self.redraw();
                 update_ime_position(self.hwnd, self.caret_rect, self.metrics.scale());
+            }
+            Action::FocusMemorySearch => {
+                self.ui.memory_search.focused = true;
+                self.ui.ai_input.focused = false;
+                self.ui.caret_visible = true;
+                unsafe {
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
+                self.redraw();
+                update_ime_position(self.hwnd, self.caret_rect, self.metrics.scale());
+            }
+            Action::ClearMemorySearch => {
+                self.ui.memory_search.clear();
+                self.reload_memories();
+                self.redraw();
+            }
+            Action::SetMemoryFilter(code) => {
+                self.memory_filter = MemoryFilter::from_code(code);
+                self.ui.memory_scroll.offset = 0.0;
+                self.reload_memories();
+                self.redraw();
+            }
+            Action::StartRegionSnip => self.start_snip(),
+            Action::MemoryCopy(id) => self.copy_memory_item(id),
+            Action::MemoryOcr(id) => self.ocr_memory_item(id),
+            Action::MemoryPin(id) => self.pin_memory_item(id),
+            Action::MemoryAskAi(id) => self.ask_ai_memory_item(id),
+            Action::MemoryToggleStar(id) => {
+                let _ = self.memory_db.toggle_star(id);
+                self.reload_memories();
+                self.redraw();
+            }
+            Action::MemoryDelete(id) => {
+                let _ = self.memory_db.delete_memory(id);
+                self.memory_thumbs.remove(&id);
+                self.reload_memories();
+                self.redraw();
             }
             Action::ToggleIdleFace => {
                 let mut next = self.cfg.clone();
@@ -736,40 +840,80 @@ impl App {
     }
 
     pub fn on_wheel(&mut self, delta: f32) {
-        if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Shelf {
-            self.ui.shelf_scroll.wheel(delta * 0.4);
-            self.redraw();
+        if self.mode == IslandMode::Expanded {
+            if self.ui.active_tab == PanelId::Shelf {
+                self.ui.shelf_scroll.wheel(delta * 0.4);
+                self.redraw();
+            } else if self.ui.active_tab == PanelId::Memory {
+                self.ui.memory_scroll.wheel(delta * 0.45);
+                self.redraw();
+            }
+        }
+    }
+
+    pub fn on_hotkey(&mut self, id: i32) {
+        match id {
+            HK_QUICK_SEARCH => self.toggle_quick_search(),
+            HK_REGION_SNIP => self.start_snip(),
+            HK_TOGGLE_ISLAND => {
+                let next = if self.mode == IslandMode::Expanded {
+                    IslandMode::Collapsed
+                } else {
+                    IslandMode::Expanded
+                };
+                self.set_mode(next, true);
+            }
+            _ => {}
         }
     }
 
     pub fn on_key(&mut self, vk: u32) {
         if vk == VK_ESCAPE.0 as u32 {
-            if self.ui.ai_input.focused {
+            if self.ui.ai_input.focused || self.ui.memory_search.focused {
                 self.ui.ai_input.focused = false;
+                self.ui.memory_search.focused = false;
                 self.redraw();
             } else if self.mode == IslandMode::Expanded {
                 self.set_mode(IslandMode::Collapsed, true);
             }
             return;
         }
-        if !self.ui.ai_input.focused {
+        let is_mem = self.ui.memory_search.focused;
+        if !self.ui.ai_input.focused && !is_mem {
             return;
         }
+        let field = if is_mem {
+            &mut self.ui.memory_search
+        } else {
+            &mut self.ui.ai_input
+        };
+        let mut text_changed = false;
         match vk {
-            x if x == VK_BACK.0 as u32 => self.ui.ai_input.backspace(),
-            x if x == VK_DELETE.0 as u32 => self.ui.ai_input.delete(),
-            x if x == VK_LEFT.0 as u32 => self.ui.ai_input.move_left(),
-            x if x == VK_RIGHT.0 as u32 => self.ui.ai_input.move_right(),
-            x if x == VK_HOME.0 as u32 => self.ui.ai_input.home(),
-            x if x == VK_END.0 as u32 => self.ui.ai_input.end(),
+            x if x == VK_BACK.0 as u32 => {
+                field.backspace();
+                text_changed = true;
+            }
+            x if x == VK_DELETE.0 as u32 => {
+                field.delete();
+                text_changed = true;
+            }
+            x if x == VK_LEFT.0 as u32 => field.move_left(),
+            x if x == VK_RIGHT.0 as u32 => field.move_right(),
+            x if x == VK_HOME.0 as u32 => field.home(),
+            x if x == VK_END.0 as u32 => field.end(),
             _ => return,
+        }
+        if is_mem && text_changed {
+            self.ui.memory_scroll.offset = 0.0;
+            self.reload_memories();
         }
         self.ui.caret_visible = true;
         self.redraw();
     }
 
     pub fn on_char(&mut self, unit: u16) {
-        if !self.ui.ai_input.focused {
+        let is_mem = self.ui.memory_search.focused;
+        if !self.ui.ai_input.focused && !is_mem {
             return;
         }
         if (0xD800..=0xDBFF).contains(&unit) {
@@ -788,9 +932,17 @@ impl App {
         };
         if let Some(c) = ch {
             if c == '\r' || c == '\n' {
-                self.ui.ai_input.clear();
+                if !is_mem {
+                    self.ui.ai_input.clear();
+                }
             } else if !c.is_control() {
-                self.ui.ai_input.insert_char(c);
+                if is_mem {
+                    self.ui.memory_search.insert_char(c);
+                    self.ui.memory_scroll.offset = 0.0;
+                    self.reload_memories();
+                } else {
+                    self.ui.ai_input.insert_char(c);
+                }
             }
             self.ui.caret_visible = true;
             self.redraw();
@@ -945,6 +1097,78 @@ impl App {
                         self.redraw();
                     }
                 }
+                AppEvent::MemoryUpdated => {
+                    self.reload_memories();
+                    if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Memory {
+                        self.redraw();
+                    }
+                }
+                AppEvent::MemoryOcrDone { memory_id, result } => {
+                    let s = i18n::strings(self.cfg.language);
+                    match result {
+                        Ok(text) => {
+                            let trimmed = text.trim();
+                            if trimmed.is_empty() {
+                                self.show_osd(OsdKind::Toast {
+                                    title: s.ocr_empty.to_string(),
+                                    subtitle: String::new(),
+                                });
+                            } else {
+                                if let Some(id) = memory_id {
+                                    let _ = self.memory_db.update_content_text(id, trimmed);
+                                    self.reload_memories();
+                                }
+                                let _ = write_text_to_clipboard(trimmed, &self.self_copy_guard);
+                                let preview: String =
+                                    trimmed.replace('\n', " ").chars().take(42).collect();
+                                self.show_osd(OsdKind::Toast {
+                                    title: s.ocr_done.to_string(),
+                                    subtitle: preview,
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            self.show_osd(OsdKind::Toast {
+                                title: s.ocr_failed.to_string(),
+                                subtitle: err.chars().take(42).collect(),
+                            });
+                        }
+                    }
+                }
+                AppEvent::QuickSearchClosed => {
+                    self.quick_search = None;
+                }
+                AppEvent::QuickSearchAskAi(q) => {
+                    self.quick_search = None;
+                    self.ui.ai_input.set_text(&q);
+                    self.ui.ai_input.focused = true;
+                    self.ui.memory_search.focused = false;
+                    self.ui.active_tab = PanelId::Ai;
+                    self.set_mode(IslandMode::Expanded, true);
+                }
+                AppEvent::QuickLookTrigger(raw_hwnd) => {
+                    let ex_hwnd = HWND(raw_hwnd as *mut _);
+                    if let Some(path) = quicklook::query_explorer_selected_path(ex_hwnd) {
+                        if self.quicklook.as_ref().is_some_and(|ql| ql.path == path) {
+                            self.quicklook = None;
+                        } else {
+                            self.quicklook = None;
+                            if let Ok(ql) = QuickLookWindow::open(
+                                &self.device,
+                                self.bus.clone(),
+                                self.self_copy_guard.clone(),
+                                path,
+                                self.cfg.language,
+                                &self.theme,
+                            ) {
+                                self.quicklook = Some(ql);
+                            }
+                        }
+                    }
+                }
+                AppEvent::QuickLookToggle | AppEvent::QuickLookClosed => {
+                    self.quicklook = None;
+                }
             }
         }
     }
@@ -986,6 +1210,9 @@ impl App {
             AppCommand::ApplyConfig(next) => self.apply_config(next),
             AppCommand::ExportBackup => self.export_backup(),
             AppCommand::OpenDataFolder => self.open_data_folder(),
+            AppCommand::StartSnip => self.start_snip(),
+            AppCommand::ToggleQuickSearch => self.toggle_quick_search(),
+            AppCommand::CloseQuickLook => self.quicklook = None,
             AppCommand::Quit => unsafe { PostQuitMessage(0) },
         }
     }
@@ -994,11 +1221,22 @@ impl App {
         let next = next.clamped();
         let autostart_changed = next.autostart != self.cfg.autostart;
         let accent_changed = next.accent_mode != self.cfg.accent_mode;
+        let qs_changed = next.quick_search_enabled != self.cfg.quick_search_enabled;
+        let ql_changed = next.quicklook_enabled != self.cfg.quicklook_enabled;
         self.cfg = next;
         self.osd_enabled.store(self.cfg.osd_popups, Ordering::Release);
         let _ = self.cfg.save_to(&self.data_dir);
         if autostart_changed {
             config::sync_autostart(self.cfg.autostart);
+        }
+        if qs_changed {
+            register_hotkeys(self.hwnd, self.cfg.quick_search_enabled);
+        }
+        if ql_changed {
+            self.quicklook_hook.set_enabled(self.cfg.quicklook_enabled);
+            if !self.cfg.quicklook_enabled {
+                self.quicklook = None;
+            }
         }
         if accent_changed {
             self.accent_rgb = resolve_accent(&self.cfg);
@@ -1060,6 +1298,160 @@ impl App {
         }
     }
 
+    fn toggle_quick_search(&mut self) {
+        if self.quick_search.is_some() {
+            self.quick_search = None;
+            return;
+        }
+        if self.mode == IslandMode::Expanded {
+            self.set_mode(IslandMode::Collapsed, true);
+        }
+        if let Ok(qs) = QuickSearchWindow::open(
+            &self.device,
+            self.bus.clone(),
+            self.memory_db.clone(),
+            self.self_copy_guard.clone(),
+            self.app_index.clone(),
+            self.shelf.items.clone(),
+            self.cfg.clone(),
+            self.theme,
+        ) {
+            self.quick_search = Some(qs);
+        }
+    }
+
+    fn start_snip(&mut self) {
+        if self.mode == IslandMode::Expanded {
+            self.set_mode(IslandMode::Collapsed, false);
+        }
+        self.quick_search = None;
+        snip::start_region_snip(
+            self.memory_db.clone(),
+            self.self_copy_guard.clone(),
+            self.bus.clone(),
+            self.cfg.language,
+        );
+    }
+
+    fn reload_memories(&mut self) {
+        let q = self.ui.memory_search.text.trim();
+        let q_opt = if q.is_empty() { None } else { Some(q) };
+        self.memory_items = self
+            .memory_db
+            .list_memories(q_opt, self.memory_filter, 50)
+            .unwrap_or_default();
+        self.refresh_memory_thumbs();
+    }
+
+    fn refresh_memory_thumbs(&mut self) {
+        let mut loaded = 0usize;
+        for item in self.memory_items.iter().take(24) {
+            if self.memory_thumbs.contains_key(&item.id) {
+                continue;
+            }
+            if let Some(tp) = item.thumb_path.as_deref().or(item.file_path.as_deref()) {
+                let p = std::path::Path::new(tp);
+                if p.exists() {
+                    if let Some(img) = decode_image_file(p, Some(160)) {
+                        self.memory_thumbs.insert(item.id, img);
+                        loaded += 1;
+                        if loaded >= 8 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if self.memory_thumbs.len() > 32 {
+            let keep: std::collections::HashSet<i64> =
+                self.memory_items.iter().take(24).map(|i| i.id).collect();
+            self.memory_thumbs.retain(|id, _| keep.contains(id));
+        }
+    }
+
+    fn copy_memory_item(&mut self, id: i64) {
+        let s = i18n::strings(self.cfg.language);
+        let Ok(item) = self.memory_db.get_by_id(id) else {
+            return;
+        };
+        let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
+        if is_img {
+            if let Some(fp) = &item.file_path {
+                if let Some(img) = decode_image_file(std::path::Path::new(fp), None) {
+                    if write_image_to_clipboard(&img, &self.self_copy_guard).is_ok() {
+                        self.show_osd(OsdKind::Toast {
+                            title: s.snip_copied.to_string(),
+                            subtitle: format!("{}×{}", img.width, img.height),
+                        });
+                    }
+                }
+            }
+        } else if let Some(txt) = &item.content_text {
+            if write_text_to_clipboard(txt, &self.self_copy_guard).is_ok() {
+                self.show_osd(OsdKind::Toast {
+                    title: s.memory_copy.to_string(),
+                    subtitle: txt.replace('\n', " ").chars().take(36).collect(),
+                });
+            }
+        }
+    }
+
+    fn ocr_memory_item(&mut self, id: i64) {
+        let s = i18n::strings(self.cfg.language);
+        let Ok(item) = self.memory_db.get_by_id(id) else {
+            return;
+        };
+        let Some(fp) = item.file_path else {
+            return;
+        };
+        let path = PathBuf::from(fp);
+        let bus = self.bus.clone();
+        self.show_osd(OsdKind::Toast {
+            title: s.ocr_running.to_string(),
+            subtitle: String::new(),
+        });
+        std::thread::spawn(move || {
+            let res = ocr::run_ocr_on_file(&path);
+            bus.send(AppEvent::MemoryOcrDone {
+                memory_id: Some(id),
+                result: res,
+            });
+        });
+    }
+
+    fn pin_memory_item(&mut self, id: i64) {
+        let Ok(item) = self.memory_db.get_by_id(id) else {
+            return;
+        };
+        if let Some(fp) = item.file_path {
+            if let Some(img) = decode_image_file(std::path::Path::new(&fp), None) {
+                pin::spawn_pin_window(
+                    img,
+                    None,
+                    self.self_copy_guard.clone(),
+                    self.bus.clone(),
+                    self.cfg.language,
+                );
+            }
+        }
+    }
+
+    fn ask_ai_memory_item(&mut self, id: i64) {
+        let Ok(item) = self.memory_db.get_by_id(id) else {
+            return;
+        };
+        let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
+        if is_img {
+            if let Some(fp) = item.file_path {
+                self.ui.ai_attached_file = Some(PathBuf::from(fp));
+            }
+        } else if let Some(txt) = item.content_text {
+            self.ui.ai_input.set_text(&txt);
+        }
+        self.ui.active_tab = PanelId::Ai;
+        self.redraw();
+    }
+
     fn redraw(&mut self) {
         let shape = self.current_shape();
         let scale = self.metrics.scale();
@@ -1075,6 +1467,9 @@ impl App {
             lyrics_loading: self.lyrics_loading,
             controls: &self.controls,
             shelf_items: &self.shelf.items,
+            memory_items: &self.memory_items,
+            memory_filter: self.memory_filter,
+            memory_thumbs: &self.memory_thumbs,
         };
 
         let draw_res = self.device.draw_surface(&self.visual.surface, dpi, |dc, dw| {
@@ -1096,6 +1491,10 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        unregister_hotkeys(self.hwnd);
+        pin::close_all_pins();
+        self.quicklook = None;
+        self.quick_search = None;
         self.workers_stop.store(true, Ordering::Release);
         revoke_drop_target(self.hwnd);
     }

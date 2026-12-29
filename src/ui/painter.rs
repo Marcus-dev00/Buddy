@@ -17,9 +17,10 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows_core::{w, PCWSTR};
 
@@ -51,6 +52,8 @@ pub enum Action {
     ToggleClosedLyrics,
     ToggleMusicRhythm,
     ToggleOsdPopups,
+    ToggleQuickSearch,
+    ToggleQuickLook,
     ToggleAutostart,
     OpenSettings,
     FocusAiInput,
@@ -81,6 +84,17 @@ pub enum Action {
     ShelfClear,
     ShelfDragAll,
     ShelfSendToAi(usize),
+    // Memory
+    FocusMemorySearch,
+    ClearMemorySearch,
+    SetMemoryFilter(u8),
+    StartRegionSnip,
+    MemoryCopy(i64),
+    MemoryOcr(i64),
+    MemoryPin(i64),
+    MemoryAskAi(i64),
+    MemoryToggleStar(i64),
+    MemoryDelete(i64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -287,6 +301,49 @@ impl<'a> Painter<'a> {
         align: TextAlign,
     ) {
         self.text_inner(rect, value, size, weight, color, align, true);
+    }
+
+    pub fn text_mono(&self, rect: RectF, value: &str, size: f32, color: Rgba) {
+        if value.is_empty() {
+            return;
+        }
+        let Some(b) = self.brush(color) else { return };
+        let Ok(fmt): windows_core::Result<IDWriteTextFormat> = (unsafe {
+            self.dwrite.CreateTextFormat(
+                w!("Consolas"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!(""),
+            )
+        }) else {
+            return;
+        };
+        unsafe {
+            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+            let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        }
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let d2d_rect = D2D_RECT_F {
+            left: self.snap(rect.x),
+            top: self.snap(rect.y),
+            right: self.snap(rect.x + rect.w),
+            bottom: self.snap(rect.y + rect.h),
+        };
+        unsafe {
+            self.dc.DrawText(
+                &utf16,
+                &fmt,
+                &d2d_rect,
+                &b,
+                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

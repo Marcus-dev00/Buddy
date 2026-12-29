@@ -54,6 +54,7 @@ pub fn to_winrt_color(c: Rgba) -> windows::UI::Color {
     }
 }
 
+#[derive(Clone)]
 pub struct RenderDevice {
     pub compositor: Compositor,
     pub dwrite: IDWriteFactory,

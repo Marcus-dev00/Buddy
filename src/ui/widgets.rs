@@ -84,6 +84,11 @@ impl TextField {
         self.cursor = 0;
     }
 
+    pub fn set_text(&mut self, s: &str) {
+        self.clear();
+        self.insert_str(s);
+    }
+
     pub fn before_cursor(&self) -> &str {
         &self.text[..self.cursor]
     }

@@ -18,6 +18,7 @@ pub enum OsdKind {
     Mic { muted: bool },
     CapsLock { on: bool },
     Bluetooth { name: String, connected: bool },
+    Toast { title: String, subtitle: String },
 }
 
 pub fn start_osd_watcher(bus: EventBus, enabled: Arc<AtomicBool>, stop: Arc<AtomicBool>) {

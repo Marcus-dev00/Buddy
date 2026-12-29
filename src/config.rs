@@ -72,6 +72,8 @@ pub struct Config {
     pub music_rhythm: bool,
     pub osd_popups: bool,
     pub shelf_move_mode: bool,
+    pub quick_search_enabled: bool,
+    pub quicklook_enabled: bool,
 }
 
 impl Default for Config {
@@ -97,6 +99,8 @@ impl Default for Config {
             music_rhythm: true,
             osd_popups: true,
             shelf_move_mode: false,
+            quick_search_enabled: true,
+            quicklook_enabled: true,
         }
     }
 }

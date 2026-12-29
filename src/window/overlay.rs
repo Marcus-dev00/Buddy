@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
     GWL_EXSTYLE, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, WNDCLASSW, WM_CAPTURECHANGED, WM_CHAR, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_DPICHANGED, WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -201,6 +201,10 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             WM_IME_STARTCOMPOSITION => {
                 app.on_ime_position();
+            }
+            WM_HOTKEY => {
+                app.on_hotkey(wparam.0 as i32);
+                return LRESULT(0);
             }
             WM_APP_EVENT => {
                 app.drain_events();
