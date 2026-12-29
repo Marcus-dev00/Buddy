@@ -7,20 +7,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_END,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowRect, KillTimer, PostQuitMessage, SetForegroundWindow, SetTimer,
-    SW_SHOWNORMAL, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    ShowWindow, SW_RESTORE, SW_SHOWNORMAL, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
 };
 use windows_core::{w, PCWSTR};
 
+use crate::ai::{extract_first_code_block, stream_chat_turn, test_connection, ChatMessage};
 use crate::config::{self, AccentMode, Config, IdleFace, OpenTrigger, Theme};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
 use crate::i18n;
-use crate::memory::media::{decode_image_file, write_image_to_clipboard, write_text_to_clipboard};
+use crate::memory::media::{
+    decode_image_file, read_clipboard_text, write_image_to_clipboard, write_text_to_clipboard,
+};
 use crate::memory::ocr;
 use crate::memory::{
     start_clipboard_watcher, start_screenshot_folder_watcher, BgraImage, MemoryDb, MemoryFilter,
@@ -33,6 +37,8 @@ use crate::music::{
 };
 use crate::osd::{start_osd_watcher, OsdKind};
 use crate::panels::{draw_island, IslandRenderData, IslandUiState};
+use crate::pilot::capture::encode_jpeg_b64;
+use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
 use crate::presence::{
     decide_idle_mode, detect_active_game, is_foreground_maximized, primary_monitor_metrics,
     system_idle_ms, target_shape, IslandMode, MonitorMetrics, RectF, CANVAS_H, CANVAS_W,
@@ -52,7 +58,7 @@ use crate::ui::{Action, HitRegion, Painter, PanelId};
 use crate::window::overlay::{
     ensure_topmost, position_overlay_hwnd, run_modal, set_activatable, set_click_through,
 };
-use crate::window::settings::SettingsWindow;
+use crate::window::settings::{SettingsTab, SettingsWindow};
 use crate::window::tray::TrayIcon;
 use crate::window::update_ime_position;
 use crate::winver;
@@ -75,6 +81,20 @@ enum ActiveSlider {
     MasterVol,
     Brightness,
     AppVol(u32),
+}
+
+enum AiAttachment {
+    Text { label: String, content: String },
+    Image { label: String, path: PathBuf },
+    File { label: String, path: PathBuf },
+}
+
+impl AiAttachment {
+    fn label(&self) -> &str {
+        match self {
+            Self::Text { label, .. } | Self::Image { label, .. } | Self::File { label, .. } => label,
+        }
+    }
 }
 
 pub struct App {
@@ -118,6 +138,15 @@ pub struct App {
     quick_search: Option<QuickSearchWindow>,
     quicklook_hook: QuickLookHook,
     quicklook: Option<QuickLookWindow>,
+
+    // M4 AI & App Pilot
+    ai_messages: Vec<ChatMessage>,
+    ai_stream_id: u64,
+    ai_streaming: bool,
+    ai_cancel: Arc<AtomicBool>,
+    ai_attachment: Option<AiAttachment>,
+    pilot_ctrl: PilotController,
+    pilot_status: PilotStatus,
 
     mode: IslandMode,
     ui: IslandUiState,
@@ -224,6 +253,13 @@ impl App {
             quick_search: None,
             quicklook_hook,
             quicklook: None,
+            ai_messages: Vec::new(),
+            ai_stream_id: 0,
+            ai_streaming: false,
+            ai_cancel: Arc::new(AtomicBool::new(false)),
+            ai_attachment: None,
+            pilot_ctrl: PilotController::default(),
+            pilot_status: PilotStatus::Idle,
             mode,
             ui: IslandUiState::default(),
             hits: Vec::new(),
@@ -723,7 +759,144 @@ impl App {
                 };
                 self.apply_config(next);
             }
-            Action::OpenSettings => self.open_settings(),
+            Action::OpenSettings => self.open_settings(SettingsTab::General),
+            Action::AiOpenConfig => self.open_settings(SettingsTab::Ai),
+            Action::AiSend => self.submit_ai_input(),
+            Action::AiStopStream => {
+                self.ai_cancel.store(true, Ordering::Release);
+                self.ai_streaming = false;
+                self.redraw();
+            }
+            Action::AiClearChat => {
+                self.ai_cancel.store(true, Ordering::Release);
+                self.ai_streaming = false;
+                self.ai_messages.clear();
+                self.ai_attachment = None;
+                self.ui.ai_scroll.offset = 0.0;
+                self.redraw();
+            }
+            Action::AiAttachClipboard => {
+                if let Some(txt) = read_clipboard_text() {
+                    let preview: String = txt.replace('\n', " ").chars().take(24).collect();
+                    self.ai_attachment = Some(AiAttachment::Text {
+                        label: format!("📋 {preview}"),
+                        content: txt,
+                    });
+                    self.redraw();
+                }
+            }
+            Action::AiAttachLatestShot => {
+                if let Ok(imgs) = self.memory_db.list_memories(None, MemoryFilter::Image, 1) {
+                    if let Some(it) = imgs.into_iter().next() {
+                        if let Some(fp) = it.file_path {
+                            let p = PathBuf::from(&fp);
+                            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "screenshot.png".into());
+                            self.ai_attachment = Some(AiAttachment::Image {
+                                label: format!("🖼 {name}"),
+                                path: p,
+                            });
+                            self.redraw();
+                        }
+                    }
+                }
+            }
+            Action::AiClearAttachment => {
+                self.ai_attachment = None;
+                self.redraw();
+            }
+            Action::AiToggleWebSearch => {
+                let mut next = self.cfg.clone();
+                next.ai.web_search = !next.ai.web_search;
+                self.apply_config(next);
+            }
+            Action::AiTogglePilotMode => {
+                self.ui.ai_pilot_mode = !self.ui.ai_pilot_mode;
+                self.redraw();
+            }
+            Action::AiToggleThought(idx) => {
+                if let Some(m) = self.ai_messages.get_mut(idx) {
+                    m.thought_expanded = !m.thought_expanded;
+                    self.redraw();
+                }
+            }
+            Action::AiCopyMessage(idx) => {
+                let s = i18n::strings(self.cfg.language);
+                if let Some(m) = self.ai_messages.get(idx) {
+                    if write_text_to_clipboard(&m.text, &self.self_copy_guard).is_ok() {
+                        self.show_osd(OsdKind::Toast {
+                            title: s.memory_copy.to_string(),
+                            subtitle: m.text.replace('\n', " ").chars().take(36).collect(),
+                        });
+                    }
+                }
+            }
+            Action::AiCopyCode(idx) => {
+                let s = i18n::strings(self.cfg.language);
+                if let Some(m) = self.ai_messages.get(idx) {
+                    if let Some(code) = extract_first_code_block(&m.text) {
+                        if write_text_to_clipboard(&code, &self.self_copy_guard).is_ok() {
+                            self.show_osd(OsdKind::Toast {
+                                title: s.ai_copy_code.to_string(),
+                                subtitle: code.lines().next().unwrap_or("").chars().take(36).collect(),
+                            });
+                        }
+                    }
+                }
+            }
+            Action::PilotApprove => {
+                if let PilotStatus::AwaitingApproval(plan) = self.pilot_status.clone() {
+                    self.pilot_ctrl.run_plan(
+                        plan,
+                        self.cfg.ai.clone(),
+                        self.app_index.clone(),
+                        self.self_copy_guard.clone(),
+                        self.data_dir.clone(),
+                        self.bus.clone(),
+                        self.cfg.language,
+                    );
+                }
+            }
+            Action::PilotCancel => {
+                self.pilot_status = PilotStatus::Idle;
+                self.redraw();
+            }
+            Action::PilotStop => {
+                self.pilot_ctrl.stop();
+                self.pilot_status = PilotStatus::Stopped {
+                    reason: i18n::strings(self.cfg.language).pilot_stopped.to_string(),
+                };
+                self.redraw();
+            }
+            Action::PilotWatchActive => {
+                if let Some(win) = active_external_window(self.own_pid) {
+                    let goal = if self.ui.ai_input.text.trim().is_empty() {
+                        win.title.clone()
+                    } else {
+                        self.ui.ai_input.text.trim().to_string()
+                    };
+                    self.pilot_ctrl.start_watch_only(
+                        win,
+                        goal,
+                        self.cfg.ai.clone(),
+                        self.data_dir.clone(),
+                        self.bus.clone(),
+                        self.cfg.language,
+                    );
+                    self.ui.ai_input.clear();
+                    self.redraw();
+                }
+            }
+            Action::PilotFocusWindow(raw) => {
+                let target = HWND(raw as *mut _);
+                unsafe {
+                    let _ = ShowWindow(target, SW_RESTORE);
+                    let _ = SetForegroundWindow(target);
+                }
+            }
+            Action::PilotDismiss => {
+                self.pilot_status = PilotStatus::Idle;
+                self.redraw();
+            }
             Action::ExportBackup => self.export_backup(),
             Action::OpenDataFolder => self.open_data_folder(),
 
@@ -830,7 +1003,25 @@ impl App {
             }
             Action::ShelfSendToAi(idx) => {
                 if let Some(it) = self.shelf.items.get(idx) {
-                    self.ui.ai_attached_file = Some(it.path.clone());
+                    let name = it.name.clone();
+                    let ext = it
+                        .path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp");
+                    self.ai_attachment = Some(if is_img {
+                        AiAttachment::Image {
+                            label: format!("🖼 {name}"),
+                            path: it.path.clone(),
+                        }
+                    } else {
+                        AiAttachment::File {
+                            label: format!("📄 {name}"),
+                            path: it.path.clone(),
+                        }
+                    });
                     self.ui.active_tab = PanelId::Ai;
                     self.redraw();
                 }
@@ -846,6 +1037,9 @@ impl App {
                 self.redraw();
             } else if self.ui.active_tab == PanelId::Memory {
                 self.ui.memory_scroll.wheel(delta * 0.45);
+                self.redraw();
+            } else if self.ui.active_tab == PanelId::Ai {
+                self.ui.ai_scroll.wheel(delta * 0.45);
                 self.redraw();
             }
         }
@@ -880,6 +1074,22 @@ impl App {
         }
         let is_mem = self.ui.memory_search.focused;
         if !self.ui.ai_input.focused && !is_mem {
+            return;
+        }
+        let ctrl = unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+        if ctrl && vk == 0x56 {
+            if let Some(txt) = read_clipboard_text() {
+                let clean = txt.replace(['\r', '\n'], " ");
+                if is_mem {
+                    self.ui.memory_search.insert_str(&clean);
+                    self.ui.memory_scroll.offset = 0.0;
+                    self.reload_memories();
+                } else {
+                    self.ui.ai_input.insert_str(&clean);
+                }
+                self.ui.caret_visible = true;
+                self.redraw();
+            }
             return;
         }
         let field = if is_mem {
@@ -933,7 +1143,8 @@ impl App {
         if let Some(c) = ch {
             if c == '\r' || c == '\n' {
                 if !is_mem {
-                    self.ui.ai_input.clear();
+                    self.submit_ai_input();
+                    return;
                 }
             } else if !c.is_control() {
                 if is_mem {
@@ -1169,6 +1380,48 @@ impl App {
                 AppEvent::QuickLookToggle | AppEvent::QuickLookClosed => {
                     self.quicklook = None;
                 }
+                AppEvent::AiStreamDelta {
+                    stream_id,
+                    thought,
+                    text,
+                } => {
+                    if stream_id == self.ai_stream_id {
+                        if let Some(last) = self.ai_messages.last_mut() {
+                            if last.role == "assistant" {
+                                last.thought.push_str(&thought);
+                                last.text.push_str(&text);
+                            }
+                        }
+                        self.ui.ai_scroll.offset = self.ui.ai_scroll.max_offset() + 600.0;
+                        if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Ai {
+                            self.redraw();
+                        }
+                    }
+                }
+                AppEvent::AiStreamDone { stream_id, error } => {
+                    if stream_id == self.ai_stream_id {
+                        self.ai_streaming = false;
+                        if let Some(err) = error {
+                            if let Some(last) = self.ai_messages.last_mut() {
+                                if last.role == "assistant" && last.text.is_empty() {
+                                    last.text = format!("⚠ {err}");
+                                }
+                            }
+                        }
+                        if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Ai {
+                            self.redraw();
+                        }
+                    }
+                }
+                AppEvent::AiTestResult(res) => {
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.set_ai_test_result(res);
+                    }
+                }
+                AppEvent::PilotStatusChanged(status) => {
+                    self.pilot_status = status;
+                    self.redraw();
+                }
             }
         }
     }
@@ -1206,8 +1459,16 @@ impl App {
                 self.redraw();
             }
             AppCommand::ToggleIdleFace => self.handle_action(Action::ToggleIdleFace, 0.0, 0.0),
-            AppCommand::OpenSettings => self.open_settings(),
+            AppCommand::OpenSettings => self.open_settings(SettingsTab::General),
+            AppCommand::OpenSettingsAi => self.open_settings(SettingsTab::Ai),
             AppCommand::ApplyConfig(next) => self.apply_config(next),
+            AppCommand::TestAiConnection(ai_cfg) => {
+                let bus = self.bus.clone();
+                std::thread::spawn(move || {
+                    let res = test_connection(&ai_cfg);
+                    bus.send(AppEvent::AiTestResult(res));
+                });
+            }
             AppCommand::ExportBackup => self.export_backup(),
             AppCommand::OpenDataFolder => self.open_data_folder(),
             AppCommand::StartSnip => self.start_snip(),
@@ -1259,17 +1520,22 @@ impl App {
         let _ = self.visual.apply_theme(&self.device, &self.theme);
     }
 
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, tab: SettingsTab) {
         if self.mode == IslandMode::Expanded {
             self.set_mode(IslandMode::Collapsed, true);
         }
-        if let Some(sw) = &self.settings_win {
+        if let Some(sw) = &mut self.settings_win {
+            sw.switch_tab(tab);
             sw.bring_to_front();
             return;
         }
-        if let Ok(sw) =
-            SettingsWindow::open(&self.device, self.bus.clone(), self.cfg.clone(), &self.theme)
-        {
+        if let Ok(sw) = SettingsWindow::open(
+            &self.device,
+            self.bus.clone(),
+            self.cfg.clone(),
+            &self.theme,
+            tab,
+        ) {
             self.settings_win = Some(sw);
         }
     }
@@ -1443,12 +1709,123 @@ impl App {
         let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
         if is_img {
             if let Some(fp) = item.file_path {
-                self.ui.ai_attached_file = Some(PathBuf::from(fp));
+                let p = PathBuf::from(&fp);
+                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "image.png".into());
+                self.ai_attachment = Some(AiAttachment::Image {
+                    label: format!("🖼 {name}"),
+                    path: p,
+                });
             }
         } else if let Some(txt) = item.content_text {
             self.ui.ai_input.set_text(&txt);
         }
         self.ui.active_tab = PanelId::Ai;
+        self.redraw();
+    }
+
+    fn submit_ai_input(&mut self) {
+        let raw = self.ui.ai_input.text.trim().to_string();
+        if raw.is_empty() && self.ai_attachment.is_none() {
+            return;
+        }
+
+        // Route App Pilot directives through 1-time confirmation gate.
+        if self.ui.ai_pilot_mode || raw.starts_with("/pilot ") {
+            let plan = parse_pilot_request(&raw);
+            self.ui.ai_input.clear();
+            self.pilot_status = PilotStatus::AwaitingApproval(plan);
+            self.redraw();
+            return;
+        }
+
+        if self.ai_streaming {
+            return;
+        }
+        if !self.cfg.ai.is_ready() {
+            let s = i18n::strings(self.cfg.language);
+            self.show_osd(OsdKind::Toast {
+                title: s.ai_config_btn.to_string(),
+                subtitle: s.ai_config_needed.to_string(),
+            });
+            return;
+        }
+
+        let mut prompt = raw;
+        let mut att_label = None;
+        let mut image_b64 = None;
+        if let Some(att) = self.ai_attachment.take() {
+            att_label = Some(att.label().to_string());
+            match att {
+                AiAttachment::Text { content, .. } => {
+                    prompt = if prompt.is_empty() {
+                        content
+                    } else {
+                        format!("{prompt}\n\n[Clipboard]\n{content}")
+                    };
+                }
+                AiAttachment::File { path, .. } => {
+                    let excerpt = std::fs::read(&path)
+                        .ok()
+                        .map(|b| {
+                            let lim = b.len().min(8192);
+                            String::from_utf8_lossy(&b[..lim]).into_owned()
+                        })
+                        .unwrap_or_default();
+                    prompt = format!("{prompt}\n\n[File: {}]\n{excerpt}", path.display());
+                }
+                AiAttachment::Image { path, .. } => {
+                    if let Some(img) = decode_image_file(&path, Some(1024)) {
+                        image_b64 = encode_jpeg_b64(&img, &self.data_dir, 1024);
+                    }
+                    if prompt.is_empty() {
+                        prompt = "Please describe or analyze this image.".to_string();
+                    }
+                }
+            }
+        }
+
+        self.ui.ai_input.clear();
+        self.ai_messages.push(ChatMessage {
+            role: "user".into(),
+            text: prompt,
+            thought: String::new(),
+            thought_expanded: false,
+            attachment_label: att_label,
+            image_jpeg_b64: image_b64,
+        });
+        self.ai_messages.push(ChatMessage {
+            role: "assistant".into(),
+            text: String::new(),
+            thought: String::new(),
+            thought_expanded: false,
+            attachment_label: None,
+            image_jpeg_b64: None,
+        });
+
+        self.ai_stream_id = self.ai_stream_id.wrapping_add(1);
+        let sid = self.ai_stream_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ai_cancel = cancel.clone();
+        self.ai_streaming = true;
+
+        let history: Vec<ChatMessage> = self.ai_messages[..self.ai_messages.len() - 1]
+            .iter()
+            .rev()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+
+        stream_chat_turn(
+            self.cfg.ai.clone(),
+            history,
+            self.cfg.ai.web_search,
+            sid,
+            cancel,
+            self.bus.clone(),
+        );
         self.redraw();
     }
 
@@ -1470,6 +1847,10 @@ impl App {
             memory_items: &self.memory_items,
             memory_filter: self.memory_filter,
             memory_thumbs: &self.memory_thumbs,
+            ai_messages: &self.ai_messages,
+            ai_streaming: self.ai_streaming,
+            ai_attachment_label: self.ai_attachment.as_ref().map(|a| a.label()),
+            pilot_status: &self.pilot_status,
         };
 
         let draw_res = self.device.draw_surface(&self.visual.surface, dpi, |dc, dw| {
@@ -1491,6 +1872,8 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.ai_cancel.store(true, Ordering::Release);
+        self.pilot_ctrl.stop();
         unregister_hotkeys(self.hwnd);
         pin::close_all_pins();
         self.quicklook = None;

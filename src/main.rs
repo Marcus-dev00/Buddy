@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod app;
 mod config;
 mod controls;
@@ -12,6 +13,7 @@ mod music;
 mod net;
 mod osd;
 mod panels;
+mod pilot;
 mod presence;
 mod render;
 mod shelf;

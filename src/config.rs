@@ -53,6 +53,75 @@ pub enum OpenTrigger {
     Click,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    #[default]
+    OpenAi,
+    Anthropic,
+    Gemini,
+    Ollama,
+}
+
+impl AiProvider {
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            Self::OpenAi => "https://api.openai.com/v1",
+            Self::Anthropic => "https://api.anthropic.com",
+            Self::Gemini => "https://generativelanguage.googleapis.com",
+            Self::Ollama => "http://127.0.0.1:11434/v1",
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::OpenAi => "gpt-4o-mini",
+            Self::Anthropic => "claude-sonnet-4-20250514",
+            Self::Gemini => "gemini-2.5-flash",
+            Self::Ollama => "qwen2.5:7b",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub provider: AiProvider,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub web_search: bool,
+    pub thinking_enabled: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProvider::OpenAi,
+            base_url: AiProvider::OpenAi.default_base_url().to_string(),
+            api_key: String::new(),
+            model: AiProvider::OpenAi.default_model().to_string(),
+            web_search: false,
+            thinking_enabled: true,
+        }
+    }
+}
+
+impl AiConfig {
+    pub fn is_local(&self) -> bool {
+        let lower = self.base_url.to_ascii_lowercase();
+        self.provider == AiProvider::Ollama
+            || lower.contains("localhost")
+            || lower.contains("127.0.0.1")
+    }
+
+    pub fn is_ready(&self) -> bool {
+        !self.base_url.trim().is_empty()
+            && !self.model.trim().is_empty()
+            && (self.is_local() || !self.api_key.trim().is_empty())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -74,6 +143,7 @@ pub struct Config {
     pub shelf_move_mode: bool,
     pub quick_search_enabled: bool,
     pub quicklook_enabled: bool,
+    pub ai: AiConfig,
 }
 
 impl Default for Config {
@@ -101,6 +171,7 @@ impl Default for Config {
             shelf_move_mode: false,
             quick_search_enabled: true,
             quicklook_enabled: true,
+            ai: AiConfig::default(),
         }
     }
 }

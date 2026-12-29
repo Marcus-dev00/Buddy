@@ -17,7 +17,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Threading::{
@@ -534,6 +535,35 @@ pub fn write_image_to_clipboard(img: &BgraImage, guard: &SelfCopyGuard) -> Resul
         }
     }
     Ok(())
+}
+
+pub fn read_clipboard_text() -> Option<String> {
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return None;
+        }
+        let mut out = None;
+        if IsClipboardFormatAvailable(CF_UNICODETEXT_FMT).is_ok() {
+            if let Ok(handle) = GetClipboardData(CF_UNICODETEXT_FMT) {
+                let hmem = HGLOBAL(handle.0);
+                let ptr = GlobalLock(hmem) as *const u16;
+                if !ptr.is_null() {
+                    let mut len = 0usize;
+                    while *ptr.add(len) != 0 && len < 262_144 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(ptr, len);
+                    let s = String::from_utf16_lossy(slice);
+                    if !s.is_empty() {
+                        out = Some(s);
+                    }
+                    let _ = GlobalUnlock(hmem);
+                }
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
 }
 
 pub fn foreground_app_name() -> String {

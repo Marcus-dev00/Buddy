@@ -8,14 +8,15 @@ mod shelf;
 
 use chrono::Local;
 use std::collections::HashMap;
-use std::path::PathBuf;
 
+use crate::ai::ChatMessage;
 use crate::config::{Config, IdleFace, Rgba, Theme};
 use crate::controls::ControlsSnapshot;
 use crate::i18n;
 use crate::memory::{BgraImage, MemoryFilter, MemoryItem};
 use crate::music::{active_lyric_index, LyricLine, MusicSnapshot};
 use crate::osd::OsdKind;
+use crate::pilot::PilotStatus;
 use crate::presence::{IslandMode, IslandShape, RectF};
 use crate::shelf::ShelfItem;
 use crate::ui::{Action, Painter, PanelId, ScrollView, TextAlign, TextField};
@@ -26,7 +27,8 @@ pub use music::MusicHitRects;
 pub struct IslandUiState {
     pub active_tab: PanelId,
     pub ai_input: TextField,
-    pub ai_attached_file: Option<PathBuf>,
+    pub ai_scroll: ScrollView,
+    pub ai_pilot_mode: bool,
     pub memory_search: TextField,
     pub memory_scroll: ScrollView,
     pub shelf_scroll: ScrollView,
@@ -47,7 +49,8 @@ impl Default for IslandUiState {
         Self {
             active_tab: PanelId::Music,
             ai_input: TextField::default(),
-            ai_attached_file: None,
+            ai_scroll: ScrollView::default(),
+            ai_pilot_mode: false,
             memory_search: TextField::default(),
             memory_scroll: ScrollView::default(),
             shelf_scroll: ScrollView::default(),
@@ -75,6 +78,10 @@ pub struct IslandRenderData<'a> {
     pub memory_items: &'a [MemoryItem],
     pub memory_filter: MemoryFilter,
     pub memory_thumbs: &'a HashMap<i64, BgraImage>,
+    pub ai_messages: &'a [ChatMessage],
+    pub ai_streaming: bool,
+    pub ai_attachment_label: Option<&'a str>,
+    pub pilot_status: &'a PilotStatus,
 }
 
 pub fn draw_island(
@@ -319,7 +326,13 @@ fn draw_tool_pill(
         theme.text_primary,
         TextAlign::Center,
     );
-    p.fill_ellipse(r.x + r.w - 15.0, r.y + r.h * 0.5, 2.0, 2.0, theme.text_muted);
+    let dot_color = if data.pilot_status.is_watching() {
+        Rgba::rgba8(52, 211, 153, 1.0)
+    } else {
+        theme.text_muted
+    };
+    let dot_r = if data.pilot_status.is_watching() { 3.5 } else { 2.0 };
+    p.fill_ellipse(r.x + r.w - 15.0, r.y + r.h * 0.5, dot_r, dot_r, dot_color);
 }
 
 fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiState) {
@@ -461,15 +474,23 @@ fn draw_expanded(
             );
         }
         PanelId::Ai => {
-            ai::draw_ai_panel(
+            ui.ai_scroll.view_h = (content.h - 110.0).max(40.0);
+            let total_h = ai::draw_ai_panel(
                 p,
                 content,
                 cfg,
                 theme,
                 &ui.ai_input,
                 ui.caret_visible,
-                ui.ai_attached_file.as_deref(),
+                data.ai_messages,
+                data.ai_streaming,
+                ui.ai_pilot_mode,
+                data.pilot_status,
+                data.ai_attachment_label,
+                ui.ai_scroll.offset,
             );
+            ui.ai_scroll.content_h = total_h;
+            ui.ai_scroll.offset = ui.ai_scroll.offset.min(ui.ai_scroll.max_offset());
         }
         PanelId::Memory => {
             ui.memory_scroll.view_h = (content.h - 62.0).max(40.0);
@@ -529,7 +550,7 @@ fn draw_expanded(
     );
     p.text(
         footer_r,
-        "M3 · Memory / Snip / Search / QuickLook",
+        "M4 · AI Assistant + App Pilot",
         10.5,
         450,
         theme.text_muted,

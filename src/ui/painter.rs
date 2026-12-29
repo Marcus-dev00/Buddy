@@ -95,6 +95,25 @@ pub enum Action {
     MemoryAskAi(i64),
     MemoryToggleStar(i64),
     MemoryDelete(i64),
+    // AI & App Pilot
+    AiOpenConfig,
+    AiSend,
+    AiStopStream,
+    AiClearChat,
+    AiAttachClipboard,
+    AiAttachLatestShot,
+    AiClearAttachment,
+    AiToggleWebSearch,
+    AiTogglePilotMode,
+    AiToggleThought(usize),
+    AiCopyMessage(usize),
+    AiCopyCode(usize),
+    PilotApprove,
+    PilotCancel,
+    PilotStop,
+    PilotWatchActive,
+    PilotFocusWindow(isize),
+    PilotDismiss,
 }
 
 #[derive(Clone, Copy, Debug)]

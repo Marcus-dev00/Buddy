@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use crate::config::Config;
+use crate::config::{AiConfig, Config};
 use crate::controls::ControlsSnapshot;
 use crate::music::{LyricLine, MusicSnapshot};
 use crate::osd::OsdKind;
+use crate::pilot::PilotStatus;
 use crate::ui::PanelId;
 
 pub const WM_APP_EVENT: u32 = WM_APP + 10;
@@ -28,7 +29,9 @@ pub enum AppCommand {
     SwitchTab(PanelId),
     ToggleIdleFace,
     OpenSettings,
+    OpenSettingsAi,
     ApplyConfig(Config),
+    TestAiConnection(AiConfig),
     ExportBackup,
     OpenDataFolder,
     StartSnip,
@@ -58,6 +61,10 @@ pub enum AppEvent {
     QuickLookTrigger(isize),
     QuickLookToggle,
     QuickLookClosed,
+    AiStreamDelta { stream_id: u64, thought: String, text: String },
+    AiStreamDone { stream_id: u64, error: Option<String> },
+    AiTestResult(Result<u64, String>),
+    PilotStatusChanged(PilotStatus),
 }
 
 #[derive(Clone)]
