@@ -438,7 +438,7 @@ pub fn draw_settings_panel(
 
     // Shared recessed pill track behind both sub-tabs
     let track_r = RectF::new(area.x, top_y, (r1.x + r1.w) - area.x + 2.0, 28.0);
-    p.fill_round_rect(track_r, 14.0, Rgba::rgba8(255, 255, 255, 0.055));
+    p.fill_round_rect(track_r, 14.0, theme.surface_elevated);
 
     // Smoothly sliding active sub-tab pill (clamped softly so bouncy overshoot stays tasteful)
     let sub_t = st.subtab_spring.pos.clamp(-0.08, 1.08);
@@ -514,7 +514,7 @@ pub fn draw_settings_panel(
                 p.fill_round_rect(
                     RectF::new(gx, y + 1.0, group_w, 26.0),
                     13.0,
-                    Rgba::rgba8(255, 255, 255, 0.07),
+                    theme.surface_elevated,
                 );
                 let sw = group_w / count;
                 let sp_pos = st.seg_springs[seg_idx].pos.clamp(-0.08, count - 0.92);
@@ -716,7 +716,7 @@ pub fn draw_settings_panel(
             );
             y += 24.0;
             let prov_bar = RectF::new(x, y, w, 32.0);
-            p.fill_round_rect(prov_bar, 16.0, Rgba::rgba8(255, 255, 255, 0.07));
+            p.fill_round_rect(prov_bar, 16.0, theme.surface_elevated);
             let providers = [
                 ("OpenAI / 兼容", AiProvider::OpenAi),
                 ("Claude", AiProvider::Anthropic),
@@ -786,16 +786,23 @@ pub fn draw_settings_panel(
                     fr,
                     10.0,
                     if focused {
-                        Rgba::rgba8(255, 255, 255, 0.08)
+                        Rgba::rgba8(255, 255, 255, 0.09)
                     } else if p.is_hovered(focus_act) {
-                        Rgba::rgba8(255, 255, 255, 0.075)
+                        Rgba::rgba8(255, 255, 255, 0.08)
                     } else {
-                        Rgba::rgba8(255, 255, 255, 0.06)
+                        theme.surface_elevated
                     },
                 );
-                if focused {
-                    p.stroke_round_rect(fr, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.36));
-                }
+                p.stroke_round_rect(
+                    fr,
+                    10.0,
+                    1.0,
+                    if focused {
+                        Rgba::rgba8(255, 255, 255, 0.36)
+                    } else {
+                        theme.border
+                    },
+                );
                 let display = if mask && !focused {
                     mask_secret(&field.text)
                 } else if mask && focused {

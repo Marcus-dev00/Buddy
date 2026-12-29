@@ -70,9 +70,11 @@ pub fn draw_memory_panel(
     // Search bar + compact Snip button
     let snip_w = 72.0;
     let search_r = RectF::new(area.x, area.y + 2.0, area.w - snip_w - 8.0, 30.0);
-    p.fill_round_rect(search_r, 15.0, Rgba::rgba8(255, 255, 255, 0.07));
+    p.fill_round_rect(search_r, 15.0, theme.surface_elevated);
     if search_field.focused {
-        p.stroke_round_rect(search_r, 15.0, 1.0, Rgba::rgba8(255, 255, 255, 0.30));
+        p.stroke_round_rect(search_r, 15.0, 1.0, Rgba::rgba8(255, 255, 255, 0.32));
+    } else {
+        p.stroke_round_rect(search_r, 15.0, 1.0, theme.border);
     }
     p.fluent_icon(
         RectF::new(search_r.x + 8.0, search_r.y, 24.0, search_r.h),
@@ -129,9 +131,9 @@ pub fn draw_memory_panel(
     p.icon_button(
         snip_r,
         15.0,
-        Rgba::rgba8(255, 255, 255, 0.08),
+        theme.surface_elevated,
         Rgba::rgba8(255, 255, 255, 0.16),
-        None,
+        Some(theme.border),
         Action::StartRegionSnip,
         |p, br, _| {
             p.fluent_icon(RectF::new(br.x + 8.0, br.y, 18.0, br.h), icons::SNIP, 12.0, white);

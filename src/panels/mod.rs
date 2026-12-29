@@ -469,9 +469,9 @@ fn draw_expanded(
             if active {
                 theme.text_primary
             } else if hov {
-                Rgba::rgba8(245, 245, 247, 0.84)
+                theme.text_secondary
             } else {
-                Rgba::rgba8(235, 235, 245, 0.46)
+                theme.text_muted
             },
             TextAlign::Center,
         );

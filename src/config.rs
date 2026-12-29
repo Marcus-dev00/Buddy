@@ -279,9 +279,10 @@ pub struct Theme {
 impl Theme {
     pub fn resolve(cfg: &Config, blur_available: bool, accent_rgb: (u8, u8, u8)) -> Self {
         let t = (cfg.opacity.clamp(0, 100) as f32) / 100.0;
+        let low = (1.0 - t).clamp(0.0, 1.0);
         let use_host_blur = cfg.backdrop == Backdrop::Glass && blur_available;
         let tint_alpha = match cfg.backdrop {
-            Backdrop::Glass if use_host_blur => 0.08 + t * 0.92,
+            Backdrop::Glass if use_host_blur => 0.12 + t * 0.88,
             Backdrop::Solid => 0.15 + t * 0.85,
             // Graceful fallback when transparency effects are disabled:
             Backdrop::Glass => 0.15 + t * 0.85,
@@ -298,21 +299,26 @@ impl Theme {
         } else {
             Rgba::rgba8(255, 255, 255, 0.105)
         };
+        let surface_elevated = if use_host_blur && t < 0.45 {
+            Rgba::rgba8(8, 10, 14, 0.34)
+        } else {
+            Rgba::rgba8(255, 255, 255, 0.075)
+        };
 
         Self {
             use_host_blur,
             tint: Rgba::rgba8(8, 9, 12, tint_alpha),
             collapsed_tint: Rgba::rgba8(2, 3, 5, 1.0),
-            border: Rgba::rgba8(255, 255, 255, 0.085),
-            border_top: Rgba::rgba8(255, 255, 255, 0.06),
-            border_bottom: Rgba::rgba8(255, 255, 255, 0.11),
+            border: Rgba::rgba8(255, 255, 255, 0.10 + low * 0.08),
+            border_top: Rgba::rgba8(255, 255, 255, 0.06 + low * 0.06),
+            border_bottom: Rgba::rgba8(255, 255, 255, 0.12 + low * 0.08),
             card,
             card_hover,
-            surface_elevated: Rgba::rgba8(255, 255, 255, 0.06),
+            surface_elevated,
             pill_active: Rgba::rgba8(255, 255, 255, 0.13),
-            text_primary: Rgba::rgba8(248, 248, 250, 0.96),
-            text_secondary: Rgba::rgba8(235, 235, 245, 0.62),
-            text_muted: Rgba::rgba8(235, 235, 245, 0.38),
+            text_primary: Rgba::rgba8(248, 248, 250, 0.98),
+            text_secondary: Rgba::rgba8(242, 244, 250, 0.66 + low * 0.18),
+            text_muted: Rgba::rgba8(238, 240, 248, 0.44 + low * 0.22),
             accent,
             accent_soft: accent.with_alpha(0.14),
         }
@@ -473,6 +479,7 @@ mod tests {
         assert_eq!(glass_low.collapsed_tint.a, 1.0);
         assert_eq!(glass_high.collapsed_tint.a, 1.0);
         assert_eq!(glass_high.tint.a, 1.0);
+        assert!(glass_low.text_muted.a > 0.60);
 
         let solid_low = Theme::resolve(
             &Config {
@@ -495,7 +502,7 @@ mod tests {
         assert!(!solid_low.use_host_blur);
         assert!(solid_high.tint.a - solid_low.tint.a > 0.80);
         assert!(solid_low.border.a >= 0.08);
-        assert_eq!(solid_high.text_primary.a, 0.96);
+        assert_eq!(solid_high.text_primary.a, 0.98);
 
         let motion_toml = "motion = \"smooth\"\n";
         let dir = temp_dir("motion");

@@ -67,7 +67,7 @@ pub fn draw_ai_panel(
         if p.is_hovered(Action::AiOpenConfig) {
             Rgba::rgba8(255, 255, 255, 0.12)
         } else {
-            Rgba::rgba8(255, 255, 255, 0.06)
+            theme.surface_elevated
         },
     );
     p.fill_ellipse(mr.x + 11.0, mr.y + 12.0, 3.0, 3.0, dot_c);
@@ -358,7 +358,8 @@ pub fn draw_ai_panel(
     if messages.is_empty() {
         let cx = feed_r.x + feed_r.w * 0.5;
         let cy = feed_r.y + feed_r.h * 0.36;
-        p.fill_ellipse(cx, cy, 20.0, 20.0, Rgba::rgba8(255, 255, 255, 0.07));
+        p.fill_ellipse(cx, cy, 20.0, 20.0, theme.surface_elevated);
+        p.stroke_ellipse(cx, cy, 20.0, 20.0, 1.0, theme.border);
         p.fluent_icon(
             RectF::new(cx - 12.0, cy - 12.0, 24.0, 24.0),
             icons::SPARKLE,
@@ -528,11 +529,13 @@ pub fn draw_ai_panel(
 
     // Floating borderless pill composer + pure-white Send circle
     let input_r = RectF::new(area.x, input_y, area.w - input_h - 8.0, input_h);
-    p.fill_round_rect(input_r, input_h * 0.5, Rgba::rgba8(255, 255, 255, 0.08));
+    p.fill_round_rect(input_r, input_h * 0.5, theme.surface_elevated);
     if ai_input.focused {
-        p.stroke_round_rect(input_r, input_h * 0.5, 1.0, Rgba::rgba8(255, 255, 255, 0.28));
+        p.stroke_round_rect(input_r, input_h * 0.5, 1.0, Rgba::rgba8(255, 255, 255, 0.32));
     } else if pilot_mode {
         p.stroke_round_rect(input_r, input_h * 0.5, 1.0, Rgba::rgba8(52, 211, 153, 0.45));
+    } else {
+        p.stroke_round_rect(input_r, input_h * 0.5, 1.0, theme.border);
     }
     p.hit(input_r, Action::FocusAiInput);
 
