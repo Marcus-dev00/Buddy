@@ -438,20 +438,22 @@ impl RenderDevice {
 
         let scale = (dpi / 96.0).max(1.0);
         unsafe {
-            // Render at true native physical DPI (120/144/etc.) so DirectWrite grid-fits
-            // every stroke directly to physical pixels with zero stretch blur.
-            dc.SetDpi(dpi, dpi);
+            // IMPORTANT: Keep SetDpi(96.0, 96.0) + matrix scale so Composition atlas `offset`
+            // stays an exact integer physical pixel (dividing by 1.25 multiplies by repeating
+            // binary 0.8 and makes snapped baselines jump ±1px between frames!). Direct2D
+            // still supplies effective `pixelsPerDip = scale` and `text_rendering_params` to DirectWrite.
+            dc.SetDpi(96.0, 96.0);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             if let Some(params) = &self.text_rendering_params {
                 dc.SetTextRenderingParams(params);
             }
             dc.SetTransform(&Matrix3x2 {
-                M11: 1.0,
+                M11: scale,
                 M12: 0.0,
                 M21: 0.0,
-                M22: 1.0,
-                M31: offset.x as f32 / scale,
-                M32: offset.y as f32 / scale,
+                M22: scale,
+                M31: offset.x as f32,
+                M32: offset.y as f32,
             });
             dc.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,

@@ -10,7 +10,8 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES1,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
@@ -771,21 +772,28 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws a smooth horizontal linear gradient fill (used for marquee edge fade masks).
-    pub fn fill_horizontal_gradient(&self, r: RectF, left_col: Rgba, right_col: Rgba) {
-        if r.w <= 0.5 || r.h <= 0.5 || (left_col.a <= 0.001 && right_col.a <= 0.001) {
+    /// Draws a 3-stop horizontal edge-fade mask whose outer edge stays solidly opaque
+    /// across the first 22% of the rect so zero sub-pixel text sliver ever bleeds past a clip.
+    pub fn fill_edge_fade(&self, r: RectF, opaque_col: Rgba, fade_to_right: bool) {
+        if r.w <= 0.5 || r.h <= 0.5 || opaque_col.a <= 0.001 {
             return;
         }
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: to_d2d_color(left_col.with_alpha(left_col.a * self.alpha_mul)),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: to_d2d_color(right_col.with_alpha(right_col.a * self.alpha_mul)),
-            },
-        ];
+        let a = opaque_col.a * self.alpha_mul;
+        let solid = to_d2d_color(opaque_col.with_alpha(a));
+        let clear = to_d2d_color(opaque_col.with_alpha(0.0));
+        let stops = if fade_to_right {
+            [
+                D2D1_GRADIENT_STOP { position: 0.0, color: solid },
+                D2D1_GRADIENT_STOP { position: 0.22, color: solid },
+                D2D1_GRADIENT_STOP { position: 1.0, color: clear },
+            ]
+        } else {
+            [
+                D2D1_GRADIENT_STOP { position: 0.0, color: clear },
+                D2D1_GRADIENT_STOP { position: 0.78, color: solid },
+                D2D1_GRADIENT_STOP { position: 1.0, color: solid },
+            ]
+        };
         let Ok(stop_col) = (unsafe {
             ID2D1RenderTarget::CreateGradientStopCollection(
                 self.dc,
@@ -819,6 +827,7 @@ impl<'a> Painter<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn text_untrimmed(
         &self,
         rect: RectF,
@@ -827,6 +836,7 @@ impl<'a> Painter<'a> {
         weight: u16,
         color: Rgba,
         align: TextAlign,
+        smooth_motion: bool,
     ) {
         if value.is_empty() || color.a <= 0.001 {
             return;
@@ -841,11 +851,26 @@ impl<'a> Painter<'a> {
             return;
         };
         let utf16: Vec<u16> = value.encode_utf16().collect();
-        let d2d_rect = D2D_RECT_F {
-            left: self.snap(rect.x),
-            top: self.snap(rect.y),
-            right: self.snap(rect.x + rect.w),
-            bottom: self.snap(rect.y + rect.h),
+        let (d2d_rect, opts) = if smooth_motion {
+            (
+                D2D_RECT_F {
+                    left: rect.x,
+                    top: rect.y,
+                    right: rect.x + rect.w,
+                    bottom: rect.y + rect.h,
+                },
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+            )
+        } else {
+            (
+                D2D_RECT_F {
+                    left: self.snap(rect.x),
+                    top: self.snap(rect.y),
+                    right: self.snap(rect.x + rect.w),
+                    bottom: self.snap(rect.y + rect.h),
+                },
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            )
         };
         unsafe {
             self.dc.DrawText(
@@ -853,7 +878,64 @@ impl<'a> Painter<'a> {
                 &fmt,
                 &d2d_rect,
                 b,
+                opts,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_smooth(
+        &self,
+        rect: RectF,
+        value: &str,
+        size: f32,
+        weight: u16,
+        color: Rgba,
+        align: TextAlign,
+        smooth_motion: bool,
+    ) {
+        if value.is_empty() || color.a <= 0.001 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        let Some(fmt) = self
+            .device
+            .get_text_format_aligned(size, weight, align.code(), false, false, false)
+        else {
+            return;
+        };
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let (d2d_rect, opts) = if smooth_motion {
+            (
+                D2D_RECT_F {
+                    left: rect.x,
+                    top: rect.y,
+                    right: rect.x + rect.w,
+                    bottom: rect.y + rect.h,
+                },
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+            )
+        } else {
+            (
+                D2D_RECT_F {
+                    left: self.snap(rect.x),
+                    top: self.snap(rect.y),
+                    right: self.snap(rect.x + rect.w),
+                    bottom: self.snap(rect.y + rect.h),
+                },
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            )
+        };
+        unsafe {
+            self.dc.DrawText(
+                &utf16,
+                &fmt,
+                &d2d_rect,
+                b,
+                opts,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         }

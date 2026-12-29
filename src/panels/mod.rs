@@ -181,9 +181,8 @@ fn draw_rolling_marquee_text(
     size: f32,
     weight: u16,
     color: Rgba,
+    notch_bg: Rgba,
 ) {
-    let notch_bg = Rgba::rgba8(2, 3, 5, 1.0);
-    let notch_clear = Rgba::rgba8(2, 3, 5, 0.0);
     let active = if roll.current.is_empty() {
         fallback
     } else {
@@ -193,68 +192,90 @@ fn draw_rolling_marquee_text(
     let (scroll_x, max_scroll) = compute_marquee_offset(text_w, r.w, roll.elapsed, roll.line_dur_s);
     let t = roll.progress.clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - t).powi(3);
+    let marquee_moving = max_scroll > 0.0 && scroll_x > 0.01 && scroll_x < max_scroll - 0.01;
+    let is_moving = t < 0.999 || marquee_moving;
 
-    p.push_clip(r);
+    // Snap clip bounds to exact physical pixels so zero sub-pixel glyph sliver bleeds past the edge.
+    let clip_l = p.snap(r.x);
+    let clip_r = p.snap(r.x + r.w);
+    let clip_t = p.snap(r.y);
+    let clip_b = p.snap(r.y + r.h);
+    let clip = RectF::new(
+        clip_l,
+        clip_t,
+        (clip_r - clip_l).max(1.0),
+        (clip_b - clip_t).max(1.0),
+    );
+
+    p.push_clip(clip);
     if t < 1.0 && !roll.outgoing.is_empty() {
         let out_a = color.a * (1.0 - t).powf(1.6);
-        let out_y = r.y - ease * 13.0;
+        let out_y = clip.y - ease * 13.0;
         let out_w = p.measure_text_width(&roll.outgoing, size, weight);
-        if roll.outgoing_scroll_x > 0.5 || out_w + 12.0 > r.w {
+        if roll.outgoing_scroll_x > 0.5 || out_w + 12.0 > clip.w {
             p.text_untrimmed(
-                RectF::new(r.x + 6.0 - roll.outgoing_scroll_x, out_y, out_w + 20.0, r.h),
+                RectF::new(clip.x + 6.0 - roll.outgoing_scroll_x, out_y, out_w + 20.0, clip.h),
                 &roll.outgoing,
                 size,
                 weight,
                 color.with_alpha(out_a),
                 TextAlign::Left,
+                true,
             );
         } else {
             p.text_untrimmed(
-                RectF::new(r.x, out_y, r.w, r.h),
+                RectF::new(clip.x, out_y, clip.w, clip.h),
                 &roll.outgoing,
                 size,
                 weight,
                 color.with_alpha(out_a),
                 TextAlign::Center,
+                true,
             );
         }
     }
 
     let in_a = color.a * if t >= 0.999 { 1.0 } else { t.powf(0.85) };
-    let in_y = r.y + (1.0 - ease) * 14.0;
+    let in_y = clip.y + (1.0 - ease) * 14.0;
     if max_scroll > 0.0 {
         p.text_untrimmed(
-            RectF::new(r.x + 6.0 - scroll_x, in_y, text_w + 20.0, r.h),
+            RectF::new(clip.x + 6.0 - scroll_x, in_y, text_w + 20.0, clip.h),
             active,
             size,
             weight,
             color.with_alpha(in_a),
             TextAlign::Left,
+            is_moving,
         );
         if scroll_x > 0.5 {
-            p.fill_horizontal_gradient(RectF::new(r.x, r.y, 18.0, r.h), notch_bg, notch_clear);
+            p.fill_edge_fade(
+                RectF::new(clip.x - 2.0, clip.y - 1.0, 24.0, clip.h + 2.0),
+                notch_bg,
+                true,
+            );
         }
         if scroll_x < max_scroll - 0.5 {
-            p.fill_horizontal_gradient(
-                RectF::new(r.x + r.w - 22.0, r.y, 22.0, r.h),
-                notch_clear,
+            p.fill_edge_fade(
+                RectF::new(clip.x + clip.w - 22.0, clip.y - 1.0, 24.0, clip.h + 2.0),
                 notch_bg,
+                false,
             );
         }
     } else {
         p.text_untrimmed(
-            RectF::new(r.x, in_y, r.w, r.h),
+            RectF::new(clip.x, in_y, clip.w, clip.h),
             active,
             size,
             weight,
             color.with_alpha(in_a),
             TextAlign::Center,
+            is_moving,
         );
     }
     p.pop_clip();
 
     roll.last_scroll_x = scroll_x;
-    roll.marquee_active = max_scroll > 0.0 && scroll_x > 0.01 && scroll_x < max_scroll - 0.01;
+    roll.marquee_active = marquee_moving;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -270,11 +291,12 @@ pub fn draw_rolling_text(
 ) {
     p.push_clip(r);
     let t = roll.progress.clamp(0.0, 1.0);
+    let is_moving = t < 0.999;
     let ease = 1.0 - (1.0 - t).powi(3);
     if t < 1.0 && !roll.outgoing.is_empty() {
         let out_r = RectF::new(r.x, r.y - ease * 13.0, r.w, r.h);
         let out_a = color.a * (1.0 - t).powf(1.6);
-        p.text(out_r, &roll.outgoing, size, weight, color.with_alpha(out_a), align);
+        p.text_smooth(out_r, &roll.outgoing, size, weight, color.with_alpha(out_a), align, true);
     }
     let active = if roll.current.is_empty() {
         fallback
@@ -283,7 +305,7 @@ pub fn draw_rolling_text(
     };
     let in_r = RectF::new(r.x, r.y + (1.0 - ease) * 14.0, r.w, r.h);
     let in_a = color.a * if t >= 0.999 { 1.0 } else { t.powf(0.85) };
-    p.text(in_r, active, size, weight, color.with_alpha(in_a), align);
+    p.text_smooth(in_r, active, size, weight, color.with_alpha(in_a), align, is_moving);
     p.pop_clip();
 }
 
@@ -691,6 +713,7 @@ fn draw_tool_pill(
             14.5,
             550,
             pure_white,
+            theme.collapsed_tint,
         );
         return;
     }
