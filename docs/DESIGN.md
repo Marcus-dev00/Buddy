@@ -43,8 +43,8 @@ powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 build --release
 ```
 
 ## Milestones
-- **M1 (Current)**: Pure Rust native foundation — Composition acrylic island, dual idle faces, 5-tab Direct2D UI shell, interactive Controls/Settings window, tray, config/backup, game/max/OLED presence, `AppCommand`/`AppEvent` bus, idle DXGI trim
-- **M2**: Music (SMTC + LRCLIB lyrics), Controls (system toggles/brightness/audio), File Shelf (OLE drag-drop Copy/Move), OSD popups
-- **M3**: Memory (SQLite FTS5 + clipboard/screenshot watchers + offline OCR), Region Snip + Pin, `Alt+Space` Quick Search, Spacebar QuickLook
-- **M4**: AI Assistant (reusing `llm_protocols`, `thinking`, `web` from `legacy/v1-tauri`) + App Pilot (UIA/vision takeover + silent background watch)
-- **M5**: Footprint benchmarking, Win10 fallback check, polish, i18n audit, README media, portable/installer packaging
+- **M1 (Done)**: Pure Rust native foundation — Composition acrylic island, dual idle faces, 5-tab Direct2D UI shell, interactive Controls/Settings window, tray, config/backup, game/max/OLED presence, `AppCommand`/`AppEvent` bus, idle DXGI trim
+- **M2 (Done)**: Music (SMTC + LRCLIB lyrics + WASAPI rhythm), Controls (system toggles/DDC/CI brightness/audio with drag coalescing), File Shelf (OLE drag-drop Copy/Move), OSD popups
+- **M3 (Done)**: Memory (SQLite FTS5 + CJK fallback + clipboard/screenshot watchers + offline OCR), Region Snip + Pin, `Alt+Space` Quick Search, Explorer Spacebar QuickLook (`IPreviewHandler`)
+- **M4 (Done)**: AI Assistant (OpenAI/Claude/Gemini/Ollama WinHTTP SSE streaming, thinking splitter, DuckDuckGo web search) + App Pilot (1-time approval, UIA/vision takeover with E-Stop, silent `PrintWindow` watch)
+- **M5 (Done)**: Disney 12-Principles 60fps spring animation engine (`Bouncy` / `Smooth` / `Reduced`, 0% idle CPU), glass specular depth, Win10 fallback & i18n parity audits, live footprint benchmark, `README.md`, and portable packaging (`scripts/package.ps1`)

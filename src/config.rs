@@ -55,6 +55,18 @@ pub enum OpenTrigger {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum MotionProfile {
+    /// Disney 12-Principles bouncy springs, anticipation, squash & stretch, parallax.
+    #[default]
+    Bouncy,
+    /// Critically damped silky glide, minimal overshoot.
+    Smooth,
+    /// Near-instant reduced motion for accessibility or battery saving.
+    Reduced,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AiProvider {
     #[default]
     OpenAi,
@@ -143,6 +155,7 @@ pub struct Config {
     pub shelf_move_mode: bool,
     pub quick_search_enabled: bool,
     pub quicklook_enabled: bool,
+    pub motion: MotionProfile,
     pub ai: AiConfig,
 }
 
@@ -171,6 +184,11 @@ impl Default for Config {
             shelf_move_mode: false,
             quick_search_enabled: true,
             quicklook_enabled: true,
+            motion: if winver::animations_enabled() {
+                MotionProfile::Bouncy
+            } else {
+                MotionProfile::Reduced
+            },
             ai: AiConfig::default(),
         }
     }
@@ -430,6 +448,14 @@ mod tests {
         let fallback = Theme::resolve(&cfg, false, (56, 189, 248));
         assert!(!fallback.use_host_blur);
         assert!(fallback.tint.a >= 0.85);
+        assert!(fallback.border.a >= 0.10);
+        assert_eq!(fallback.text_primary.a, 0.96);
+
+        let motion_toml = "motion = \"smooth\"\n";
+        let dir = temp_dir("motion");
+        fs::write(dir.join("config.toml"), motion_toml).unwrap();
+        assert_eq!(Config::load_from(&dir).motion, MotionProfile::Smooth);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

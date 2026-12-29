@@ -18,6 +18,7 @@ pub fn format_mm_ss(ms: u64) -> String {
     format!("{m}:{s:02}")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_music_panel(
     p: &mut Painter,
     area: RectF,
@@ -27,6 +28,7 @@ pub fn draw_music_panel(
     pos_ms: u64,
     lyrics: &[LyricLine],
     lyrics_loading: bool,
+    anim_phase: f32,
     out_rects: &mut MusicHitRects,
 ) {
     let s = i18n::strings(cfg.language);
@@ -213,6 +215,14 @@ pub fn draw_music_panel(
         Some(theme.border),
         Action::MusicNext,
     );
+    if snap.playing {
+        p.equalizer_bars(
+            RectF::new(next_r.x + next_r.w + 14.0, btn_y + 6.0, 22.0, 16.0),
+            anim_phase,
+            0.85,
+            theme.accent,
+        );
+    }
 
     // Seek bar + timestamps along bottom of card
     let bar_y = card.y + card.h - 20.0;

@@ -209,6 +209,10 @@ pub struct Strings {
     pub settings_trigger: &'static str,
     pub trigger_hover: &'static str,
     pub trigger_click: &'static str,
+    pub settings_motion: &'static str,
+    pub motion_bouncy: &'static str,
+    pub motion_smooth: &'static str,
+    pub motion_reduced: &'static str,
     pub settings_show_date: &'static str,
     pub settings_oled_hide: &'static str,
     pub settings_slim_max: &'static str,
@@ -415,6 +419,10 @@ const ZH: Strings = Strings {
     settings_trigger: "展开方式",
     trigger_hover: "悬停展开",
     trigger_click: "点击展开",
+    settings_motion: "动画风格",
+    motion_bouncy: "灵动弹性",
+    motion_smooth: "丝滑克制",
+    motion_reduced: "极简节能",
     settings_show_date: "时钟显示日期",
     settings_oled_hide: "OLED 自动隐身（贴顶边唤醒）",
     settings_slim_max: "最大化窗口缩成细线",
@@ -620,6 +628,10 @@ const EN: Strings = Strings {
     settings_trigger: "Open On",
     trigger_hover: "Hover",
     trigger_click: "Click",
+    settings_motion: "Motion",
+    motion_bouncy: "Bouncy",
+    motion_smooth: "Smooth",
+    motion_reduced: "Reduced",
     settings_show_date: "Show date beside clock",
     settings_oled_hide: "OLED auto-hide (touch top edge)",
     settings_slim_max: "Slim line over maximized windows",
@@ -660,6 +672,16 @@ mod tests {
             assert!(!s.tab_shelf.is_empty());
             assert!(!s.tab_controls.is_empty());
             assert!(!s.settings_title.is_empty());
+            assert!(!s.settings_motion.is_empty());
+            assert!(!s.motion_bouncy.is_empty());
+            assert!(!s.motion_smooth.is_empty());
+            assert!(!s.motion_reduced.is_empty());
+            assert!(!s.pilot_approve.is_empty());
+            assert!(!s.quicklook_open.is_empty());
+            assert!(!s.search_placeholder.is_empty());
         }
+        assert_ne!(strings(Lang::Zh).settings_title, strings(Lang::En).settings_title);
+        assert_ne!(strings(Lang::Zh).motion_bouncy, strings(Lang::En).motion_bouncy);
+        assert_ne!(strings(Lang::Zh).tab_music, strings(Lang::En).tab_music);
     }
 }

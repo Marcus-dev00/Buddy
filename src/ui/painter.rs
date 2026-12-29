@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
     D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE,
@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows_core::{w, PCWSTR};
 
-use crate::config::{AccentMode, Backdrop, IdleFace, Lang, OpenTrigger, Rgba};
+use crate::config::{AccentMode, Backdrop, IdleFace, Lang, MotionProfile, OpenTrigger, Rgba};
 use crate::presence::RectF;
 use crate::render::device::to_d2d_color;
 use crate::ui::PanelId;
@@ -43,6 +43,7 @@ pub enum Action {
     SetAccent(AccentMode),
     SetOpacity(u8),
     SetOpenTrigger(OpenTrigger),
+    SetMotion(MotionProfile),
     SetLang(Lang),
     ToggleShowDate,
     ToggleOledHide,
@@ -133,6 +134,8 @@ pub struct Painter<'a> {
     dc: &'a ID2D1DeviceContext,
     dwrite: &'a IDWriteFactory,
     scale: f32,
+    alpha_mul: f32,
+    base_transform: Matrix3x2,
     hits: Vec<HitRegion>,
     caret_rect: Option<RectF>,
     font_family: PCWSTR,
@@ -145,13 +148,54 @@ impl<'a> Painter<'a> {
         } else {
             w!("Segoe UI")
         };
+        let mut base_transform = Matrix3x2::identity();
+        unsafe {
+            dc.GetTransform(&mut base_transform);
+        }
         Self {
             dc,
             dwrite,
             scale: scale.max(1.0),
+            alpha_mul: 1.0,
+            base_transform,
             hits: Vec::with_capacity(48),
             caret_rect: None,
             font_family,
+        }
+    }
+
+    pub fn set_alpha(&mut self, a: f32) {
+        self.alpha_mul = a.clamp(0.0, 1.0);
+    }
+
+    /// Composes a local pivot-scaled translate transform onto `BeginDraw`'s base transform.
+    pub fn push_content_transform(
+        &self,
+        dx: f32,
+        dy: f32,
+        sx: f32,
+        sy: f32,
+        pivot_x: f32,
+        pivot_y: f32,
+    ) {
+        let tx = pivot_x * (1.0 - sx) + dx;
+        let ty = pivot_y * (1.0 - sy) + dy;
+        let m = Matrix3x2 {
+            M11: sx * self.base_transform.M11,
+            M12: sx * self.base_transform.M12,
+            M21: sy * self.base_transform.M21,
+            M22: sy * self.base_transform.M22,
+            M31: tx * self.base_transform.M11 + ty * self.base_transform.M21 + self.base_transform.M31,
+            M32: tx * self.base_transform.M12 + ty * self.base_transform.M22 + self.base_transform.M32,
+        };
+        unsafe {
+            self.dc.SetTransform(&m);
+        }
+    }
+
+    pub fn reset_transform(&self) {
+        unsafe {
+            self.dc.SetTransform(&self.base_transform);
         }
     }
 
@@ -169,7 +213,8 @@ impl<'a> Painter<'a> {
     }
 
     fn brush(&self, color: Rgba) -> Option<ID2D1SolidColorBrush> {
-        let c: D2D1_COLOR_F = to_d2d_color(color);
+        let mut c: D2D1_COLOR_F = to_d2d_color(color);
+        c.a *= self.alpha_mul;
         unsafe { self.dc.CreateSolidColorBrush(&c, None).ok() }
     }
 
@@ -220,33 +265,101 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws Buddy's signature glowing eye capsule (layered soft aura + core + specular dot).
-    pub fn glow_eye(&self, cx: f32, cy: f32, w: f32, h: f32, glow: Rgba, lit: bool) {
-        let aura = if lit { 0.24 } else { 0.14 };
+    /// Draws Buddy's signature 3-layer parallax glowing eye capsule
+    /// (lagging aura = Follow Through, core = Squash & Stretch, leading specular = Solid Drawing).
+    #[allow(clippy::too_many_arguments)]
+    pub fn glow_eye_parallax(
+        &self,
+        cx: f32,
+        cy: f32,
+        aura_cx: f32,
+        aura_cy: f32,
+        w: f32,
+        h: f32,
+        spec_dx: f32,
+        spec_dy: f32,
+        glow: Rgba,
+        lit: bool,
+    ) {
+        let aura = if lit { 0.28 } else { 0.16 };
         self.fill_round_rect(
-            RectF::new(cx - w * 0.9, cy - h * 0.8, w * 1.8, h * 1.6),
-            w * 0.9,
-            glow.with_alpha(aura * 0.45),
+            RectF::new(aura_cx - w * 0.94, aura_cy - h * 0.84, w * 1.88, h * 1.68),
+            w * 0.94,
+            glow.with_alpha(aura * 0.42),
         );
         self.fill_round_rect(
-            RectF::new(cx - w * 0.68, cy - h * 0.64, w * 1.36, h * 1.28),
-            w * 0.68,
+            RectF::new(aura_cx - w * 0.70, aura_cy - h * 0.66, w * 1.40, h * 1.32),
+            w * 0.70,
             glow.with_alpha(aura),
         );
-        let core_alpha = if lit { 1.0 } else { 0.92 };
+        let core_alpha = if lit { 1.0 } else { 0.94 };
         self.fill_round_rect(
             RectF::new(cx - w * 0.5, cy - h * 0.5, w, h),
             (w * 0.5).min(h * 0.5),
             Rgba::rgba8(255, 255, 255, core_alpha),
         );
-        if h >= 8.0 {
+        if h >= 7.0 {
             self.fill_ellipse(
-                cx - w * 0.16,
-                cy - h * 0.24,
-                (w * 0.18).max(0.8),
-                (h * 0.11).max(0.8),
-                Rgba::rgba8(224, 242, 254, 0.72),
+                cx - w * 0.16 + spec_dx,
+                cy - h * 0.24 + spec_dy,
+                (w * 0.19).max(0.8),
+                (h * 0.12).max(0.8),
+                Rgba::rgba8(224, 242, 254, 0.82),
             );
+        }
+    }
+
+    /// Solid Drawing glass specular rim & ambient inner glow for tactile physical depth.
+    pub fn glass_rim(&self, r: RectF, radius: f32, accent: Rgba, intensity: f32) {
+        let k = intensity.clamp(0.0, 1.5);
+        // Outer soft crisp rim
+        self.stroke_round_rect(r, radius, 1.0, Rgba::rgba8(255, 255, 255, 0.14 * k));
+        // Inner top specular edge highlight
+        let pad_x = (radius * 0.75).min(r.w * 0.25);
+        if r.w > pad_x * 2.0 + 10.0 {
+            self.line(
+                r.x + pad_x,
+                r.y + 1.0,
+                r.x + r.w - pad_x,
+                r.y + 1.0,
+                1.0,
+                Rgba::rgba8(255, 255, 255, 0.28 * k),
+            );
+            // Subtle top ambient accent reflection
+            self.line(
+                r.x + pad_x * 1.4,
+                r.y + 2.5,
+                r.x + r.w - pad_x * 1.4,
+                r.y + 2.5,
+                1.5,
+                accent.with_alpha(0.14 * k),
+            );
+        }
+        // Subtle bottom inner shadow rim for thickness
+        if r.h >= 24.0 && r.w > pad_x * 2.0 + 10.0 {
+            self.line(
+                r.x + pad_x,
+                r.y + r.h - 1.5,
+                r.x + r.w - pad_x,
+                r.y + r.h - 1.5,
+                1.0,
+                Rgba::rgba8(0, 0, 0, 0.28 * k),
+            );
+        }
+    }
+
+    /// Draws 4 animated rounded equalizer bars (Secondary Action while music plays).
+    pub fn equalizer_bars(&self, r: RectF, phase: f32, level: f32, color: Rgba) {
+        let bar_w = ((r.w - 6.0) / 4.0).max(2.0);
+        let gap = 2.0;
+        let amp = (0.35 + level * 0.65).clamp(0.35, 1.0);
+        for i in 0..4 {
+            let fi = i as f32;
+            let wave = ((phase * (4.6 + fi * 0.9) + fi * 1.35).sin() * 0.5 + 0.5) * 0.78 + 0.22;
+            let bh = (r.h * wave * amp).max(3.0).min(r.h);
+            let bx = r.x + fi * (bar_w + gap);
+            let by = r.y + (r.h - bh) * 0.5;
+            self.fill_round_rect(RectF::new(bx, by, bar_w, bh), bar_w * 0.5, color);
         }
     }
 

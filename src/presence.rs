@@ -22,9 +22,10 @@ use windows::core::PWSTR;
 
 use crate::config::IdleFace;
 
-/// Fixed overlay window logical size (DIPs). Only the visible island rect accepts clicks.
-pub const CANVAS_W: f32 = 600.0;
-pub const CANVAS_H: f32 = 420.0;
+/// Fixed overlay window logical size (DIPs). Includes extra margin so elastic
+/// spring overshoot never clips against the HWND boundary.
+pub const CANVAS_W: f32 = 624.0;
+pub const CANVAS_H: f32 = 444.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandMode {

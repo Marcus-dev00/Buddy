@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, Interface, PCWSTR};
 use windows_numerics::Vector2;
 
-use crate::config::{AccentMode, AiProvider, Backdrop, Config, IdleFace, Lang, OpenTrigger, Rgba, Theme};
+use crate::config::{AccentMode, AiProvider, Backdrop, Config, IdleFace, Lang, MotionProfile, OpenTrigger, Rgba, Theme};
 use crate::events::{AppCommand, AppEvent, EventBus};
 use crate::i18n;
 use crate::memory::media::read_clipboard_text;
@@ -37,7 +37,7 @@ use crate::ui::{Action, HitRegion, Painter, TextAlign, TextField};
 use crate::window::update_ime_position;
 
 const WIN_W_DIP: f32 = 520.0;
-const WIN_H_DIP: f32 = 668.0;
+const WIN_H_DIP: f32 = 704.0;
 const CLASS_NAME: PCWSTR = w!("BuddySettingsWindowClass");
 const TIMER_CARET: usize = 1;
 const VK_V: u32 = 0x56;
@@ -475,6 +475,14 @@ impl SettingsCtx {
                             (s.trigger_click, cfg.open_trigger == OpenTrigger::Click, Action::SetOpenTrigger(OpenTrigger::Click)),
                         ],
                     );
+                    seg_row(
+                        s.settings_motion,
+                        &[
+                            (s.motion_bouncy, cfg.motion == MotionProfile::Bouncy, Action::SetMotion(MotionProfile::Bouncy)),
+                            (s.motion_smooth, cfg.motion == MotionProfile::Smooth, Action::SetMotion(MotionProfile::Smooth)),
+                            (s.motion_reduced, cfg.motion == MotionProfile::Reduced, Action::SetMotion(MotionProfile::Reduced)),
+                        ],
+                    );
 
                     p.text(
                         RectF::new(x, y, 160.0, 28.0),
@@ -865,6 +873,7 @@ unsafe extern "system" fn settings_wnd_proc(
                         Action::SetBackdrop(b) => next.backdrop = b,
                         Action::SetAccent(a) => next.accent_mode = a,
                         Action::SetOpenTrigger(t) => next.open_trigger = t,
+                        Action::SetMotion(m) => next.motion = m,
                         Action::ToggleShowDate => next.clock_show_date = !next.clock_show_date,
                         Action::ToggleOledHide => next.oled_hide = !next.oled_hide,
                         Action::ToggleSlimOnMax => next.slim_on_maximize = !next.slim_on_maximize,

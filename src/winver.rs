@@ -12,7 +12,9 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     KEY_READ, REG_DWORD, REG_SZ,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SPI_GETDESKWALLPAPER,
+};
 use windows::core::{w, PCWSTR};
 
 /// Returns the Windows NT build number from Registry (`CurrentBuildNumber`).
@@ -46,6 +48,21 @@ pub fn transparency_enabled() -> bool {
 /// True when host backdrop Acrylic blur is available and enabled.
 pub fn blur_behind() -> bool {
     is_win11() && transparency_enabled()
+}
+
+/// True when Windows client-area animations are enabled (defaults to true).
+pub fn animations_enabled() -> bool {
+    let mut enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut i32 as *mut c_void),
+            Default::default(),
+        )
+        .is_ok()
+    };
+    if ok { enabled != 0 } else { true }
 }
 
 /// True when the system UI language defaults to Chinese (primary lang ID 0x04).

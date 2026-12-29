@@ -9,7 +9,6 @@
 //!                 ├── border   (ShapeVisual? no — drawn crisply inside content surface!)
 //!                 └── content  (SpriteVisual: CompositionDrawingSurface rendered via Direct2D)
 
-use std::time::Duration;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionBitmapInterpolationMode, CompositionBrush, CompositionColorBrush,
@@ -140,13 +139,7 @@ impl IslandVisual {
         Ok(())
     }
 
-    pub fn set_shape(
-        &mut self,
-        device: &RenderDevice,
-        shape: IslandShape,
-        scale: f32,
-        animate: bool,
-    ) -> Result<()> {
+    pub fn set_shape_immediate(&mut self, shape: IslandShape, scale: f32) -> Result<()> {
         self.current_shape = shape;
         self.current_scale = scale;
 
@@ -169,59 +162,27 @@ impl IslandVisual {
             Z: 0.0,
         };
 
-        if !animate {
-            let _ = self.shell.StopAnimation(h!("Offset"));
-            let _ = self.shell.StopAnimation(h!("Size"));
-            let _ = self.clip_geom.StopAnimation(h!("Size"));
-            let _ = self.clip_geom.StopAnimation(h!("CornerRadius"));
-            let _ = self.content_visual.StopAnimation(h!("Offset"));
-
-            self.shell.SetOffset(target_offset)?;
-            self.shell.SetSize(target_size)?;
-            self.clip_geom.SetSize(target_size)?;
-            self.clip_geom.SetCornerRadius(target_radius)?;
-            self.content_visual.SetOffset(content_offset)?;
-            return Ok(());
-        }
-
-        let c = &device.compositor;
-        let duration = Duration::from_millis(240);
-        // Smooth Dynamic-Island spring-like deceleration curve (gentle settle, zero jitter).
-        let ease = c.CreateCubicBezierEasingFunction(
-            Vector2 { X: 0.22, Y: 1.0 },
-            Vector2 { X: 0.36, Y: 1.0 },
-        )?;
-
         self.shell.SetOffset(target_offset)?;
-        let anim_offset = c.CreateVector3KeyFrameAnimation()?;
-        anim_offset.SetDuration(duration.into())?;
-        anim_offset.InsertKeyFrameWithEasingFunction(1.0, target_offset, &ease)?;
-        self.shell.StartAnimation(h!("Offset"), &anim_offset)?;
-
         self.shell.SetSize(target_size)?;
-        let anim_size = c.CreateVector2KeyFrameAnimation()?;
-        anim_size.SetDuration(duration.into())?;
-        anim_size.InsertKeyFrameWithEasingFunction(1.0, target_size, &ease)?;
-        self.shell.StartAnimation(h!("Size"), &anim_size)?;
-
         self.clip_geom.SetSize(target_size)?;
-        let anim_clip_size = c.CreateVector2KeyFrameAnimation()?;
-        anim_clip_size.SetDuration(duration.into())?;
-        anim_clip_size.InsertKeyFrameWithEasingFunction(1.0, target_size, &ease)?;
-        self.clip_geom.StartAnimation(h!("Size"), &anim_clip_size)?;
-
         self.clip_geom.SetCornerRadius(target_radius)?;
-        let anim_radius = c.CreateVector2KeyFrameAnimation()?;
-        anim_radius.SetDuration(duration.into())?;
-        anim_radius.InsertKeyFrameWithEasingFunction(1.0, target_radius, &ease)?;
-        self.clip_geom.StartAnimation(h!("CornerRadius"), &anim_radius)?;
-
         self.content_visual.SetOffset(content_offset)?;
-        let anim_content = c.CreateVector3KeyFrameAnimation()?;
-        anim_content.SetDuration(duration.into())?;
-        anim_content.InsertKeyFrameWithEasingFunction(1.0, content_offset, &ease)?;
-        self.content_visual.StartAnimation(h!("Offset"), &anim_content)?;
-
         Ok(())
+    }
+
+    pub fn set_shape(
+        &mut self,
+        device: &RenderDevice,
+        shape: IslandShape,
+        scale: f32,
+        animate: bool,
+    ) -> Result<()> {
+        let _ = (device, animate);
+        let _ = self.shell.StopAnimation(h!("Offset"));
+        let _ = self.shell.StopAnimation(h!("Size"));
+        let _ = self.clip_geom.StopAnimation(h!("Size"));
+        let _ = self.clip_geom.StopAnimation(h!("CornerRadius"));
+        let _ = self.content_visual.StopAnimation(h!("Offset"));
+        self.set_shape_immediate(shape, scale)
     }
 }
