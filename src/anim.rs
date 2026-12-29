@@ -32,6 +32,15 @@ impl Spring {
         self.vel += dv;
     }
 
+    pub fn is_settled(&self, eps: f32) -> bool {
+        (self.pos - self.target).abs() <= eps && self.vel.abs() <= eps * 12.0
+    }
+
+    pub fn snap(&mut self) {
+        self.pos = self.target;
+        self.vel = 0.0;
+    }
+
     /// Advances the spring using sub-stepped semi-implicit Euler for stability.
     pub fn step(&mut self, dt: f32, omega: f32, zeta: f32) {
         let clamped_dt = dt.clamp(0.0, 0.033);
@@ -308,7 +317,7 @@ mod tests {
             false,
             false,
             PanelId::Music,
-            false,
+            None,
             CANVAS_W,
         );
         let expanded = target_shape(
@@ -317,7 +326,7 @@ mod tests {
             false,
             false,
             PanelId::Ai,
-            false,
+            None,
             CANVAS_W,
         );
 

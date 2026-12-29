@@ -571,7 +571,9 @@ fn draw_expanded(
         );
         ui.settings.scroll.view_h = (content.h - 38.0).max(40.0);
         ui.settings.scroll.content_h = total_h;
-        ui.settings.scroll.offset = ui.settings.scroll.offset.min(ui.settings.scroll.max_offset());
+        let max_off = ui.settings.scroll.max_offset();
+        ui.settings.scroll.offset = ui.settings.scroll.offset.min(max_off);
+        ui.settings.scroll_target = ui.settings.scroll_target.min(max_off);
     } else {
         match ui.active_tab {
             PanelId::Music => {

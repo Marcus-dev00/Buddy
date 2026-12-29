@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, PCWSTR};
 
 use crate::ai::{extract_first_code_block, stream_chat_turn, test_connection, ChatMessage};
-use crate::config::{self, AccentMode, Config, IdleFace, OpenTrigger, Rgba, Theme};
+use crate::config::{self, AccentMode, Config, IdleFace, MotionProfile, OpenTrigger, Rgba, Theme};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
 use crate::i18n;
@@ -75,6 +75,7 @@ const TIMER_CARET: usize = 6;
 const TIMER_OSD: usize = 7;
 const TIMER_LYRICS: usize = 8;
 const TIMER_AMBIENT: usize = 9;
+const TIMER_UI_ANIM: usize = 10;
 
 const SLEEP_AFTER_MS: u32 = 10 * 60 * 1000;
 const OSD_DURATION_MS: u32 = 1800;
@@ -156,6 +157,9 @@ pub struct App {
     // Ambient D2D timer (12Hz only when equalizer / sleep zZ / watching pulse is visible)
     ambient_timer_on: bool,
     last_ambient_tick: Instant,
+    // On-demand 16ms UI spring animation timer (only while Settings springs are moving)
+    ui_anim_timer_on: bool,
+    last_ui_anim_tick: Instant,
     blink_tick: u32,
 
     mode: IslandMode,
@@ -184,7 +188,7 @@ impl App {
         let metrics = primary_monitor_metrics();
         let device = RenderDevice::new()?;
         let mode = IslandMode::Collapsed;
-        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, PanelId::Music, false, CANVAS_W);
+        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, PanelId::Music, None, CANVAS_W);
         let mut visual = IslandVisual::attach(
             &device,
             hwnd,
@@ -275,6 +279,8 @@ impl App {
             pilot_status: PilotStatus::Idle,
             ambient_timer_on: false,
             last_ambient_tick: Instant::now(),
+            ui_anim_timer_on: false,
+            last_ui_anim_tick: Instant::now(),
             blink_tick: 0,
             mode,
             ui: IslandUiState::default(),
@@ -313,7 +319,11 @@ impl App {
             self.cfg.clock_show_date,
             self.has_live_media_pill(),
             self.ui.active_tab,
-            self.ui.settings.open,
+            if self.ui.settings.open {
+                Some(self.ui.settings.tab)
+            } else {
+                None
+            },
             CANVAS_W,
         )
     }
@@ -391,6 +401,38 @@ impl App {
         self.redraw();
     }
 
+    fn sync_ui_anim_timer(&mut self) {
+        let want = self.mode == IslandMode::Expanded
+            && self.ui.settings.open
+            && self.ui.settings.is_animating();
+        if want && !self.ui_anim_timer_on {
+            self.ui_anim_timer_on = true;
+            self.last_ui_anim_tick = Instant::now();
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_UI_ANIM, 16, None);
+            }
+        } else if !want && self.ui_anim_timer_on {
+            self.ui_anim_timer_on = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_UI_ANIM);
+            }
+        }
+    }
+
+    fn step_ui_anim(&mut self) {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_ui_anim_tick)
+            .as_secs_f32()
+            .clamp(0.001, 0.033);
+        self.last_ui_anim_tick = now;
+        let max_off = self.ui.settings.scroll.max_offset();
+        self.ui.settings.scroll_target = self.ui.settings.scroll_target.clamp(0.0, max_off);
+        self.ui.settings.step_animations(dt, self.cfg.motion);
+        self.redraw();
+        self.sync_ui_anim_timer();
+    }
+
     fn active_tab_index(&self) -> usize {
         PanelId::ALL
             .iter()
@@ -408,6 +450,7 @@ impl App {
     pub fn on_timer(&mut self, id: usize) {
         match id {
             TIMER_AMBIENT => self.step_ambient(),
+            TIMER_UI_ANIM => self.step_ui_anim(),
             TIMER_CURSOR => self.poll_cursor(),
             TIMER_PRESENCE => self.poll_presence(),
             TIMER_CLOCK => self.poll_clock(),
@@ -640,6 +683,7 @@ impl App {
         self.sync_rhythm_flag();
         self.sync_lyrics_timer();
         self.sync_eyes_visibility();
+        self.sync_ui_anim_timer();
         let shape = self.current_shape();
         let scale = self.metrics.scale();
         let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
@@ -907,6 +951,7 @@ impl App {
                     self.reload_memories();
                 }
                 self.sync_ambient_timer();
+                self.sync_ui_anim_timer();
                 self.redraw();
                 let _ = self.visual.animate_to_shape(
                     &self.device,
@@ -998,13 +1043,25 @@ impl App {
                     SettingsTab::General
                 };
                 if self.ui.settings.tab != next {
-                    self.ui.settings.tab = next;
-                    self.ui.settings.scroll.offset = 0.0;
+                    self.ui.settings.trigger_tab_switch(next, self.cfg.motion);
                     self.ui.settings.focused_ai = None;
                     if next == SettingsTab::Ai {
                         self.ui.settings.sync_ai_fields(&self.cfg.ai);
                     }
+                    self.sync_ui_anim_timer();
                     self.redraw();
+                    let _ = self.visual.animate_to_shape(
+                        &self.device,
+                        self.current_shape(),
+                        self.mode,
+                        &self.theme,
+                        self.metrics.scale(),
+                        self.cfg.motion,
+                        true,
+                        false,
+                        false,
+                        false,
+                    );
                 }
             }
             Action::SettingsOpacityStart => {
@@ -1104,6 +1161,13 @@ impl App {
                 self.ui.settings.model_field.set_text(prov.default_model());
                 self.ui.settings.ai_status = None;
                 self.cfg = next;
+                if self.ui.settings.open {
+                    self.ui.settings.sync_anim_targets(
+                        &self.cfg,
+                        self.cfg.motion == MotionProfile::Reduced,
+                    );
+                    self.sync_ui_anim_timer();
+                }
                 self.redraw();
             }
             Action::SettingsAiFocus(code) => {
@@ -1469,7 +1533,8 @@ impl App {
     pub fn on_wheel(&mut self, delta: f32) {
         if self.mode == IslandMode::Expanded {
             if self.ui.settings.open {
-                self.ui.settings.scroll.wheel(delta * 0.45);
+                self.ui.settings.wheel_smooth(delta * 0.45, self.cfg.motion);
+                self.sync_ui_anim_timer();
                 self.redraw();
                 return;
             }
@@ -2049,6 +2114,13 @@ impl App {
             );
         }
         self.sync_ambient_timer();
+        if self.ui.settings.open {
+            self.ui.settings.sync_anim_targets(
+                &self.cfg,
+                self.cfg.motion == MotionProfile::Reduced,
+            );
+            self.sync_ui_anim_timer();
+        }
         self.redraw();
     }
 
@@ -2061,10 +2133,16 @@ impl App {
         let was_open = self.ui.settings.open;
         if !was_open {
             self.ui.settings.sync_ai_fields(&self.cfg.ai);
+            self.ui.settings.tab = tab;
+            self.ui.settings.sync_anim_targets(&self.cfg, true);
+            self.ui.settings.trigger_open_fade(self.cfg.motion);
+        } else if self.ui.settings.tab != tab {
+            self.ui.settings.trigger_tab_switch(tab, self.cfg.motion);
         }
         self.ui.settings.open = true;
         self.ui.settings.tab = tab;
         self.ui.settings.scroll.offset = 0.0;
+        self.ui.settings.scroll_target = 0.0;
         self.ui.settings.backup_note = false;
         self.ui.settings.focused_ai = None;
         self.ui.ai_input.focused = false;
@@ -2085,6 +2163,7 @@ impl App {
                 self.cfg.motion,
                 false,
             );
+            self.sync_ui_anim_timer();
             self.redraw();
             let _ = self.visual.animate_to_shape(
                 &self.device,
@@ -2108,6 +2187,7 @@ impl App {
         self.ui.settings.open = false;
         self.ui.settings.focused_ai = None;
         self.ui.hovered_action = None;
+        self.sync_ui_anim_timer();
         let shape = self.current_shape();
         let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
         let _ = self.visual.set_tab_pill(

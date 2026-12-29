@@ -281,7 +281,7 @@ impl Theme {
         let t = (cfg.opacity.clamp(0, 100) as f32) / 100.0;
         let use_host_blur = cfg.backdrop == Backdrop::Glass && blur_available;
         let tint_alpha = match cfg.backdrop {
-            Backdrop::Glass if use_host_blur => 0.08 + t * 0.88,
+            Backdrop::Glass if use_host_blur => 0.08 + t * 0.92,
             Backdrop::Solid => 0.15 + t * 0.85,
             // Graceful fallback when transparency effects are disabled:
             Backdrop::Glass => 0.15 + t * 0.85,
@@ -302,7 +302,7 @@ impl Theme {
         Self {
             use_host_blur,
             tint: Rgba::rgba8(8, 9, 12, tint_alpha),
-            collapsed_tint: Rgba::rgba8(4, 5, 7, 0.985),
+            collapsed_tint: Rgba::rgba8(2, 3, 5, 1.0),
             border: Rgba::rgba8(255, 255, 255, 0.085),
             border_top: Rgba::rgba8(255, 255, 255, 0.06),
             border_bottom: Rgba::rgba8(255, 255, 255, 0.11),
@@ -470,6 +470,9 @@ mod tests {
         let glass_high = Theme::resolve(&cfg_high, true, (56, 189, 248));
         assert!(glass_low.use_host_blur);
         assert!(glass_high.tint.a - glass_low.tint.a > 0.80);
+        assert_eq!(glass_low.collapsed_tint.a, 1.0);
+        assert_eq!(glass_high.collapsed_tint.a, 1.0);
+        assert_eq!(glass_high.tint.a, 1.0);
 
         let solid_low = Theme::resolve(
             &Config {

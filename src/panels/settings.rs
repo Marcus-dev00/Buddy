@@ -1,7 +1,9 @@
-//! Embedded Settings panel rendered directly inside the Dynamic Island (`536×416`).
+//! Embedded Settings panel rendered directly inside the Dynamic Island (`536×416` / `536×392`).
 //! Shares the same GPU concave-ear notch, frosted Acrylic glass, and 180Hz morphing
-//! as every other panel — zero separate Win32 window!
+//! as every other panel — plus spring-sliding sub-tab pill, directional slide-fade body
+//! transitions, spring-sliding segmented thumbs, animated toggle switches, and smooth scroll.
 
+use crate::anim::Spring;
 use crate::config::{
     AccentMode, AiConfig, AiProvider, Backdrop, Config, IdleFace, Lang, MotionProfile, OpenTrigger,
     Rgba, Theme,
@@ -42,11 +44,11 @@ impl SettingsAiField {
     }
 }
 
-#[derive(Default)]
 pub struct InlineSettingsState {
     pub open: bool,
     pub tab: SettingsTab,
     pub scroll: ScrollView,
+    pub scroll_target: f32,
     pub opacity_bar_rect: RectF,
     pub backup_note: bool,
     pub url_field: TextField,
@@ -55,9 +57,233 @@ pub struct InlineSettingsState {
     pub focused_ai: Option<SettingsAiField>,
     pub ai_status: Option<(bool, String)>,
     pub ai_testing: bool,
+    // Spring animation states (on-demand 16ms timer, killed immediately when settled!)
+    anim_initialized: bool,
+    pub subtab_spring: Spring,
+    pub tab_enter: Spring,
+    pub tab_enter_dir: f32,
+    pub seg_springs: [Spring; 7],
+    pub toggle_springs: [Spring; 13],
+}
+
+impl Default for InlineSettingsState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: SettingsTab::General,
+            scroll: ScrollView::default(),
+            scroll_target: 0.0,
+            opacity_bar_rect: RectF::default(),
+            backup_note: false,
+            url_field: TextField::default(),
+            key_field: TextField::default(),
+            model_field: TextField::default(),
+            focused_ai: None,
+            ai_status: None,
+            ai_testing: false,
+            anim_initialized: false,
+            subtab_spring: Spring::new(0.0),
+            tab_enter: Spring::new(1.0),
+            tab_enter_dir: 0.0,
+            seg_springs: [Spring::new(0.0); 7],
+            toggle_springs: [Spring::new(0.0); 13],
+        }
+    }
 }
 
 impl InlineSettingsState {
+    fn config_seg_targets(cfg: &Config) -> [f32; 7] {
+        [
+            match cfg.language {
+                Lang::Zh => 0.0,
+                Lang::En => 1.0,
+            },
+            match cfg.idle_face {
+                IdleFace::Tool => 0.0,
+                IdleFace::Eyes => 1.0,
+            },
+            match cfg.backdrop {
+                Backdrop::Glass => 0.0,
+                Backdrop::Solid => 1.0,
+            },
+            match cfg.accent_mode {
+                AccentMode::Cyan => 0.0,
+                AccentMode::Wallpaper => 1.0,
+                AccentMode::Windows => 2.0,
+            },
+            match cfg.open_trigger {
+                OpenTrigger::Hover => 0.0,
+                OpenTrigger::Click => 1.0,
+            },
+            match cfg.motion {
+                MotionProfile::Bouncy => 0.0,
+                MotionProfile::Smooth => 1.0,
+                MotionProfile::Reduced => 2.0,
+            },
+            match cfg.ai.provider {
+                AiProvider::OpenAi => 0.0,
+                AiProvider::Anthropic => 1.0,
+                AiProvider::Gemini => 2.0,
+                AiProvider::Ollama => 3.0,
+            },
+        ]
+    }
+
+    fn config_toggle_targets(cfg: &Config) -> [f32; 13] {
+        [
+            cfg.clock_show_date as u8 as f32,
+            cfg.oled_hide as u8 as f32,
+            cfg.slim_on_maximize as u8 as f32,
+            cfg.hide_in_games as u8 as f32,
+            cfg.synced_lyrics as u8 as f32,
+            cfg.closed_lyrics as u8 as f32,
+            cfg.music_rhythm as u8 as f32,
+            cfg.osd_popups as u8 as f32,
+            cfg.quick_search_enabled as u8 as f32,
+            cfg.quicklook_enabled as u8 as f32,
+            cfg.autostart as u8 as f32,
+            cfg.ai.web_search as u8 as f32,
+            cfg.ai.thinking_enabled as u8 as f32,
+        ]
+    }
+
+    pub fn sync_anim_targets(&mut self, cfg: &Config, snap: bool) {
+        self.subtab_spring.set_target(match self.tab {
+            SettingsTab::General => 0.0,
+            SettingsTab::Ai => 1.0,
+        });
+        let segs = Self::config_seg_targets(cfg);
+        for (sp, t) in self.seg_springs.iter_mut().zip(segs) {
+            sp.set_target(t);
+        }
+        let toggles = Self::config_toggle_targets(cfg);
+        for (sp, t) in self.toggle_springs.iter_mut().zip(toggles) {
+            sp.set_target(t);
+        }
+        if snap || !self.anim_initialized {
+            self.subtab_spring.snap();
+            for sp in &mut self.seg_springs {
+                sp.snap();
+            }
+            for sp in &mut self.toggle_springs {
+                sp.snap();
+            }
+            self.tab_enter.target = 1.0;
+            self.tab_enter.snap();
+            self.scroll_target = self.scroll.offset;
+            self.anim_initialized = true;
+        }
+    }
+
+    pub fn trigger_open_fade(&mut self, profile: MotionProfile) {
+        self.tab_enter_dir = 0.0;
+        if profile == MotionProfile::Reduced {
+            self.tab_enter = Spring::new(1.0);
+        } else {
+            self.tab_enter = Spring {
+                pos: 0.0,
+                vel: 0.0,
+                target: 1.0,
+            };
+        }
+    }
+
+    pub fn trigger_tab_switch(&mut self, next: SettingsTab, profile: MotionProfile) {
+        let dir = if next == SettingsTab::Ai { 1.0 } else { -1.0 };
+        self.tab = next;
+        self.subtab_spring.set_target(if next == SettingsTab::Ai {
+            1.0
+        } else {
+            0.0
+        });
+        self.tab_enter_dir = dir;
+        self.scroll.offset = 0.0;
+        self.scroll_target = 0.0;
+        if profile == MotionProfile::Reduced {
+            self.subtab_spring.snap();
+            self.tab_enter = Spring::new(1.0);
+        } else {
+            self.tab_enter = Spring {
+                pos: 0.0,
+                vel: 0.0,
+                target: 1.0,
+            };
+        }
+    }
+
+    pub fn wheel_smooth(&mut self, delta: f32, profile: MotionProfile) {
+        self.scroll_target = (self.scroll_target - delta).clamp(0.0, self.scroll.max_offset());
+        if profile == MotionProfile::Reduced {
+            self.scroll.offset = self.scroll_target;
+        }
+    }
+
+    pub fn is_animating(&self) -> bool {
+        !self.subtab_spring.is_settled(0.002)
+            || !self.tab_enter.is_settled(0.003)
+            || self.seg_springs.iter().any(|s| !s.is_settled(0.002))
+            || self.toggle_springs.iter().any(|s| !s.is_settled(0.003))
+            || (self.scroll.offset - self.scroll_target).abs() > 0.35
+    }
+
+    pub fn step_animations(&mut self, dt: f32, profile: MotionProfile) {
+        if profile == MotionProfile::Reduced {
+            self.subtab_spring.snap();
+            self.tab_enter.snap();
+            for sp in &mut self.seg_springs {
+                sp.snap();
+            }
+            for sp in &mut self.toggle_springs {
+                sp.snap();
+            }
+            self.scroll.offset = self.scroll_target;
+            return;
+        }
+
+        let (omega, zeta) = match profile {
+            MotionProfile::Bouncy => (24.0, 0.68),
+            MotionProfile::Smooth => (26.0, 0.96),
+            MotionProfile::Reduced => unreachable!(),
+        };
+        let tog_zeta = if profile == MotionProfile::Bouncy {
+            0.72
+        } else {
+            0.96
+        };
+
+        self.subtab_spring.step(dt, omega, zeta);
+        if self.subtab_spring.is_settled(0.002) {
+            self.subtab_spring.snap();
+        }
+
+        self.tab_enter.step(dt, 22.0, 0.86);
+        if self.tab_enter.is_settled(0.003) {
+            self.tab_enter.snap();
+        }
+
+        for sp in &mut self.seg_springs {
+            sp.step(dt, omega, zeta);
+            if sp.is_settled(0.002) {
+                sp.snap();
+            }
+        }
+
+        for sp in &mut self.toggle_springs {
+            sp.step(dt, 28.0, tog_zeta);
+            if sp.is_settled(0.003) {
+                sp.snap();
+            }
+        }
+
+        let diff = self.scroll_target - self.scroll.offset;
+        if diff.abs() <= 0.35 {
+            self.scroll.offset = self.scroll_target;
+        } else {
+            let k = 1.0 - (-dt.clamp(0.0, 0.05) * 18.0).exp();
+            self.scroll.offset += diff * k;
+        }
+    }
+
     pub fn sync_ai_fields(&mut self, ai: &AiConfig) {
         self.url_field.set_text(&ai.base_url);
         self.key_field.set_text(&ai.api_key);
@@ -105,6 +331,29 @@ pub(crate) fn mask_secret(s: &str) -> String {
     format!("{head}••••••{tail}")
 }
 
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let k = t.clamp(0.0, 1.0);
+    Rgba {
+        r: lerp_f32(a.r, b.r, k),
+        g: lerp_f32(a.g, b.g, k),
+        b: lerp_f32(a.b, b.b, k),
+        a: lerp_f32(a.a, b.a, k),
+    }
+}
+
+fn brighten(c: Rgba, add: f32) -> Rgba {
+    Rgba {
+        r: (c.r + add).min(1.0),
+        g: (c.g + add).min(1.0),
+        b: (c.b + add).min(1.0),
+        a: (c.a + add * 0.8).min(1.0),
+    }
+}
+
 fn intersect_rect(a: RectF, b: RectF) -> Option<RectF> {
     let left = a.x.max(b.x);
     let top = a.y.max(b.y);
@@ -125,6 +374,49 @@ fn clipped_hit(p: &mut Painter, rect: RectF, clip: RectF, action: Action) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_animated_toggle_row(
+    p: &mut Painter,
+    rr: RectF,
+    list_r: RectF,
+    label: &str,
+    spring: Spring,
+    accent: Rgba,
+    obsidian: Rgba,
+    fg: Rgba,
+    muted: Rgba,
+    act: Action,
+) {
+    let hov = p.is_hovered(act);
+    if hov {
+        p.fill_round_rect(
+            RectF::new(rr.x - 4.0, rr.y, rr.w + 8.0, rr.h),
+            8.0,
+            Rgba::rgba8(255, 255, 255, 0.045),
+        );
+    }
+    let label_r = RectF::new(rr.x, rr.y, rr.w - 48.0, rr.h);
+    p.text(label_r, label, 12.0, 450, fg, TextAlign::Left);
+
+    let t = spring.pos.clamp(0.0, 1.0);
+    let sw = RectF::new(rr.x + rr.w - 38.0, rr.y + (rr.h - 20.0) * 0.5, 38.0, 20.0);
+    let off_track = Rgba::rgba8(255, 255, 255, 0.16);
+    p.fill_round_rect(sw, 10.0, lerp_rgba(off_track, accent, t));
+
+    let is_light_accent = (accent.r + accent.g + accent.b) > 2.3;
+    let on_knob = if is_light_accent {
+        obsidian
+    } else {
+        Rgba::rgba8(255, 255, 255, 0.98)
+    };
+    let knob_col = lerp_rgba(muted.with_alpha(0.95), on_knob, t);
+    let stretch = (spring.vel.abs() * 0.35).clamp(0.0, 2.2);
+    let knob_cx = sw.x + 10.0 + spring.pos.clamp(-0.08, 1.08) * 18.0;
+    p.fill_ellipse(knob_cx, sw.y + 10.0, 7.5 + stretch, 7.5, knob_col);
+
+    clipped_hit(p, rr, list_r, act);
+}
+
 pub fn draw_settings_panel(
     p: &mut Painter,
     area: RectF,
@@ -136,35 +428,53 @@ pub fn draw_settings_panel(
     let s = i18n::strings(cfg.language);
     let white = Rgba::rgba8(245, 245, 247, 0.96);
     let obsidian = Rgba::rgba8(10, 11, 14, 0.96);
-    let transparent = Rgba::rgba8(0, 0, 0, 0.0);
 
-    // Top sub-tab bar (常规 / AI 模型) + subtle 返回 button
+    // Top sub-tab bar (常规 / AI 模型) with spring-sliding active pill
     let top_y = area.y + 2.0;
-    let mut tx = area.x;
-    for (label, tab, code) in [
-        (s.settings_tab_general, SettingsTab::General, 0u8),
-        (s.settings_tab_ai, SettingsTab::Ai, 1u8),
+    let w0 = (p.measure_text_width(s.settings_tab_general, 11.5, 550) + 26.0).max(62.0);
+    let w1 = (p.measure_text_width(s.settings_tab_ai, 11.5, 550) + 26.0).max(68.0);
+    let r0 = RectF::new(area.x + 2.0, top_y + 2.0, w0, 24.0);
+    let r1 = RectF::new(r0.x + r0.w + 4.0, top_y + 2.0, w1, 24.0);
+
+    // Shared recessed pill track behind both sub-tabs
+    let track_r = RectF::new(area.x, top_y, (r1.x + r1.w) - area.x + 2.0, 28.0);
+    p.fill_round_rect(track_r, 14.0, Rgba::rgba8(255, 255, 255, 0.055));
+
+    // Smoothly sliding active sub-tab pill (clamped softly so bouncy overshoot stays tasteful)
+    let sub_t = st.subtab_spring.pos.clamp(-0.08, 1.08);
+    let pill_x = lerp_f32(r0.x, r1.x, sub_t);
+    let pill_w = lerp_f32(r0.w, r1.w, sub_t).max(20.0);
+    p.fill_round_rect(
+        RectF::new(pill_x, r0.y, pill_w, r0.h),
+        12.0,
+        Rgba::rgba8(255, 255, 255, 0.16),
+    );
+
+    for (r, label, idx, act) in [
+        (r0, s.settings_tab_general, 0.0f32, Action::SetSettingsTab(0)),
+        (r1, s.settings_tab_ai, 1.0f32, Action::SetSettingsTab(1)),
     ] {
-        let active = st.tab == tab;
-        let pw = (p.measure_text_width(label, 11.5, 550) + 26.0).max(62.0);
-        let pr = RectF::new(tx, top_y, pw, 26.0);
-        p.pill_button(
-            pr,
+        let active_w = (1.0 - (st.subtab_spring.pos - idx).abs()).clamp(0.0, 1.0);
+        let hov = p.is_hovered(act);
+        let base = if hov {
+            Rgba::rgba8(245, 245, 247, 0.80)
+        } else {
+            theme.text_muted
+        };
+        let fg = lerp_rgba(base, white, active_w);
+        p.text(
+            r,
             label,
-            if active {
-                Rgba::rgba8(255, 255, 255, 0.14)
-            } else {
-                transparent
-            },
-            if active { white } else { theme.text_muted },
-            None,
-            Action::SetSettingsTab(code),
+            11.5,
+            if active_w > 0.5 { 600 } else { 500 },
+            fg,
+            TextAlign::Center,
         );
-        tx += pw + 6.0;
+        p.hit(r, act);
     }
 
     let back_w = (p.measure_text_width(s.settings_back, 11.0, 500) + 22.0).max(52.0);
-    let back_r = RectF::new(area.x + area.w - back_w, top_y + 1.0, back_w, 24.0);
+    let back_r = RectF::new(area.x + area.w - back_w, top_y + 2.0, back_w, 24.0);
     p.pill_button(
         back_r,
         s.settings_back,
@@ -175,17 +485,20 @@ pub fn draw_settings_panel(
     );
 
     // Scrollable body viewport (right 8px lane reserved for subtle scrollbar thumb)
-    let list_r = RectF::new(area.x, area.y + 36.0, area.w - 8.0, (area.h - 38.0).max(40.0));
-    let x = list_r.x;
+    let list_r = RectF::new(area.x, area.y + 38.0, area.w - 8.0, (area.h - 40.0).max(40.0));
+    let enter_alpha = st.tab_enter.pos.clamp(0.0, 1.0);
+    let slide_dx = (1.0 - st.tab_enter.pos) * st.tab_enter_dir * 26.0;
+    let x = list_r.x + slide_dx;
     let w = list_r.w;
     let start_y = list_r.y - st.scroll.offset;
     let mut y = start_y;
 
     p.push_clip(list_r);
+    p.set_alpha(enter_alpha);
 
     match st.tab {
         SettingsTab::General => {
-            let mut seg_row = |label: &str, opts: &[(&str, bool, Action)]| {
+            let mut seg_row = |label: &str, seg_idx: usize, opts: &[(&str, Action)]| {
                 let row_h = 34.0;
                 p.text(
                     RectF::new(x, y, 160.0, 28.0),
@@ -204,17 +517,29 @@ pub fn draw_settings_panel(
                     Rgba::rgba8(255, 255, 255, 0.07),
                 );
                 let sw = group_w / count;
-                for (i, (txt, active, act)) in opts.iter().enumerate() {
+                let sp_pos = st.seg_springs[seg_idx].pos.clamp(-0.08, count - 0.92);
+                let thumb_x = (gx + sp_pos * sw + 2.0).clamp(gx + 1.0, gx + group_w - sw + 1.0);
+                p.fill_round_rect(
+                    RectF::new(thumb_x, y + 3.0, sw - 4.0, 22.0),
+                    11.0,
+                    white,
+                );
+
+                for (i, (txt, act)) in opts.iter().enumerate() {
                     let br = RectF::new(gx + i as f32 * sw + 2.0, y + 3.0, sw - 4.0, 22.0);
-                    if *active {
-                        p.fill_round_rect(br, 11.0, white);
-                    }
+                    let active_w =
+                        (1.0 - (st.seg_springs[seg_idx].pos - i as f32).abs()).clamp(0.0, 1.0);
+                    let base = if p.is_hovered(*act) {
+                        white.with_alpha(0.85)
+                    } else {
+                        theme.text_secondary
+                    };
                     p.text(
                         br,
                         txt,
                         11.0,
-                        if *active { 600 } else { 450 },
-                        if *active { obsidian } else { theme.text_secondary },
+                        if active_w > 0.5 { 600 } else { 450 },
+                        lerp_rgba(base, obsidian, active_w),
                         TextAlign::Center,
                     );
                     clipped_hit(p, br, list_r, *act);
@@ -224,94 +549,55 @@ pub fn draw_settings_panel(
 
             seg_row(
                 s.settings_lang,
+                0,
                 &[
-                    ("中文", cfg.language == Lang::Zh, Action::SetLang(Lang::Zh)),
-                    ("English", cfg.language == Lang::En, Action::SetLang(Lang::En)),
+                    ("中文", Action::SetLang(Lang::Zh)),
+                    ("English", Action::SetLang(Lang::En)),
                 ],
             );
             seg_row(
                 s.settings_idle_face,
+                1,
                 &[
-                    (
-                        s.face_tool,
-                        cfg.idle_face == IdleFace::Tool,
-                        Action::SetIdleFace(IdleFace::Tool),
-                    ),
-                    (
-                        s.face_eyes,
-                        cfg.idle_face == IdleFace::Eyes,
-                        Action::SetIdleFace(IdleFace::Eyes),
-                    ),
+                    (s.face_tool, Action::SetIdleFace(IdleFace::Tool)),
+                    (s.face_eyes, Action::SetIdleFace(IdleFace::Eyes)),
                 ],
             );
             seg_row(
                 s.settings_backdrop,
+                2,
                 &[
-                    (
-                        s.backdrop_glass,
-                        cfg.backdrop == Backdrop::Glass,
-                        Action::SetBackdrop(Backdrop::Glass),
-                    ),
-                    (
-                        s.backdrop_solid,
-                        cfg.backdrop == Backdrop::Solid,
-                        Action::SetBackdrop(Backdrop::Solid),
-                    ),
+                    (s.backdrop_glass, Action::SetBackdrop(Backdrop::Glass)),
+                    (s.backdrop_solid, Action::SetBackdrop(Backdrop::Solid)),
                 ],
             );
             seg_row(
                 s.settings_accent,
+                3,
                 &[
-                    (
-                        s.accent_cyan,
-                        cfg.accent_mode == AccentMode::Cyan,
-                        Action::SetAccent(AccentMode::Cyan),
-                    ),
+                    (s.accent_cyan, Action::SetAccent(AccentMode::Cyan)),
                     (
                         s.accent_wallpaper,
-                        cfg.accent_mode == AccentMode::Wallpaper,
                         Action::SetAccent(AccentMode::Wallpaper),
                     ),
-                    (
-                        s.accent_windows,
-                        cfg.accent_mode == AccentMode::Windows,
-                        Action::SetAccent(AccentMode::Windows),
-                    ),
+                    (s.accent_windows, Action::SetAccent(AccentMode::Windows)),
                 ],
             );
             seg_row(
                 s.settings_trigger,
+                4,
                 &[
-                    (
-                        s.trigger_hover,
-                        cfg.open_trigger == OpenTrigger::Hover,
-                        Action::SetOpenTrigger(OpenTrigger::Hover),
-                    ),
-                    (
-                        s.trigger_click,
-                        cfg.open_trigger == OpenTrigger::Click,
-                        Action::SetOpenTrigger(OpenTrigger::Click),
-                    ),
+                    (s.trigger_hover, Action::SetOpenTrigger(OpenTrigger::Hover)),
+                    (s.trigger_click, Action::SetOpenTrigger(OpenTrigger::Click)),
                 ],
             );
             seg_row(
                 s.settings_motion,
+                5,
                 &[
-                    (
-                        s.motion_bouncy,
-                        cfg.motion == MotionProfile::Bouncy,
-                        Action::SetMotion(MotionProfile::Bouncy),
-                    ),
-                    (
-                        s.motion_smooth,
-                        cfg.motion == MotionProfile::Smooth,
-                        Action::SetMotion(MotionProfile::Smooth),
-                    ),
-                    (
-                        s.motion_reduced,
-                        cfg.motion == MotionProfile::Reduced,
-                        Action::SetMotion(MotionProfile::Reduced),
-                    ),
+                    (s.motion_bouncy, Action::SetMotion(MotionProfile::Bouncy)),
+                    (s.motion_smooth, Action::SetMotion(MotionProfile::Smooth)),
+                    (s.motion_reduced, Action::SetMotion(MotionProfile::Reduced)),
                 ],
             );
 
@@ -325,7 +611,7 @@ pub fn draw_settings_panel(
                 TextAlign::Left,
             );
             let bar = RectF::new(x + w - 264.0, y + 11.0, 264.0, 6.0);
-            st.opacity_bar_rect = bar;
+            st.opacity_bar_rect = RectF::new(list_r.x + w - 264.0, bar.y, bar.w, bar.h);
             let frac = (cfg.opacity.clamp(0, 100) as f32) / 100.0;
             p.progress_bar(bar, frac, Rgba::rgba8(255, 255, 255, 0.14), white, true);
             clipped_hit(
@@ -339,69 +625,34 @@ pub fn draw_settings_panel(
             p.line(x, y, x + w, y, 1.0, Rgba::rgba8(255, 255, 255, 0.08));
             y += 10.0;
 
-            for (label, on, act) in [
-                (s.settings_show_date, cfg.clock_show_date, Action::ToggleShowDate),
-                (s.settings_oled_hide, cfg.oled_hide, Action::ToggleOledHide),
-                (s.settings_slim_max, cfg.slim_on_maximize, Action::ToggleSlimOnMax),
-                (s.settings_hide_games, cfg.hide_in_games, Action::ToggleHideInGames),
-                (
-                    s.settings_synced_lyrics,
-                    cfg.synced_lyrics,
-                    Action::ToggleSyncedLyrics,
-                ),
-                (
-                    s.settings_closed_lyrics,
-                    cfg.closed_lyrics,
-                    Action::ToggleClosedLyrics,
-                ),
-                (
-                    s.settings_music_rhythm,
-                    cfg.music_rhythm,
-                    Action::ToggleMusicRhythm,
-                ),
-                (s.settings_osd_popups, cfg.osd_popups, Action::ToggleOsdPopups),
-                (
-                    s.settings_quick_search,
-                    cfg.quick_search_enabled,
-                    Action::ToggleQuickSearch,
-                ),
-                (
-                    s.settings_quicklook,
-                    cfg.quicklook_enabled,
-                    Action::ToggleQuickLook,
-                ),
-                (s.settings_autostart, cfg.autostart, Action::ToggleAutostart),
-            ] {
-                let rr = RectF::new(x, y, w, 28.0);
-                // Render visual toggle row without unclipped hit registration, then register clipped hit.
-                let label_r = RectF::new(rr.x, rr.y, rr.w - 48.0, rr.h);
-                p.text(label_r, label, 12.0, 450, theme.text_primary, TextAlign::Left);
-                let sw = RectF::new(rr.x + rr.w - 38.0, rr.y + (rr.h - 20.0) * 0.5, 38.0, 20.0);
-                let is_light_accent = (theme.accent.r + theme.accent.g + theme.accent.b) > 2.3;
-                p.fill_round_rect(
-                    sw,
-                    10.0,
-                    if on {
-                        theme.accent
-                    } else {
-                        Rgba::rgba8(255, 255, 255, 0.16)
-                    },
+            for (idx, (label, act)) in [
+                (s.settings_show_date, Action::ToggleShowDate),
+                (s.settings_oled_hide, Action::ToggleOledHide),
+                (s.settings_slim_max, Action::ToggleSlimOnMax),
+                (s.settings_hide_games, Action::ToggleHideInGames),
+                (s.settings_synced_lyrics, Action::ToggleSyncedLyrics),
+                (s.settings_closed_lyrics, Action::ToggleClosedLyrics),
+                (s.settings_music_rhythm, Action::ToggleMusicRhythm),
+                (s.settings_osd_popups, Action::ToggleOsdPopups),
+                (s.settings_quick_search, Action::ToggleQuickSearch),
+                (s.settings_quicklook, Action::ToggleQuickLook),
+                (s.settings_autostart, Action::ToggleAutostart),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                draw_animated_toggle_row(
+                    p,
+                    RectF::new(x, y, w, 28.0),
+                    list_r,
+                    label,
+                    st.toggle_springs[idx],
+                    theme.accent,
+                    obsidian,
+                    theme.text_primary,
+                    theme.text_muted,
+                    act,
                 );
-                let knob_x = if on { sw.x + 20.0 } else { sw.x + 2.0 };
-                p.fill_ellipse(
-                    knob_x + 8.0,
-                    sw.y + 10.0,
-                    7.5,
-                    7.5,
-                    if on && is_light_accent {
-                        obsidian
-                    } else if on {
-                        Rgba::rgba8(255, 255, 255, 0.98)
-                    } else {
-                        theme.text_muted.with_alpha(0.95)
-                    },
-                );
-                clipped_hit(p, rr, list_r, act);
                 y += 30.0;
             }
 
@@ -411,13 +662,30 @@ pub fn draw_settings_panel(
 
             let btn_w = 128.0;
             let exp_r = RectF::new(x, y, btn_w, 30.0);
-            p.fill_round_rect(exp_r, 15.0, white);
+            let exp_bg = if p.is_hovered(Action::ExportBackup) {
+                brighten(white, 0.04)
+            } else {
+                white
+            };
+            p.fill_round_rect(exp_r, 15.0, exp_bg);
             p.text(exp_r, s.settings_export, 11.5, 600, obsidian, TextAlign::Center);
             clipped_hit(p, exp_r, list_r, Action::ExportBackup);
 
             let dir_r = RectF::new(x + btn_w + 10.0, y, btn_w, 30.0);
-            p.fill_round_rect(dir_r, 15.0, Rgba::rgba8(255, 255, 255, 0.09));
-            p.text(dir_r, s.settings_open_folder, 11.5, 550, white, TextAlign::Center);
+            let dir_bg = if p.is_hovered(Action::OpenDataFolder) {
+                Rgba::rgba8(255, 255, 255, 0.16)
+            } else {
+                Rgba::rgba8(255, 255, 255, 0.09)
+            };
+            p.fill_round_rect(dir_r, 15.0, dir_bg);
+            p.text(
+                dir_r,
+                s.settings_open_folder,
+                11.5,
+                550,
+                white,
+                TextAlign::Center,
+            );
             clipped_hit(p, dir_r, list_r, Action::OpenDataFolder);
 
             if st.backup_note {
@@ -456,21 +724,27 @@ pub fn draw_settings_panel(
                 ("Ollama", AiProvider::Ollama),
             ];
             let pw = w / 4.0;
+            let sp_pos = st.seg_springs[6].pos.clamp(-0.08, 3.08);
+            let thumb_x = (x + sp_pos * pw + 3.0).clamp(x + 2.0, x + w - pw + 2.0);
+            p.fill_round_rect(RectF::new(thumb_x, y + 3.0, pw - 6.0, 26.0), 13.0, white);
             for (i, (label, prov)) in providers.into_iter().enumerate() {
                 let br = RectF::new(x + i as f32 * pw + 3.0, y + 3.0, pw - 6.0, 26.0);
-                let active = cfg.ai.provider == prov;
-                if active {
-                    p.fill_round_rect(br, 13.0, white);
-                }
+                let act = Action::SettingsAiProvider(prov);
+                let active_w = (1.0 - (st.seg_springs[6].pos - i as f32).abs()).clamp(0.0, 1.0);
+                let base = if p.is_hovered(act) {
+                    white.with_alpha(0.85)
+                } else {
+                    theme.text_secondary
+                };
                 p.text(
                     br,
                     label,
                     11.0,
-                    if active { 600 } else { 450 },
-                    if active { obsidian } else { theme.text_secondary },
+                    if active_w > 0.5 { 600 } else { 450 },
+                    lerp_rgba(base, obsidian, active_w),
                     TextAlign::Center,
                 );
-                clipped_hit(p, br, list_r, Action::SettingsAiProvider(prov));
+                clipped_hit(p, br, list_r, act);
             }
             y += 44.0;
 
@@ -507,7 +781,18 @@ pub fn draw_settings_panel(
                 let paste_w = 56.0;
                 let fr = RectF::new(x, y, w - paste_w - 8.0, 32.0);
                 let focused = st.focused_ai == Some(fid);
-                p.fill_round_rect(fr, 10.0, Rgba::rgba8(255, 255, 255, 0.06));
+                let focus_act = Action::SettingsAiFocus(fid.code());
+                p.fill_round_rect(
+                    fr,
+                    10.0,
+                    if focused {
+                        Rgba::rgba8(255, 255, 255, 0.08)
+                    } else if p.is_hovered(focus_act) {
+                        Rgba::rgba8(255, 255, 255, 0.075)
+                    } else {
+                        Rgba::rgba8(255, 255, 255, 0.06)
+                    },
+                );
                 if focused {
                     p.stroke_round_rect(fr, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.36));
                 }
@@ -556,12 +841,21 @@ pub fn draw_settings_panel(
                     );
                 }
                 p.pop_clip();
-                clipped_hit(p, fr, list_r, Action::SettingsAiFocus(fid.code()));
+                clipped_hit(p, fr, list_r, focus_act);
 
+                let paste_act = Action::SettingsAiPaste(fid.code());
                 let pr = RectF::new(fr.x + fr.w + 8.0, y, paste_w, 32.0);
-                p.fill_round_rect(pr, 10.0, Rgba::rgba8(255, 255, 255, 0.09));
+                p.fill_round_rect(
+                    pr,
+                    10.0,
+                    if p.is_hovered(paste_act) {
+                        Rgba::rgba8(255, 255, 255, 0.16)
+                    } else {
+                        Rgba::rgba8(255, 255, 255, 0.09)
+                    },
+                );
                 p.text(pr, s.settings_ai_paste, 11.0, 500, white, TextAlign::Center);
-                clipped_hit(p, pr, list_r, Action::SettingsAiPaste(fid.code()));
+                clipped_hit(p, pr, list_r, paste_act);
 
                 y += 42.0;
             }
@@ -569,58 +863,59 @@ pub fn draw_settings_panel(
             p.line(x, y, x + w, y, 1.0, Rgba::rgba8(255, 255, 255, 0.08));
             y += 10.0;
 
-            for (label, on, act) in [
-                (
-                    s.settings_ai_web,
-                    cfg.ai.web_search,
-                    Action::SettingsAiToggleWeb,
-                ),
-                (
-                    s.settings_ai_thinking,
-                    cfg.ai.thinking_enabled,
-                    Action::SettingsAiToggleThink,
-                ),
-            ] {
-                let rr = RectF::new(x, y, w, 28.0);
-                let label_r = RectF::new(rr.x, rr.y, rr.w - 48.0, rr.h);
-                p.text(label_r, label, 12.0, 450, theme.text_primary, TextAlign::Left);
-                let sw = RectF::new(rr.x + rr.w - 38.0, rr.y + (rr.h - 20.0) * 0.5, 38.0, 20.0);
-                let is_light_accent = (theme.accent.r + theme.accent.g + theme.accent.b) > 2.3;
-                p.fill_round_rect(
-                    sw,
-                    10.0,
-                    if on {
-                        theme.accent
-                    } else {
-                        Rgba::rgba8(255, 255, 255, 0.16)
-                    },
+            for (idx, (label, act)) in [
+                (s.settings_ai_web, Action::SettingsAiToggleWeb),
+                (s.settings_ai_thinking, Action::SettingsAiToggleThink),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                draw_animated_toggle_row(
+                    p,
+                    RectF::new(x, y, w, 28.0),
+                    list_r,
+                    label,
+                    st.toggle_springs[11 + idx],
+                    theme.accent,
+                    obsidian,
+                    theme.text_primary,
+                    theme.text_muted,
+                    act,
                 );
-                let knob_x = if on { sw.x + 20.0 } else { sw.x + 2.0 };
-                p.fill_ellipse(
-                    knob_x + 8.0,
-                    sw.y + 10.0,
-                    7.5,
-                    7.5,
-                    if on && is_light_accent {
-                        obsidian
-                    } else if on {
-                        Rgba::rgba8(255, 255, 255, 0.98)
-                    } else {
-                        theme.text_muted.with_alpha(0.95)
-                    },
-                );
-                clipped_hit(p, rr, list_r, act);
                 y += 32.0;
             }
 
             y += 12.0;
             let save_r = RectF::new(x, y, 114.0, 32.0);
-            p.fill_round_rect(save_r, 16.0, white);
-            p.text(save_r, s.settings_ai_save, 12.0, 600, obsidian, TextAlign::Center);
+            p.fill_round_rect(
+                save_r,
+                16.0,
+                if p.is_hovered(Action::SettingsAiSave) {
+                    brighten(white, 0.04)
+                } else {
+                    white
+                },
+            );
+            p.text(
+                save_r,
+                s.settings_ai_save,
+                12.0,
+                600,
+                obsidian,
+                TextAlign::Center,
+            );
             clipped_hit(p, save_r, list_r, Action::SettingsAiSave);
 
             let test_r = RectF::new(save_r.x + save_r.w + 10.0, y, 122.0, 32.0);
-            p.fill_round_rect(test_r, 16.0, Rgba::rgba8(255, 255, 255, 0.09));
+            p.fill_round_rect(
+                test_r,
+                16.0,
+                if p.is_hovered(Action::SettingsAiTest) {
+                    Rgba::rgba8(255, 255, 255, 0.16)
+                } else {
+                    Rgba::rgba8(255, 255, 255, 0.09)
+                },
+            );
             p.text(
                 test_r,
                 if st.ai_testing {
@@ -662,6 +957,7 @@ pub fn draw_settings_panel(
         }
     }
 
+    p.set_alpha(1.0);
     p.pop_clip();
 
     let total_h = (y - start_y).max(0.0);
@@ -704,5 +1000,48 @@ mod tests {
             assert_eq!(SettingsAiField::from_code(f.code()), f);
         }
         assert_eq!(SettingsAiField::from_code(99), SettingsAiField::BaseUrl);
+    }
+
+    #[test]
+    fn settings_springs_converge_and_settle_on_tab_switch() {
+        let cfg = Config::default();
+        let mut st = InlineSettingsState::default();
+        st.sync_anim_targets(&cfg, true);
+        assert!(!st.is_animating());
+
+        st.trigger_tab_switch(SettingsTab::Ai, MotionProfile::Bouncy);
+        assert!(st.is_animating());
+        assert_eq!(st.tab_enter.pos, 0.0);
+        assert_eq!(st.tab_enter_dir, 1.0);
+
+        for _ in 0..80 {
+            st.step_animations(1.0 / 60.0, MotionProfile::Bouncy);
+        }
+        assert!(!st.is_animating());
+        assert_eq!(st.subtab_spring.pos, 1.0);
+        assert_eq!(st.tab_enter.pos, 1.0);
+    }
+
+    #[test]
+    fn settings_toggle_and_seg_springs_track_config() {
+        let mut cfg = Config {
+            language: Lang::Zh,
+            ..Config::default()
+        };
+        let mut st = InlineSettingsState::default();
+        st.sync_anim_targets(&cfg, true);
+        assert_eq!(st.seg_springs[0].pos, 0.0);
+
+        cfg.language = Lang::En;
+        cfg.oled_hide = !cfg.oled_hide;
+        st.sync_anim_targets(&cfg, false);
+        assert!(st.is_animating());
+
+        for _ in 0..60 {
+            st.step_animations(1.0 / 60.0, MotionProfile::Smooth);
+        }
+        assert!(!st.is_animating());
+        assert_eq!(st.seg_springs[0].pos, 1.0);
+        assert_eq!(st.toggle_springs[1].pos, cfg.oled_hide as u8 as f32);
     }
 }
