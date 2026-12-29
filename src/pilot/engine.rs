@@ -542,9 +542,10 @@ fn silent_watch_loop(
                  - DONE: <short completion summary>"
             );
             let b64 = encode_jpeg_b64(&frame, &data_dir, 960);
+            let pilot_sys = crate::ai::prompts::compose_pilot_system_prompt(&data_dir);
             if let Ok(reply) = one_shot_prompt(
                 &ai_cfg,
-                "You are a concise background task monitor. Do not guess completion without evidence.",
+                &pilot_sys,
                 &prompt,
                 b64.as_deref(),
                 &cancel,

@@ -55,6 +55,10 @@ pub struct Strings {
     pub ai_copy_code: &'static str,
     pub ai_streaming: &'static str,
     pub ai_empty_hint: &'static str,
+    pub ai_memory_saved: &'static str,
+    pub ai_memory_exists: &'static str,
+    pub ai_skills_header: &'static str,
+    pub ai_skills_empty: &'static str,
 
     // Settings AI tab
     pub settings_tab_general: &'static str,
@@ -71,6 +75,8 @@ pub struct Strings {
     pub settings_ai_save: &'static str,
     pub settings_ai_saved: &'static str,
     pub settings_ai_test_ok: &'static str,
+    pub settings_ai_prompts_btn: &'static str,
+    pub settings_ai_prompts_hint: &'static str,
 
     // App Pilot
     pub pilot_approval_title: &'static str,
@@ -296,7 +302,11 @@ const ZH: Strings = Strings {
     ai_copy: "复制",
     ai_copy_code: "复制代码",
     ai_streaming: "生成中…",
-    ai_empty_hint: "可一键引用剪贴板/截图/暂存文件，或打开「托管」派发 App Pilot 任务",
+    ai_empty_hint: "支持引用剪贴板/截图/暂存，输入 /skills 查看技能、/remember 写入记忆，或开「托管」",
+    ai_memory_saved: "已写入长期记忆",
+    ai_memory_exists: "长期记忆中已有相似记录",
+    ai_skills_header: "可用技能（输入 /技能名 + 内容 触发）：",
+    ai_skills_empty: "prompts/skills/ 目录暂无技能文件",
 
     settings_tab_general: "常规",
     settings_tab_ai: "AI 模型",
@@ -312,6 +322,8 @@ const ZH: Strings = Strings {
     settings_ai_save: "保存配置",
     settings_ai_saved: "已保存 AI 配置",
     settings_ai_test_ok: "连接成功",
+    settings_ai_prompts_btn: "提示词目录",
+    settings_ai_prompts_hint: "热重载：SOUL · USER · AGENTS · MEMORY · skills/*.md（聊天支持 /skills、/remember）",
 
     pilot_approval_title: "App Pilot 待确认（一次性批准）",
     pilot_approve: "批准执行",
@@ -526,7 +538,11 @@ const EN: Strings = Strings {
     ai_copy: "Copy",
     ai_copy_code: "Copy Code",
     ai_streaming: "Streaming…",
-    ai_empty_hint: "Attach clipboard/screenshot/shelf file, or toggle Pilot to delegate an app task",
+    ai_empty_hint: "Attach context, try /skills or /remember, or toggle Pilot to delegate an app task",
+    ai_memory_saved: "Saved to MEMORY.md",
+    ai_memory_exists: "Already in MEMORY.md",
+    ai_skills_header: "Available skills (type /name + prompt):",
+    ai_skills_empty: "No .md files in prompts/skills/",
 
     settings_tab_general: "General",
     settings_tab_ai: "AI Model",
@@ -542,6 +558,8 @@ const EN: Strings = Strings {
     settings_ai_save: "Save",
     settings_ai_saved: "AI settings saved",
     settings_ai_test_ok: "Connected",
+    settings_ai_prompts_btn: "Prompts Folder",
+    settings_ai_prompts_hint: "Hot-reload: SOUL · USER · AGENTS · MEMORY · skills/*.md (use /skills, /remember)",
 
     pilot_approval_title: "App Pilot Approval (1-time)",
     pilot_approve: "Approve & Run",

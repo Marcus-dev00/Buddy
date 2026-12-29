@@ -18,7 +18,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{w, PCWSTR};
 
-use crate::ai::{extract_first_code_block, stream_chat_turn, test_connection, ChatMessage};
+use crate::ai::{
+    append_memory_entry, compose_chat_system_prompt, ensure_default_prompts,
+    extract_first_code_block, list_skills, parse_slash_command, prompts_dir, stream_chat_turn,
+    test_connection, ChatMessage, SlashCommand,
+};
 use crate::config::{self, AccentMode, Config, IdleFace, MotionProfile, OpenTrigger, Rgba, Theme};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
@@ -234,6 +238,7 @@ impl App {
         start_osd_watcher(bus.clone(), osd_enabled.clone(), workers_stop.clone());
 
         let shelf = ShelfStore::load(&data_dir);
+        ensure_default_prompts(&data_dir);
         let memory_db = Arc::new(
             MemoryDb::open_at(&data_dir)
                 .expect("failed to initialize SQLite memory database"),
@@ -1477,6 +1482,7 @@ impl App {
                     self.redraw();
                 }
             }
+            Action::SettingsAiOpenPrompts => self.open_prompts_folder(),
             Action::AiOpenConfig => self.open_settings(SettingsTab::Ai),
             Action::AiSend => self.submit_ai_input(),
             Action::AiStopStream => {
@@ -2317,14 +2323,40 @@ impl App {
                         }
                     }
                 }
-                AppEvent::AiStreamDone { stream_id, error } => {
+                AppEvent::AiStreamDone {
+                    stream_id,
+                    error,
+                    memories,
+                } => {
                     if stream_id == self.ai_stream_id {
                         self.ai_streaming = false;
-                        if let Some(err) = error {
-                            if let Some(last) = self.ai_messages.last_mut() {
-                                if last.role == "assistant" && last.text.is_empty() {
-                                    last.text = format!("⚠ {err}");
+                        if let Some(last) = self.ai_messages.last_mut() {
+                            if last.role == "assistant" {
+                                if !memories.is_empty() {
+                                    last.text = last.text.trim_end().to_string();
                                 }
+                                if let Some(err) = error {
+                                    if last.text.is_empty() {
+                                        last.text = format!("⚠ {err}");
+                                    }
+                                }
+                            }
+                        }
+                        if !memories.is_empty() {
+                            let mut first_saved = None;
+                            for fact in &memories {
+                                if matches!(append_memory_entry(&self.data_dir, fact), Ok(true))
+                                    && first_saved.is_none()
+                                {
+                                    first_saved = Some(fact.clone());
+                                }
+                            }
+                            if let Some(saved) = first_saved {
+                                let s = i18n::strings(self.cfg.language);
+                                self.show_osd(OsdKind::Toast {
+                                    title: s.ai_memory_saved.to_string(),
+                                    subtitle: saved,
+                                });
                             }
                         }
                         if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Ai {
@@ -2582,6 +2614,23 @@ impl App {
 
     fn open_data_folder(&self) {
         let mut wide: Vec<u16> = self.data_dir.to_string_lossy().encode_utf16().collect();
+        wide.push(0);
+        unsafe {
+            let _ = ShellExecuteW(
+                Some(self.hwnd),
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    fn open_prompts_folder(&self) {
+        ensure_default_prompts(&self.data_dir);
+        let dir = prompts_dir(&self.data_dir);
+        let mut wide: Vec<u16> = dir.to_string_lossy().encode_utf16().collect();
         wide.push(0);
         unsafe {
             let _ = ShellExecuteW(
@@ -2932,6 +2981,116 @@ impl App {
             return;
         }
 
+        // Local slash commands (`/remember`, `/skills`, `/<skill>`)
+        let active_skill: Option<(String, String)>;
+        let effective_raw: String;
+        match parse_slash_command(&raw, &self.data_dir) {
+            SlashCommand::Remember(fact) => {
+                let s = i18n::strings(self.cfg.language);
+                self.ui.ai_input.clear();
+                self.ai_messages.push(ChatMessage {
+                    role: "user".into(),
+                    text: raw.clone(),
+                    thought: String::new(),
+                    thought_expanded: false,
+                    attachment_label: None,
+                    image_jpeg_b64: None,
+                });
+                let reply = if fact.trim().is_empty() {
+                    match self.cfg.language {
+                        config::Lang::Zh => "用法：/remember 一句话内容（例如：/remember 我常用 Rust 和 Windows 11）".to_string(),
+                        config::Lang::En => "Usage: /remember <fact> (e.g. /remember I prefer concise Rust answers)".to_string(),
+                    }
+                } else {
+                    match append_memory_entry(&self.data_dir, &fact) {
+                        Ok(true) => {
+                            self.show_osd(OsdKind::Toast {
+                                title: s.ai_memory_saved.to_string(),
+                                subtitle: fact.clone(),
+                            });
+                            format!("✓ {}：{fact}", s.ai_memory_saved)
+                        }
+                        Ok(false) => format!("• {}：{fact}", s.ai_memory_exists),
+                        Err(e) => format!("⚠ {e}"),
+                    }
+                };
+                self.ai_messages.push(ChatMessage {
+                    role: "assistant".into(),
+                    text: reply,
+                    thought: String::new(),
+                    thought_expanded: false,
+                    attachment_label: None,
+                    image_jpeg_b64: None,
+                });
+                self.ui.ai_scroll.offset = self.ui.ai_scroll.max_offset() + 600.0;
+                self.redraw();
+                return;
+            }
+            SlashCommand::ListSkills => {
+                let s = i18n::strings(self.cfg.language);
+                self.ui.ai_input.clear();
+                let skills = list_skills(&self.data_dir);
+                let mut reply = if skills.is_empty() {
+                    s.ai_skills_empty.to_string()
+                } else {
+                    let mut out = format!("{}\n", s.ai_skills_header);
+                    for (slug, summary) in skills {
+                        if summary.is_empty() {
+                            out.push_str(&format!("- /{slug}\n"));
+                        } else {
+                            out.push_str(&format!("- /{slug} — {summary}\n"));
+                        }
+                    }
+                    out.push_str(&format!(
+                        "\n/remember <内容>  ·  {}",
+                        prompts_dir(&self.data_dir).display()
+                    ));
+                    out
+                };
+                reply = reply.trim_end().to_string();
+                self.ai_messages.push(ChatMessage {
+                    role: "user".into(),
+                    text: raw,
+                    thought: String::new(),
+                    thought_expanded: false,
+                    attachment_label: None,
+                    image_jpeg_b64: None,
+                });
+                self.ai_messages.push(ChatMessage {
+                    role: "assistant".into(),
+                    text: reply,
+                    thought: String::new(),
+                    thought_expanded: false,
+                    attachment_label: None,
+                    image_jpeg_b64: None,
+                });
+                self.ui.ai_scroll.offset = self.ui.ai_scroll.max_offset() + 600.0;
+                self.redraw();
+                return;
+            }
+            SlashCommand::Skill {
+                name,
+                body,
+                user_prompt,
+            } => {
+                effective_raw = if user_prompt.is_empty() && self.ai_attachment.is_some() {
+                    match self.cfg.language {
+                        config::Lang::Zh => "请按当前技能要求处理附件内容。".to_string(),
+                        config::Lang::En => "Process the attached context with the active skill.".to_string(),
+                    }
+                } else if user_prompt.is_empty() {
+                    raw.clone()
+                } else {
+                    user_prompt
+                };
+                active_skill = Some((name, body));
+            }
+            SlashCommand::None => {
+                effective_raw = raw;
+                active_skill = None;
+            }
+        }
+
         if self.ai_streaming {
             return;
         }
@@ -2944,7 +3103,7 @@ impl App {
             return;
         }
 
-        let mut prompt = raw;
+        let mut prompt = effective_raw;
         let mut att_label = None;
         let mut image_b64 = None;
         if let Some(att) = self.ai_attachment.take() {
@@ -3012,8 +3171,16 @@ impl App {
             .rev()
             .collect();
 
+        let sys_prompt = compose_chat_system_prompt(
+            &self.data_dir,
+            self.cfg.language,
+            active_skill
+                .as_ref()
+                .map(|(n, b)| (n.as_str(), b.as_str())),
+        );
         stream_chat_turn(
             self.cfg.ai.clone(),
+            sys_prompt,
             history,
             self.cfg.ai.web_search,
             sid,

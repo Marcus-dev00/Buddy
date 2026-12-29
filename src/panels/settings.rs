@@ -900,7 +900,7 @@ pub fn draw_settings_panel(
             }
 
             y += 12.0;
-            let save_r = RectF::new(x, y, 114.0, 32.0);
+            let save_r = RectF::new(x, y, 108.0, 32.0);
             p.fill_round_rect(
                 save_r,
                 16.0,
@@ -920,7 +920,7 @@ pub fn draw_settings_panel(
             );
             clipped_hit(p, save_r, list_r, Action::SettingsAiSave);
 
-            let test_r = RectF::new(save_r.x + save_r.w + 10.0, y, 122.0, 32.0);
+            let test_r = RectF::new(save_r.x + save_r.w + 10.0, y, 114.0, 32.0);
             p.fill_round_rect(
                 test_r,
                 16.0,
@@ -944,7 +944,36 @@ pub fn draw_settings_panel(
             );
             clipped_hit(p, test_r, list_r, Action::SettingsAiTest);
 
-            y += 42.0;
+            let prompts_r = RectF::new(test_r.x + test_r.w + 10.0, y, 124.0, 32.0);
+            p.fill_round_rect(
+                prompts_r,
+                16.0,
+                if p.is_hovered(Action::SettingsAiOpenPrompts) {
+                    Rgba::rgba8(255, 255, 255, 0.16)
+                } else {
+                    Rgba::rgba8(255, 255, 255, 0.09)
+                },
+            );
+            p.text(
+                prompts_r,
+                s.settings_ai_prompts_btn,
+                11.5,
+                550,
+                white,
+                TextAlign::Center,
+            );
+            clipped_hit(p, prompts_r, list_r, Action::SettingsAiOpenPrompts);
+
+            y += 38.0;
+            p.text(
+                RectF::new(x, y, w, 16.0),
+                s.settings_ai_prompts_hint,
+                10.0,
+                450,
+                theme.text_muted,
+                TextAlign::Left,
+            );
+            y += 22.0;
             if let Some((ok, msg)) = &st.ai_status {
                 let box_r = RectF::new(x, y, w, 36.0);
                 let tint = if *ok {

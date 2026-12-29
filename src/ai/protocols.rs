@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::ai::prompts::MemoryTagFilter;
 use crate::ai::thinking::ThoughtTagSplitter;
 use crate::ai::web::{format_web_context, search_web};
 use crate::config::{AiConfig, AiProvider};
@@ -258,6 +259,7 @@ pub fn parse_sse_delta(provider: AiProvider, data_json: &str) -> (String, String
 
 pub fn stream_chat_turn(
     cfg: AiConfig,
+    system_prompt: String,
     history: Vec<ChatMessage>,
     do_web_search: bool,
     stream_id: u64,
@@ -265,7 +267,11 @@ pub fn stream_chat_turn(
     bus: EventBus,
 ) {
     std::thread::spawn(move || {
-        let mut sys = DEFAULT_SYSTEM_PROMPT.to_string();
+        let mut sys = if system_prompt.trim().is_empty() {
+            DEFAULT_SYSTEM_PROMPT.to_string()
+        } else {
+            system_prompt
+        };
         if do_web_search {
             if let Some(last_user) = history.iter().rev().find(|m| m.role == "user") {
                 if let Ok(hits) = search_web(&last_user.text, 4) {
@@ -286,12 +292,13 @@ pub fn stream_chat_turn(
             .collect();
 
         let try_native_think = cfg.provider == AiProvider::Anthropic && cfg.thinking_enabled;
-        let run = |native_think: bool| -> Result<(), String> {
+        let run = |native_think: bool| -> Result<Vec<String>, String> {
             let body_val = build_request_body(&cfg, &history, &sys, true, native_think);
             let body_bytes = serde_json::to_vec(&body_val).map_err(|e| e.to_string())?;
             let mut line_buf = String::new();
             let mut byte_rem = Vec::new();
             let mut splitter = ThoughtTagSplitter::new(cfg.thinking_enabled);
+            let mut mem_filter = MemoryTagFilter::new();
 
             http_post_json_stream(&endpoint, &auth_refs, &body_bytes, &cancel, &mut |chunk| {
                 byte_rem.extend_from_slice(chunk);
@@ -318,7 +325,9 @@ pub fn stream_chat_turn(
                     if !raw_a.is_empty() {
                         let (st, sa) = splitter.push(&raw_a);
                         out_t.push_str(&st);
-                        out_a.push_str(&sa);
+                        if !sa.is_empty() {
+                            out_a.push_str(&mem_filter.push(&sa));
+                        }
                     }
                     if !out_t.is_empty() || !out_a.is_empty() {
                         bus.send(AppEvent::AiStreamDelta {
@@ -331,14 +340,21 @@ pub fn stream_chat_turn(
             })?;
 
             let (ft, fa) = splitter.finish();
-            if !ft.is_empty() || !fa.is_empty() {
+            let mut tail_a = if !fa.is_empty() {
+                mem_filter.push(&fa)
+            } else {
+                String::new()
+            };
+            let (mem_tail, memories) = mem_filter.finish();
+            tail_a.push_str(&mem_tail);
+            if !ft.is_empty() || !tail_a.is_empty() {
                 bus.send(AppEvent::AiStreamDelta {
                     stream_id,
                     thought: ft,
-                    text: fa,
+                    text: tail_a,
                 });
             }
-            Ok(())
+            Ok(memories)
         };
 
         let res = match run(try_native_think) {
@@ -346,10 +362,18 @@ pub fn stream_chat_turn(
             other => other,
         };
 
-        bus.send(AppEvent::AiStreamDone {
-            stream_id,
-            error: res.err().filter(|e| e != "Cancelled"),
-        });
+        match res {
+            Ok(memories) => bus.send(AppEvent::AiStreamDone {
+                stream_id,
+                error: None,
+                memories,
+            }),
+            Err(e) => bus.send(AppEvent::AiStreamDone {
+                stream_id,
+                error: Some(e).filter(|s| s != "Cancelled"),
+                memories: Vec::new(),
+            }),
+        }
     });
 }
 

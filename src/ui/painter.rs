@@ -72,6 +72,7 @@ pub enum Action {
     SettingsAiToggleThink,
     SettingsAiSave,
     SettingsAiTest,
+    SettingsAiOpenPrompts,
     FocusAiInput,
     ExportBackup,
     OpenDataFolder,
