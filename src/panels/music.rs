@@ -219,9 +219,12 @@ pub fn draw_compact_music_strip(
     } else {
         snap.artist.trim()
     };
+    let intro_label = format!("♪ {artist}");
     let (sub_txt, sub_col) = if cfg.synced_lyrics {
         if let Some(line) = active_lyric_index(lyrics, pos_ms).and_then(|i| lyrics.get(i)) {
             (line.text.as_str(), white.with_alpha(0.88))
+        } else if !lyrics.is_empty() {
+            (intro_label.as_str(), white.with_alpha(0.75))
         } else if lyrics_loading {
             (s.music_lyrics_loading, theme.text_muted)
         } else {

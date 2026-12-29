@@ -75,7 +75,86 @@ pub fn active_lyric_index(lines: &[LyricLine], pos_ms: u64) -> Option<usize> {
     }
 }
 
-/// Fetches synced lyrics from `lrclib.net` on a detached background thread.
+/// Strips parenthetical tags and common streaming suffixes (`- Topic`, `- Single`, `- EP`)
+/// when doing so leaves a non-empty query string.
+pub(crate) fn clean_track_query(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut depth_round = 0usize;
+    let mut depth_square = 0usize;
+    let mut depth_cjk = 0usize;
+    for ch in trimmed.chars() {
+        match ch {
+            '(' => depth_round += 1,
+            ')' => depth_round = depth_round.saturating_sub(1),
+            '[' => depth_square += 1,
+            ']' => depth_square = depth_square.saturating_sub(1),
+            '【' => depth_cjk += 1,
+            '】' => depth_cjk = depth_cjk.saturating_sub(1),
+            _ if depth_round == 0 && depth_square == 0 && depth_cjk == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let mut cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for suffix in [" - Topic", " - Single", " - EP", " - topic", " - single", " - ep"] {
+        if let Some(stripped) = cleaned.strip_suffix(suffix) {
+            cleaned = stripped.trim().to_string();
+        }
+    }
+    if cleaned.is_empty() {
+        trimmed.to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Picks the best synced-lyrics candidate from an LRCLIB `/api/search` JSON array,
+/// preferring the entry whose duration is closest to `duration_secs`.
+pub(crate) fn pick_best_search_lyrics(items: &[Value], duration_secs: u64) -> Vec<LyricLine> {
+    let mut best: Option<(u64, Vec<LyricLine>)> = None;
+    for item in items {
+        let Some(lrc) = item["syncedLyrics"].as_str() else {
+            continue;
+        };
+        let parsed = parse_lrc(lrc);
+        if parsed.is_empty() {
+            continue;
+        }
+        let dist = if duration_secs > 5 {
+            let cand_dur = item["duration"].as_f64().unwrap_or(0.0).round() as u64;
+            if cand_dur > 5 {
+                cand_dur.abs_diff(duration_secs)
+            } else {
+                u64::MAX / 2
+            }
+        } else {
+            0
+        };
+        if best.as_ref().is_none_or(|(best_d, _)| dist < *best_d) {
+            best = Some((dist, parsed));
+            if dist == 0 {
+                break;
+            }
+        }
+    }
+    best.map(|(_, lines)| lines).unwrap_or_default()
+}
+
+fn fetch_search_lyrics(path_and_query: &str, duration_secs: u64) -> Vec<LyricLine> {
+    let Ok(bytes) = net::https_get("lrclib.net", path_and_query, 512 * 1024) else {
+        return Vec::new();
+    };
+    let Some(items) = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+    else {
+        return Vec::new();
+    };
+    pick_best_search_lyrics(&items, duration_secs)
+}
+
+/// Fetches synced lyrics from `lrclib.net` on a detached background thread,
+/// falling back from exact `/api/get` to cleaned `/api/search`.
 pub fn fetch_lrclib_async(
     key: String,
     artist: String,
@@ -95,19 +174,31 @@ pub fn fetch_lrclib_async(
         if duration_secs > 5 && duration_secs < 3600 {
             q.push_str(&format!("&duration={duration_secs}"));
         }
-        let Ok(bytes) = net::https_get("lrclib.net", &q, 256 * 1024) else {
-            bus.send(AppEvent::LyricsLoaded {
-                key,
-                lines: Vec::new(),
-            });
-            return;
-        };
-        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
-        let lrc_text = parsed
-            .as_ref()
-            .and_then(|v| v["syncedLyrics"].as_str())
-            .unwrap_or("");
-        let lines = parse_lrc(lrc_text);
+        let mut lines = net::https_get("lrclib.net", &q, 256 * 1024)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|v| v["syncedLyrics"].as_str().map(parse_lrc))
+            .unwrap_or_default();
+
+        if lines.is_empty() {
+            let clean_title = clean_track_query(&title);
+            let clean_artist = clean_track_query(&artist);
+            let s1 = format!(
+                "/api/search?track_name={}&artist_name={}",
+                net::url_encode(&clean_title),
+                net::url_encode(&clean_artist)
+            );
+            lines = fetch_search_lyrics(&s1, duration_secs);
+            if lines.is_empty() {
+                let combined = if clean_artist.is_empty() {
+                    clean_title
+                } else {
+                    format!("{clean_title} {clean_artist}")
+                };
+                let s2 = format!("/api/search?q={}", net::url_encode(&combined));
+                lines = fetch_search_lyrics(&s2, duration_secs);
+            }
+        }
         bus.send(AppEvent::LyricsLoaded { key, lines });
     });
 }
@@ -151,5 +242,33 @@ mod tests {
         assert_eq!(active_lyric_index(&lines, 5000), Some(0));
         assert_eq!(active_lyric_index(&lines, 9999), Some(0));
         assert_eq!(active_lyric_index(&lines, 15000), Some(1));
+    }
+
+    #[test]
+    fn cleans_track_and_artist_queries() {
+        assert_eq!(
+            clean_track_query("Kiss the Sky (from The Wild Robot)"),
+            "Kiss the Sky"
+        );
+        assert_eq!(
+            clean_track_query("Maren Morris - Topic"),
+            "Maren Morris"
+        );
+        assert_eq!(
+            clean_track_query("Song Title [Official Video] 【4K】"),
+            "Song Title"
+        );
+    }
+
+    #[test]
+    fn picks_closest_duration_synced_search_result() {
+        let items = vec![
+            serde_json::json!({ "duration": 215.0, "syncedLyrics": "" }),
+            serde_json::json!({ "duration": 180.0, "syncedLyrics": "[00:01.00]Wrong" }),
+            serde_json::json!({ "duration": 216.0, "syncedLyrics": "[00:07.48]Right" }),
+        ];
+        let picked = pick_best_search_lyrics(&items, 215);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].text, "Right");
     }
 }

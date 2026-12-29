@@ -1444,6 +1444,7 @@ impl App {
                 self.apply_config(next);
                 if self.cfg.synced_lyrics && self.music.has_track() && self.lyrics.is_empty() {
                     self.trigger_lyrics_fetch();
+                    self.redraw();
                 }
             }
 

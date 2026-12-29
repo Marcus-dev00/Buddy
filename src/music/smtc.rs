@@ -152,6 +152,76 @@ pub fn friendly_app_name(app_id: &str) -> String {
     }
 }
 
+const FILETIME_UNIX_EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TimelineAnchor {
+    pub track_key: String,
+    pub raw_pos_ms: u64,
+    pub playing: bool,
+    pub anchor_epoch_ms: u64,
+}
+
+/// Converts a WinRT `Foundation::DateTime.UniversalTime` (100ns ticks since 1601-01-01 UTC)
+/// to Unix epoch milliseconds.
+pub(crate) fn winrt_datetime_to_unix_ms(universal_time_100ns: i64) -> Option<u64> {
+    let unix_100ns = universal_time_100ns.checked_sub(FILETIME_UNIX_EPOCH_DIFF_100NS)?;
+    if unix_100ns <= 0 {
+        return None;
+    }
+    Some((unix_100ns / 10_000) as u64)
+}
+
+/// Resolves the authoritative Unix epoch ms corresponding to SMTC's reported `raw_pos_ms`.
+///
+/// Windows SMTC only snapshots `Position` on play/pause/seek events and provides `LastUpdatedTime`
+/// for real-time interpolation. Overwriting `timeline_updated_epoch_ms` with `now_ms` on every
+/// poll freezes the progress bar and breaks synced lyrics!
+pub(crate) fn resolve_timeline_epoch_ms(
+    winrt_updated_ms: Option<u64>,
+    now_ms: u64,
+    duration_ms: u64,
+    playing: bool,
+    track_key: &str,
+    raw_pos_ms: u64,
+    anchor: &mut TimelineAnchor,
+) -> u64 {
+    const MIN_VALID_UNIX_MS: u64 = 1_577_836_800_000; // 2020-01-01 UTC
+
+    if let Some(u) = winrt_updated_ms {
+        let sane_bounds = u >= MIN_VALID_UNIX_MS && u <= now_ms.saturating_add(5_000);
+        let not_stale = if playing && duration_ms > 0 {
+            raw_pos_ms.saturating_add(now_ms.saturating_sub(u)) <= duration_ms.saturating_add(3_000)
+        } else {
+            now_ms.saturating_sub(u) <= 600_000
+        };
+        if sane_bounds && not_stale {
+            anchor.track_key = track_key.to_string();
+            anchor.raw_pos_ms = raw_pos_ms;
+            anchor.playing = playing;
+            anchor.anchor_epoch_ms = u;
+            return u;
+        }
+    }
+
+    // Fallback for players that report `LastUpdatedTime == 0` or leave it stale after a pause:
+    // preserve our previous anchor while the same track keeps playing at the same snapshot pos.
+    if playing
+        && anchor.playing
+        && anchor.track_key == track_key
+        && anchor.raw_pos_ms == raw_pos_ms
+        && anchor.anchor_epoch_ms > 0
+    {
+        return anchor.anchor_epoch_ms;
+    }
+
+    anchor.track_key = track_key.to_string();
+    anchor.raw_pos_ms = raw_pos_ms;
+    anchor.playing = playing;
+    anchor.anchor_epoch_ms = now_ms;
+    now_ms
+}
+
 fn worker_loop(rx: Receiver<MusicAction>, bus: EventBus) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -164,18 +234,25 @@ fn worker_loop(rx: Receiver<MusicAction>, bus: EventBus) {
     let mut selected_idx: Option<usize> = None;
     let mut cached_cover_key = String::new();
     let mut cached_cover: Option<CoverBitmap> = None;
+    let mut timeline_anchor = TimelineAnchor::default();
 
     let refresh = |sel: &mut Option<usize>,
                    cov_key: &mut String,
-                   cov: &mut Option<CoverBitmap>| {
+                   cov: &mut Option<CoverBitmap>,
+                   anchor: &mut TimelineAnchor| {
         let Some(mgr) = &manager else {
             return;
         };
-        let snap = read_snapshot(mgr, sel, cov_key, cov);
+        let snap = read_snapshot(mgr, sel, cov_key, cov, anchor);
         bus.send(AppEvent::MusicUpdated(Box::new(snap)));
     };
 
-    refresh(&mut selected_idx, &mut cached_cover_key, &mut cached_cover);
+    refresh(
+        &mut selected_idx,
+        &mut cached_cover_key,
+        &mut cached_cover,
+        &mut timeline_anchor,
+    );
 
     loop {
         match rx.recv_timeout(Duration::from_millis(750)) {
@@ -185,10 +262,20 @@ fn worker_loop(rx: Receiver<MusicAction>, bus: EventBus) {
                     handle_action(mgr, action, &mut selected_idx);
                 }
                 std::thread::sleep(Duration::from_millis(80));
-                refresh(&mut selected_idx, &mut cached_cover_key, &mut cached_cover);
+                refresh(
+                    &mut selected_idx,
+                    &mut cached_cover_key,
+                    &mut cached_cover,
+                    &mut timeline_anchor,
+                );
             }
             Err(RecvTimeoutError::Timeout) => {
-                refresh(&mut selected_idx, &mut cached_cover_key, &mut cached_cover);
+                refresh(
+                    &mut selected_idx,
+                    &mut cached_cover_key,
+                    &mut cached_cover,
+                    &mut timeline_anchor,
+                );
             }
         }
     }
@@ -290,12 +377,14 @@ fn read_snapshot(
     selected_idx: &mut Option<usize>,
     cached_cover_key: &mut String,
     cached_cover: &mut Option<CoverBitmap>,
+    timeline_anchor: &mut TimelineAnchor,
 ) -> MusicSnapshot {
     let sessions = list_sessions(mgr);
     if sessions.is_empty() {
         *selected_idx = None;
         cached_cover_key.clear();
         *cached_cover = None;
+        *timeline_anchor = TimelineAnchor::default();
         return MusicSnapshot::default();
     }
 
@@ -351,7 +440,7 @@ fn read_snapshot(
         })
         .unwrap_or((false, false, false, false));
 
-    let (duration_ms, position_ms) = session
+    let (duration_ms, position_ms, winrt_updated_ms) = session
         .GetTimelineProperties()
         .map(|tl| {
             let start = tl.StartTime().map(|d| d.Duration).unwrap_or(0);
@@ -359,9 +448,13 @@ fn read_snapshot(
             let pos = tl.Position().map(|d| d.Duration).unwrap_or(0);
             let dur_ms = ((end - start).max(0) / 10_000) as u64;
             let pos_ms = ((pos - start).max(0) / 10_000) as u64;
-            (dur_ms, pos_ms.min(dur_ms.max(pos_ms)))
+            let updated_ms = tl
+                .LastUpdatedTime()
+                .ok()
+                .and_then(|dt| winrt_datetime_to_unix_ms(dt.UniversalTime));
+            (dur_ms, pos_ms.min(dur_ms.max(pos_ms)), updated_ms)
         })
-        .unwrap_or((0, 0));
+        .unwrap_or((0, 0, None));
 
     let mut title = String::new();
     let mut artist = String::new();
@@ -384,6 +477,17 @@ fn read_snapshot(
         *cached_cover = thumb_ref.and_then(|t| decode_thumbnail_to_bgra(&t, 96));
     }
 
+    let now_ms = now_epoch_ms();
+    let timeline_updated_epoch_ms = resolve_timeline_epoch_ms(
+        winrt_updated_ms,
+        now_ms,
+        duration_ms,
+        playing,
+        &cover_key,
+        position_ms,
+        timeline_anchor,
+    );
+
     MusicSnapshot {
         sessions: summaries,
         active_index,
@@ -395,7 +499,7 @@ fn read_snapshot(
         can_next,
         duration_ms,
         position_ms,
-        timeline_updated_epoch_ms: now_epoch_ms(),
+        timeline_updated_epoch_ms,
         cover_key,
         cover: cached_cover.clone(),
         app_id,
@@ -488,5 +592,44 @@ mod tests {
         };
         assert_eq!(snap.interpolated_pos_ms(4000), 23_000);
         assert_eq!(snap.interpolated_pos_ms(500_000), 100_000);
+    }
+
+    #[test]
+    fn winrt_datetime_converts_filetime_to_unix_ms() {
+        let unix_ms = 1_700_000_000_000i64;
+        let winrt = FILETIME_UNIX_EPOCH_DIFF_100NS + unix_ms * 10_000;
+        assert_eq!(winrt_datetime_to_unix_ms(winrt), Some(unix_ms as u64));
+        assert_eq!(winrt_datetime_to_unix_ms(0), None);
+    }
+
+    #[test]
+    fn resolve_timeline_epoch_uses_last_updated_and_preserves_anchor() {
+        let mut anchor = TimelineAnchor::default();
+        let t0 = 1_750_000_000_000u64;
+        let updated = t0 - 12_000;
+        // Valid SMTC LastUpdatedTime is returned verbatim so elapsed 12s interpolates properly.
+        assert_eq!(
+            resolve_timeline_epoch_ms(Some(updated), t0, 215_000, true, "k1", 3_000, &mut anchor),
+            updated
+        );
+
+        // Missing LastUpdatedTime preserves the existing anchor across polls instead of resetting.
+        let mut anchor2 = TimelineAnchor::default();
+        assert_eq!(
+            resolve_timeline_epoch_ms(None, t0, 215_000, true, "k2", 3_000, &mut anchor2),
+            t0
+        );
+        assert_eq!(
+            resolve_timeline_epoch_ms(None, t0 + 7_500, 215_000, true, "k2", 3_000, &mut anchor2),
+            t0
+        );
+
+        // Stale post-pause LastUpdatedTime that would overshoot duration falls back safely.
+        let mut anchor3 = TimelineAnchor::default();
+        let very_old = t0 - 400_000;
+        assert_eq!(
+            resolve_timeline_epoch_ms(Some(very_old), t0, 215_000, true, "k3", 5_000, &mut anchor3),
+            t0
+        );
     }
 }
