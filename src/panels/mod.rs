@@ -69,12 +69,17 @@ pub fn shelf_mode_pill_canvas_rect(expanded_shape: IslandShape, move_mode: bool)
     }
 }
 
-/// Smooth vertical slide-fade transition state for live lyric replacement.
+/// Smooth vertical slide-fade & smart fade marquee state for live lyric replacement.
 #[derive(Clone, Debug)]
 pub struct LyricRollState {
     pub current: String,
     pub outgoing: String,
     pub progress: f32,
+    pub elapsed: f32,
+    pub line_dur_s: f32,
+    pub outgoing_scroll_x: f32,
+    pub last_scroll_x: f32,
+    pub marquee_active: bool,
 }
 
 impl Default for LyricRollState {
@@ -83,13 +88,25 @@ impl Default for LyricRollState {
             current: String::new(),
             outgoing: String::new(),
             progress: 1.0,
+            elapsed: 0.0,
+            line_dur_s: 5.5,
+            outgoing_scroll_x: 0.0,
+            last_scroll_x: 0.0,
+            marquee_active: false,
         }
     }
 }
 
 impl LyricRollState {
-    /// Updates target text. Returns `true` when a smooth roll animation started.
+    /// Updates target text using a default 5.5s line duration.
     pub fn sync(&mut self, next: &str) -> bool {
+        self.sync_with_duration(next, 5.5)
+    }
+
+    /// Updates target text with the actual duration until the next lyric line.
+    /// Returns `true` when a smooth roll animation started.
+    pub fn sync_with_duration(&mut self, next: &str, line_dur_s: f32) -> bool {
+        let dur = line_dur_s.clamp(2.2, 12.0);
         if self.current == next {
             return false;
         }
@@ -97,18 +114,33 @@ impl LyricRollState {
             self.outgoing.clear();
             self.current = next.to_string();
             self.progress = 1.0;
+            self.elapsed = 0.0;
+            self.line_dur_s = dur;
+            self.outgoing_scroll_x = 0.0;
+            self.last_scroll_x = 0.0;
+            self.marquee_active = false;
             return false;
         }
+        self.outgoing_scroll_x = self.last_scroll_x;
         self.outgoing = std::mem::replace(&mut self.current, next.to_string());
         self.progress = 0.0;
+        self.elapsed = 0.0;
+        self.line_dur_s = dur;
+        self.last_scroll_x = 0.0;
+        self.marquee_active = false;
         true
     }
 
     pub fn step(&mut self, dt: f32) {
+        let step_dt = dt.clamp(0.0, 0.06);
+        if !self.current.is_empty() {
+            self.elapsed = (self.elapsed + step_dt).min(60.0);
+        }
         if self.progress < 1.0 {
-            self.progress = (self.progress + dt.clamp(0.0, 0.06) / 0.32).min(1.0);
+            self.progress = (self.progress + step_dt / 0.32).min(1.0);
             if self.progress >= 1.0 {
                 self.outgoing.clear();
+                self.outgoing_scroll_x = 0.0;
             }
         }
     }
@@ -116,6 +148,113 @@ impl LyricRollState {
     pub fn is_animating(&self) -> bool {
         self.progress < 0.999
     }
+}
+
+/// Computes `(scroll_x, max_scroll)` for Apple Dynamic Island-style smart marquee scrolling.
+/// Short lines return `(0.0, 0.0)`. Long lines dwell briefly, then smoothly glide to the end.
+pub fn compute_marquee_offset(
+    text_w: f32,
+    view_w: f32,
+    elapsed: f32,
+    line_dur_s: f32,
+) -> (f32, f32) {
+    let pad = 6.0;
+    let max_scroll = (text_w + pad * 2.0 - view_w).max(0.0);
+    if max_scroll <= 1.0 {
+        return (0.0, 0.0);
+    }
+    let dwell_start = 0.75;
+    let min_dur = (max_scroll / 75.0).max(1.6).min(8.5);
+    let max_dur = (max_scroll / 22.0).max(2.2).min(8.5);
+    let scroll_dur = (line_dur_s - 1.30).clamp(min_dur, max_dur);
+    let t = ((elapsed - dwell_start) / scroll_dur).clamp(0.0, 1.0);
+    let ease = t * t * (3.0 - 2.0 * t);
+    (max_scroll * ease, max_scroll)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rolling_marquee_text(
+    p: &Painter,
+    r: RectF,
+    roll: &mut LyricRollState,
+    fallback: &str,
+    size: f32,
+    weight: u16,
+    color: Rgba,
+) {
+    let notch_bg = Rgba::rgba8(2, 3, 5, 1.0);
+    let notch_clear = Rgba::rgba8(2, 3, 5, 0.0);
+    let active = if roll.current.is_empty() {
+        fallback
+    } else {
+        roll.current.as_str()
+    };
+    let text_w = p.measure_text_width(active, size, weight);
+    let (scroll_x, max_scroll) = compute_marquee_offset(text_w, r.w, roll.elapsed, roll.line_dur_s);
+    let t = roll.progress.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+
+    p.push_clip(r);
+    if t < 1.0 && !roll.outgoing.is_empty() {
+        let out_a = color.a * (1.0 - t).powf(1.6);
+        let out_y = r.y - ease * 13.0;
+        let out_w = p.measure_text_width(&roll.outgoing, size, weight);
+        if roll.outgoing_scroll_x > 0.5 || out_w + 12.0 > r.w {
+            p.text_untrimmed(
+                RectF::new(r.x + 6.0 - roll.outgoing_scroll_x, out_y, out_w + 20.0, r.h),
+                &roll.outgoing,
+                size,
+                weight,
+                color.with_alpha(out_a),
+                TextAlign::Left,
+            );
+        } else {
+            p.text_untrimmed(
+                RectF::new(r.x, out_y, r.w, r.h),
+                &roll.outgoing,
+                size,
+                weight,
+                color.with_alpha(out_a),
+                TextAlign::Center,
+            );
+        }
+    }
+
+    let in_a = color.a * if t >= 0.999 { 1.0 } else { t.powf(0.85) };
+    let in_y = r.y + (1.0 - ease) * 14.0;
+    if max_scroll > 0.0 {
+        p.text_untrimmed(
+            RectF::new(r.x + 6.0 - scroll_x, in_y, text_w + 20.0, r.h),
+            active,
+            size,
+            weight,
+            color.with_alpha(in_a),
+            TextAlign::Left,
+        );
+        if scroll_x > 0.5 {
+            p.fill_horizontal_gradient(RectF::new(r.x, r.y, 18.0, r.h), notch_bg, notch_clear);
+        }
+        if scroll_x < max_scroll - 0.5 {
+            p.fill_horizontal_gradient(
+                RectF::new(r.x + r.w - 22.0, r.y, 22.0, r.h),
+                notch_clear,
+                notch_bg,
+            );
+        }
+    } else {
+        p.text_untrimmed(
+            RectF::new(r.x, in_y, r.w, r.h),
+            active,
+            size,
+            weight,
+            color.with_alpha(in_a),
+            TextAlign::Center,
+        );
+    }
+    p.pop_clip();
+
+    roll.last_scroll_x = scroll_x;
+    roll.marquee_active = max_scroll > 0.0 && scroll_x > 0.01 && scroll_x < max_scroll - 0.01;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -511,7 +650,7 @@ fn draw_tool_pill(
     r: RectF,
     cfg: &Config,
     theme: &Theme,
-    ui: &IslandUiState,
+    ui: &mut IslandUiState,
     data: &IslandRenderData<'_>,
 ) {
     let now = Local::now();
@@ -544,15 +683,14 @@ fn draw_tool_pill(
             .map(|l| l.text.as_str());
         let fallback_txt = lyric.unwrap_or(data.music.title.as_str());
         let text_r = RectF::new(r.x + 60.0, r.y + 4.0, r.w - 110.0, r.h - 8.0);
-        draw_rolling_text(
+        draw_rolling_marquee_text(
             p,
             text_r,
-            &ui.pill_lyric_roll,
+            &mut ui.pill_lyric_roll,
             fallback_txt,
             14.5,
             550,
             pure_white,
-            TextAlign::Center,
         );
         return;
     }
@@ -1250,5 +1388,25 @@ mod tests {
         assert!(!r.is_animating());
         assert!(r.outgoing.is_empty());
         assert_eq!(r.progress, 1.0);
+    }
+
+    #[test]
+    fn compute_marquee_offset_handles_short_dwell_scroll_and_end() {
+        // Short line fits completely without scrolling
+        assert_eq!(compute_marquee_offset(160.0, 310.0, 0.0, 5.0), (0.0, 0.0));
+        assert_eq!(compute_marquee_offset(160.0, 310.0, 4.0, 5.0), (0.0, 0.0));
+
+        // Long line holds at 0 during 0.75s initial dwell
+        let (sx0, max_s) = compute_marquee_offset(420.0, 310.0, 0.4, 5.5);
+        assert_eq!(sx0, 0.0);
+        assert!((max_s - 122.0).abs() < 0.01);
+
+        // Mid-line smoothly advances between 0 and max_s
+        let (sx_mid, _) = compute_marquee_offset(420.0, 310.0, 2.8, 5.5);
+        assert!(sx_mid > 10.0 && sx_mid < max_s - 10.0);
+
+        // End of line settles cleanly at max_s
+        let (sx_end, _) = compute_marquee_offset(420.0, 310.0, 6.0, 5.5);
+        assert!((sx_end - max_s).abs() < 0.01);
     }
 }

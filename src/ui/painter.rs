@@ -11,7 +11,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES1,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_RANGE,
@@ -767,6 +768,94 @@ impl<'a> Painter<'a> {
         };
         unsafe {
             self.dc.FillEllipse(&ellipse, &brush);
+        }
+    }
+
+    /// Draws a smooth horizontal linear gradient fill (used for marquee edge fade masks).
+    pub fn fill_horizontal_gradient(&self, r: RectF, left_col: Rgba, right_col: Rgba) {
+        if r.w <= 0.5 || r.h <= 0.5 || (left_col.a <= 0.001 && right_col.a <= 0.001) {
+            return;
+        }
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: to_d2d_color(left_col.with_alpha(left_col.a * self.alpha_mul)),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: to_d2d_color(right_col.with_alpha(right_col.a * self.alpha_mul)),
+            },
+        ];
+        let Ok(stop_col) = (unsafe {
+            ID2D1RenderTarget::CreateGradientStopCollection(
+                self.dc,
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+        }) else {
+            return;
+        };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { X: r.x, Y: r.y },
+            endPoint: Vector2 {
+                X: r.x + r.w,
+                Y: r.y,
+            },
+        };
+        let Ok(brush) = (unsafe {
+            ID2D1RenderTarget::CreateLinearGradientBrush(self.dc, &props, None, &stop_col)
+        }) else {
+            return;
+        };
+        let d2d_rect = D2D_RECT_F {
+            left: r.x,
+            top: r.y,
+            right: r.x + r.w,
+            bottom: r.y + r.h,
+        };
+        unsafe {
+            self.dc.FillRectangle(&d2d_rect, &brush);
+        }
+    }
+
+    pub fn text_untrimmed(
+        &self,
+        rect: RectF,
+        value: &str,
+        size: f32,
+        weight: u16,
+        color: Rgba,
+        align: TextAlign,
+    ) {
+        if value.is_empty() || color.a <= 0.001 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        let Some(fmt) = self
+            .device
+            .get_text_format_untrimmed(size, weight, align.code())
+        else {
+            return;
+        };
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let d2d_rect = D2D_RECT_F {
+            left: self.snap(rect.x),
+            top: self.snap(rect.y),
+            right: self.snap(rect.x + rect.w),
+            bottom: self.snap(rect.y + rect.h),
+        };
+        unsafe {
+            self.dc.DrawText(
+                &utf16,
+                &fmt,
+                &d2d_rect,
+                b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
         }
     }
 

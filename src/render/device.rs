@@ -30,12 +30,14 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STRETCH_SEMI_CONDENSED, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteRenderingParams,
+    IDWriteTextFormat, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
+    DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STRETCH_SEMI_CONDENSED, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_GRID_FIT_MODE_ENABLED,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_PIXEL_GEOMETRY_FLAT,
+    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE_NATURAL,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWRITE_WORD_WRAPPING_WRAP,
@@ -52,7 +54,7 @@ use windows_numerics::Matrix3x2;
 use crate::config::{ClockFont, Rgba};
 use crate::winver;
 
-type TextFormatKey = (u16, u16, u8, bool, bool, bool);
+type TextFormatKey = (u16, u16, u8, bool, bool, bool, bool);
 type ClockFormatKey = (u8, u16, u16, u8);
 
 pub fn to_d2d_color(c: Rgba) -> D2D1_COLOR_F {
@@ -88,6 +90,7 @@ pub struct RenderDevice {
     clock_formats: Rc<RefCell<HashMap<ClockFormatKey, IDWriteTextFormat>>>,
     icon_formats: Rc<RefCell<HashMap<u16, IDWriteTextFormat>>>,
     tabular_typography: Option<IDWriteTypography>,
+    text_rendering_params: Option<IDWriteRenderingParams>,
     font_family_is_win11: bool,
 }
 
@@ -138,6 +141,9 @@ impl RenderDevice {
             })
         };
 
+        // Crisp grayscale antialiasing tuned for dark HUD glass (grid-fitted, enhanced contrast).
+        let text_rendering_params = create_custom_rendering_params(&dwrite);
+
         Ok(Self {
             compositor,
             dwrite,
@@ -152,6 +158,7 @@ impl RenderDevice {
             clock_formats: Rc::new(RefCell::new(HashMap::with_capacity(16))),
             icon_formats: Rc::new(RefCell::new(HashMap::with_capacity(16))),
             tabular_typography,
+            text_rendering_params,
             font_family_is_win11: winver::is_win11(),
         })
     }
@@ -191,13 +198,37 @@ impl RenderDevice {
         mono: bool,
         top_align: bool,
     ) -> Option<IDWriteTextFormat> {
+        self.get_text_format_full(size, weight, align, wrap, mono, top_align, !wrap)
+    }
+
+    /// Returns a single-line untrimmed `IDWriteTextFormat` for smooth horizontal marquee scrolling.
+    pub fn get_text_format_untrimmed(
+        &self,
+        size: f32,
+        weight: u16,
+        align: u8,
+    ) -> Option<IDWriteTextFormat> {
+        self.get_text_format_full(size, weight, align, false, false, false, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_text_format_full(
+        &self,
+        size: f32,
+        weight: u16,
+        align: u8,
+        wrap: bool,
+        mono: bool,
+        top_align: bool,
+        trim: bool,
+    ) -> Option<IDWriteTextFormat> {
         let size_key = (size.max(6.0) * 10.0).round() as u16;
         let w_bucket = match weight {
-            650.. => 600,
-            500..=649 => 500,
+            600.. => 600,
+            480..=599 => 500,
             _ => 400,
         };
-        let key: TextFormatKey = (size_key, w_bucket, align, wrap, mono, top_align);
+        let key: TextFormatKey = (size_key, w_bucket, align, wrap, mono, top_align, trim);
         if let Some(cached) = self.text_formats.borrow().get(&key) {
             return Some(cached.clone());
         }
@@ -224,7 +255,7 @@ impl RenderDevice {
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     size_key as f32 / 10.0,
-                    w!(""),
+                    w!("zh-CN"),
                 )
                 .ok()?
         };
@@ -245,14 +276,14 @@ impl RenderDevice {
             } else {
                 DWRITE_WORD_WRAPPING_NO_WRAP
             });
-            if !wrap {
-                let trim = DWRITE_TRIMMING {
+            if trim && !wrap {
+                let trim_opts = DWRITE_TRIMMING {
                     granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                     delimiter: 0,
                     delimiterCount: 0,
                 };
                 if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&fmt) {
-                    let _ = fmt.SetTrimming(&trim, Some(&sign));
+                    let _ = fmt.SetTrimming(&trim_opts, Some(&sign));
                 }
             }
         }
@@ -328,7 +359,7 @@ impl RenderDevice {
                     DWRITE_FONT_STYLE_NORMAL,
                     stretch,
                     size_key as f32 / 10.0,
-                    w!(""),
+                    w!("zh-CN"),
                 )
                 .ok()?
         };
@@ -407,16 +438,20 @@ impl RenderDevice {
 
         let scale = (dpi / 96.0).max(1.0);
         unsafe {
-            // Apply atlas offset in exact integer physical pixels (no `/ scale` float drift).
-            dc.SetDpi(96.0, 96.0);
+            // Render at true native physical DPI (120/144/etc.) so DirectWrite grid-fits
+            // every stroke directly to physical pixels with zero stretch blur.
+            dc.SetDpi(dpi, dpi);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            if let Some(params) = &self.text_rendering_params {
+                dc.SetTextRenderingParams(params);
+            }
             dc.SetTransform(&Matrix3x2 {
-                M11: scale,
+                M11: 1.0,
                 M12: 0.0,
                 M21: 0.0,
-                M22: scale,
-                M31: offset.x as f32,
-                M32: offset.y as f32,
+                M22: 1.0,
+                M31: offset.x as f32 / scale,
+                M32: offset.y as f32 / scale,
             });
             dc.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
@@ -501,6 +536,34 @@ impl RenderDevice {
     }
 }
 
+fn create_custom_rendering_params(dwrite: &IDWriteFactory) -> Option<IDWriteRenderingParams> {
+    unsafe {
+        if let Ok(f2) = dwrite.cast::<IDWriteFactory2>() {
+            f2.CreateCustomRenderingParams(
+                1.8,
+                0.5,
+                0.75,
+                0.0,
+                DWRITE_PIXEL_GEOMETRY_FLAT,
+                DWRITE_RENDERING_MODE_NATURAL,
+                DWRITE_GRID_FIT_MODE_ENABLED,
+            )
+            .ok()
+            .and_then(|p| p.cast::<IDWriteRenderingParams>().ok())
+        } else {
+            dwrite
+                .CreateCustomRenderingParams(
+                    1.8,
+                    0.5,
+                    0.0,
+                    DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE_NATURAL,
+                )
+                .ok()
+        }
+    }
+}
+
 fn create_d3d11_device() -> Result<ID3D11Device> {
     let levels = [
         D3D_FEATURE_LEVEL_11_1,
@@ -543,4 +606,157 @@ fn create_d3d11_device() -> Result<ID3D11Device> {
         )?;
     }
     warp_device.ok_or_else(|| windows_core::Error::from_hresult(windows_core::HRESULT(-1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use windows::Win32::Graphics::DirectWrite::{
+        IDWriteFont, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+        DWRITE_READING_DIRECTION,
+    };
+    use windows_core::{implement, PCWSTR};
+
+    #[implement(IDWriteTextAnalysisSource)]
+    struct TestAnalysisSource {
+        text: Vec<u16>,
+        locale: Vec<u16>,
+    }
+
+    impl IDWriteTextAnalysisSource_Impl for TestAnalysisSource_Impl {
+        fn GetTextAtPosition(
+            &self,
+            textposition: u32,
+            textstring: *mut *mut u16,
+            textlength: *mut u32,
+        ) -> Result<()> {
+            let pos = textposition as usize;
+            unsafe {
+                if pos >= self.text.len() {
+                    *textstring = std::ptr::null_mut();
+                    *textlength = 0;
+                } else {
+                    *textstring = self.text[pos..].as_ptr() as *mut u16;
+                    *textlength = (self.text.len() - pos) as u32;
+                }
+            }
+            Ok(())
+        }
+
+        fn GetTextBeforePosition(
+            &self,
+            textposition: u32,
+            textstring: *mut *mut u16,
+            textlength: *mut u32,
+        ) -> Result<()> {
+            let pos = (textposition as usize).min(self.text.len());
+            unsafe {
+                if pos == 0 {
+                    *textstring = std::ptr::null_mut();
+                    *textlength = 0;
+                } else {
+                    *textstring = self.text.as_ptr() as *mut u16;
+                    *textlength = pos as u32;
+                }
+            }
+            Ok(())
+        }
+
+        fn GetParagraphReadingDirection(&self) -> DWRITE_READING_DIRECTION {
+            DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+        }
+
+        fn GetLocaleName(
+            &self,
+            _textposition: u32,
+            textlength: *mut u32,
+            localename: *mut *mut u16,
+        ) -> Result<()> {
+            unsafe {
+                *textlength = self.text.len() as u32;
+                *localename = self.locale.as_ptr() as *mut u16;
+            }
+            Ok(())
+        }
+
+        fn GetNumberSubstitution(
+            &self,
+            _textposition: u32,
+            textlength: *mut u32,
+            numbersubstitution: windows_core::OutRef<
+                windows::Win32::Graphics::DirectWrite::IDWriteNumberSubstitution,
+            >,
+        ) -> Result<()> {
+            unsafe {
+                *textlength = self.text.len() as u32;
+                let _ = numbersubstitution.write(None);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn custom_rendering_params_and_uniform_zh_cn_fallback() {
+        let dwrite: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).expect("DWrite factory") };
+        assert!(create_custom_rendering_params(&dwrite).is_some());
+
+        let f2: IDWriteFactory2 = dwrite.cast().expect("IDWriteFactory2");
+        let fallback = unsafe { f2.GetSystemFontFallback().expect("system font fallback") };
+        let sample = "烂奇迹不小心惹了上帝嚴重似情侶講分手";
+        let utf16: Vec<u16> = sample.encode_utf16().collect();
+        let mut locale: Vec<u16> = "zh-CN".encode_utf16().collect();
+        locale.push(0);
+        let src: IDWriteTextAnalysisSource = TestAnalysisSource {
+            text: utf16.clone(),
+            locale,
+        }
+        .into();
+
+        let mut families = HashSet::new();
+        let mut pos = 0u32;
+        while pos < utf16.len() as u32 {
+            let mut mapped_len = 0u32;
+            let mut font: Option<IDWriteFont> = None;
+            let mut scale = 1.0f32;
+            unsafe {
+                fallback
+                    .MapCharacters(
+                        &src,
+                        pos,
+                        utf16.len() as u32 - pos,
+                        None,
+                        PCWSTR::from_raw(w!("Segoe UI Variable Text").as_ptr()),
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        &mut mapped_len,
+                        &mut font,
+                        &mut scale,
+                    )
+                    .expect("MapCharacters");
+            }
+            assert!(mapped_len > 0);
+            if let Some(f) = font {
+                let fam = unsafe { f.GetFontFamily().unwrap() };
+                let names = unsafe { fam.GetFamilyNames().unwrap() };
+                let len = unsafe { names.GetStringLength(0).unwrap() };
+                let mut buf = vec![0u16; (len + 1) as usize];
+                unsafe { names.GetString(0, &mut buf).unwrap() };
+                let name = String::from_utf16_lossy(&buf[..len as usize]);
+                assert!(
+                    !name.contains("Yu Gothic"),
+                    "unexpected Yu Gothic split fallback: {name}"
+                );
+                families.insert(name);
+            }
+            pos += mapped_len;
+        }
+        assert_eq!(
+            families.len(),
+            1,
+            "all Hanzi should resolve to one unified font family, got {families:?}"
+        );
+    }
 }

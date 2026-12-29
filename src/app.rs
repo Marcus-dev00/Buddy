@@ -390,12 +390,25 @@ impl App {
         let mut changed = false;
         if self.music.has_track() {
             let pos_ms = self.music.interpolated_pos_ms(now_epoch_ms());
-            let active = active_lyric_index(&self.lyrics, pos_ms)
+            let active_idx = active_lyric_index(&self.lyrics, pos_ms);
+            let active = active_idx
                 .and_then(|i| self.lyrics.get(i))
                 .map(|l| l.text.as_str());
+            let line_dur_s = active_idx
+                .and_then(|idx| {
+                    let cur = self.lyrics.get(idx)?;
+                    let next = self.lyrics.get(idx + 1)?;
+                    Some((next.time_ms.saturating_sub(cur.time_ms)) as f32 / 1000.0)
+                })
+                .unwrap_or(5.5)
+                .clamp(2.2, 12.0);
 
             let pill_txt = active.unwrap_or(self.music.title.as_str());
-            if self.ui.pill_lyric_roll.sync(pill_txt) {
+            if self
+                .ui
+                .pill_lyric_roll
+                .sync_with_duration(pill_txt, line_dur_s)
+            {
                 changed = true;
             }
 
@@ -470,7 +483,8 @@ impl App {
         let watch_visible = self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Tool
             && self.pilot_status.is_watching();
-        let rolling = (self.ui.pill_lyric_roll.is_animating()
+        let rolling = ((self.ui.pill_lyric_roll.is_animating()
+            || self.ui.pill_lyric_roll.marquee_active)
             && self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Tool
             && self.cfg.closed_lyrics)
