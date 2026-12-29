@@ -33,8 +33,8 @@ use crate::memory::{
 };
 use crate::music::smtc::now_epoch_ms;
 use crate::music::{
-    fetch_lrclib_async, start_rhythm_worker, LyricLine, MusicAction, MusicController,
-    MusicSnapshot,
+    active_lyric_index, fetch_lrclib_async, start_rhythm_worker, LyricLine, MusicAction,
+    MusicController, MusicSnapshot,
 };
 use crate::osd::{start_osd_watcher, OsdKind};
 use crate::panels::{
@@ -59,6 +59,7 @@ use crate::tools::quicklook::{self, QuickLookHook, QuickLookWindow};
 use crate::tools::search::{AppIndex, QuickSearchWindow};
 use crate::tools::snip;
 use crate::ui::{Action, HitRegion, Painter, PanelId};
+use crate::vitals::{fetch_weather_async, SystemVitals, VitalsSampler, WeatherSnapshot};
 use crate::window::overlay::{
     ensure_topmost, position_overlay_hwnd, run_modal, set_activatable, set_click_through,
 };
@@ -154,13 +155,22 @@ pub struct App {
     pilot_ctrl: PilotController,
     pilot_status: PilotStatus,
 
-    // Ambient D2D timer (12Hz only when equalizer / sleep zZ / watching pulse is visible)
+    // Ambient D2D timer (60Hz rolling lyrics / 30Hz equalizer / 12Hz sleep or watch / 0 idle)
     ambient_timer_on: bool,
+    ambient_interval_ms: u32,
     last_ambient_tick: Instant,
     // On-demand 16ms UI spring animation timer (only while Settings springs are moving)
     ui_anim_timer_on: bool,
     last_ui_anim_tick: Instant,
     blink_tick: u32,
+
+    // Collapsed Tool Pill vitals & weather
+    vitals_sampler: VitalsSampler,
+    vitals: SystemVitals,
+    weather: Option<WeatherSnapshot>,
+    weather_loading: bool,
+    last_second: u32,
+    last_wheel_cycle: Instant,
 
     mode: IslandMode,
     ui: IslandUiState,
@@ -172,7 +182,6 @@ pub struct App {
     in_game: bool,
     maximized_fg: bool,
     cursor_near_top: bool,
-    last_minute: u32,
     hover_open_ticks: u8,
     hover_leave_ticks: u8,
 }
@@ -192,6 +201,8 @@ impl App {
             mode,
             cfg.idle_face,
             cfg.clock_show_date,
+            cfg.clock_show_seconds,
+            cfg.pill_widget,
             false,
             PanelId::Home,
             None,
@@ -243,6 +254,8 @@ impl App {
         let memory_items = memory_db
             .list_memories(None, MemoryFilter::All, 50)
             .unwrap_or_default();
+        let mut vitals_sampler = VitalsSampler::new();
+        let vitals = vitals_sampler.sample();
         let now = Local::now();
 
         let app = Self {
@@ -288,10 +301,17 @@ impl App {
             pilot_ctrl: PilotController::default(),
             pilot_status: PilotStatus::Idle,
             ambient_timer_on: false,
+            ambient_interval_ms: 0,
             last_ambient_tick: Instant::now(),
             ui_anim_timer_on: false,
             last_ui_anim_tick: Instant::now(),
             blink_tick: 0,
+            vitals_sampler,
+            vitals,
+            weather: None,
+            weather_loading: false,
+            last_second: now.second(),
+            last_wheel_cycle: Instant::now() - std::time::Duration::from_secs(1),
             mode,
             ui: IslandUiState::default(),
             hits: Vec::new(),
@@ -301,12 +321,14 @@ impl App {
             in_game: false,
             maximized_fg: false,
             cursor_near_top: false,
-            last_minute: now.minute(),
             hover_open_ticks: 0,
             hover_leave_ticks: 0,
         };
 
         let mut app = app;
+        if app.cfg.pill_widget == config::PillWidget::Weather {
+            app.ensure_weather_fresh(true);
+        }
         app.refresh_memory_thumbs();
         app.redraw();
         unsafe {
@@ -327,6 +349,8 @@ impl App {
             self.mode,
             self.cfg.idle_face,
             self.cfg.clock_show_date,
+            self.cfg.clock_show_seconds,
+            self.cfg.pill_widget,
             self.has_live_media_pill(),
             self.ui.active_tab,
             if self.ui.settings.open {
@@ -343,7 +367,67 @@ impl App {
     fn any_text_field_focused(&self) -> bool {
         self.ui.ai_input.focused
             || self.ui.memory_search.focused
-            || (self.ui.settings.open && self.ui.settings.focused_ai.is_some())
+            || (self.ui.settings.open
+                && (self.ui.settings.focused_ai.is_some()
+                    || self.ui.settings.focused_weather_city))
+    }
+
+    fn ensure_weather_fresh(&mut self, force: bool) {
+        if self.weather_loading {
+            return;
+        }
+        let stale = match &self.weather {
+            None => true,
+            Some(w) => crate::vitals::now_epoch_ms().saturating_sub(w.fetched_at_ms) >= 30 * 60 * 1000,
+        };
+        if force || stale {
+            self.weather_loading = true;
+            fetch_weather_async(self.cfg.weather_city.clone(), self.bus.clone());
+        }
+    }
+
+    fn sync_lyric_rolls(&mut self) -> bool {
+        let mut changed = false;
+        if self.music.has_track() {
+            let pos_ms = self.music.interpolated_pos_ms(now_epoch_ms());
+            let active = active_lyric_index(&self.lyrics, pos_ms)
+                .and_then(|i| self.lyrics.get(i))
+                .map(|l| l.text.as_str());
+
+            let pill_txt = active.unwrap_or(self.music.title.as_str());
+            if self.ui.pill_lyric_roll.sync(pill_txt) {
+                changed = true;
+            }
+
+            let s = i18n::strings(self.cfg.language);
+            let artist = if self.music.artist.trim().is_empty() {
+                s.music_unknown_artist
+            } else {
+                self.music.artist.trim()
+            };
+            let intro_buf;
+            let home_txt = if self.cfg.synced_lyrics {
+                if let Some(line) = active {
+                    line
+                } else if !self.lyrics.is_empty() {
+                    intro_buf = format!("♪ {artist}");
+                    intro_buf.as_str()
+                } else if self.lyrics_loading {
+                    s.music_lyrics_loading
+                } else {
+                    artist
+                }
+            } else {
+                artist
+            };
+            if self.ui.home_lyric_roll.sync(home_txt) {
+                changed = true;
+            }
+        } else {
+            self.ui.pill_lyric_roll.sync("");
+            self.ui.home_lyric_roll.sync("");
+        }
+        changed
     }
 
     fn sync_rhythm_flag(&self) {
@@ -386,15 +470,33 @@ impl App {
         let watch_visible = self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Tool
             && self.pilot_status.is_watching();
-        let want = eq_visible || sleep_visible || watch_visible;
-        if want && !self.ambient_timer_on {
+        let rolling = (self.ui.pill_lyric_roll.is_animating()
+            && self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Tool
+            && self.cfg.closed_lyrics)
+            || (self.ui.home_lyric_roll.is_animating()
+                && self.mode == IslandMode::Expanded
+                && !self.ui.settings.open
+                && self.ui.active_tab == PanelId::Home);
+        let desired_ms = if rolling {
+            16
+        } else if eq_visible {
+            33
+        } else if sleep_visible || watch_visible {
+            85
+        } else {
+            0
+        };
+        if desired_ms > 0 && (!self.ambient_timer_on || self.ambient_interval_ms != desired_ms) {
             self.ambient_timer_on = true;
+            self.ambient_interval_ms = desired_ms;
             self.last_ambient_tick = Instant::now();
             unsafe {
-                let _ = SetTimer(Some(self.hwnd), TIMER_AMBIENT, 85, None);
+                let _ = SetTimer(Some(self.hwnd), TIMER_AMBIENT, desired_ms, None);
             }
-        } else if !want && self.ambient_timer_on {
+        } else if desired_ms == 0 && self.ambient_timer_on {
             self.ambient_timer_on = false;
+            self.ambient_interval_ms = 0;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_AMBIENT);
             }
@@ -406,13 +508,17 @@ impl App {
         let dt = now
             .duration_since(self.last_ambient_tick)
             .as_secs_f32()
-            .clamp(0.01, 0.25);
+            .clamp(0.008, 0.25);
         self.last_ambient_tick = now;
         self.ui.ambient_phase += dt;
         if self.ui.ambient_phase > 1000.0 {
             self.ui.ambient_phase -= 1000.0;
         }
+        self.sync_lyric_rolls();
+        self.ui.pill_lyric_roll.step(dt);
+        self.ui.home_lyric_roll.step(dt);
         self.redraw();
+        self.sync_ambient_timer();
     }
 
     fn sync_ui_anim_timer(&mut self) {
@@ -518,9 +624,14 @@ impl App {
                 }
             }
             TIMER_LYRICS => {
-                if (self.mode == IslandMode::Expanded
-                    && !self.ui.settings.open
-                    && self.ui.active_tab == PanelId::Home)
+                let rolled = self.sync_lyric_rolls();
+                if rolled {
+                    self.sync_ambient_timer();
+                }
+                if rolled
+                    || (self.mode == IslandMode::Expanded
+                        && !self.ui.settings.open
+                        && self.ui.active_tab == PanelId::Home)
                     || (self.mode == IslandMode::Collapsed
                         && self.cfg.idle_face == IdleFace::Tool
                         && self.has_live_media_pill())
@@ -566,6 +677,19 @@ impl App {
 
         let prev_hover = self.ui.is_hovered;
         self.ui.is_hovered = inside;
+
+        if self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Tool
+            && !self.has_live_media_pill()
+        {
+            let moved = inside && (lx - self.ui.hover_x).abs() > 6.0;
+            if inside {
+                self.ui.hover_x = lx;
+            }
+            if prev_hover != inside || moved {
+                self.redraw();
+            }
+        }
 
         if self.mode == IslandMode::Expanded
             && !inside
@@ -650,10 +774,26 @@ impl App {
     }
 
     fn poll_clock(&mut self) {
-        let min = Local::now().minute();
-        if min != self.last_minute {
-            self.last_minute = min;
-            if self.mode == IslandMode::Collapsed && self.cfg.idle_face == IdleFace::Tool {
+        let sec = Local::now().second();
+        if sec != self.last_second {
+            self.last_second = sec;
+            if self.mode == IslandMode::Collapsed
+                && self.cfg.idle_face == IdleFace::Tool
+                && !self.has_live_media_pill()
+            {
+                if sec % 2 == 0
+                    && matches!(
+                        self.cfg.pill_widget,
+                        config::PillWidget::System
+                            | config::PillWidget::Network
+                            | config::PillWidget::Battery
+                    )
+                {
+                    self.vitals = self.vitals_sampler.sample();
+                }
+                if self.cfg.pill_widget == config::PillWidget::Weather {
+                    self.ensure_weather_fresh(false);
+                }
                 self.redraw();
             }
         }
@@ -788,6 +928,7 @@ impl App {
                 self.ui.ai_input.focused = false;
                 self.ui.memory_search.focused = false;
                 self.ui.settings.focused_ai = None;
+                self.ui.settings.focused_weather_city = false;
                 self.redraw();
             }
             return;
@@ -803,6 +944,12 @@ impl App {
             && self.ui.settings.focused_ai.is_some()
         {
             self.ui.settings.focused_ai = None;
+        }
+        if action != Action::SettingsWeatherCityFocus
+            && action != Action::SettingsWeatherCityApply
+            && self.ui.settings.focused_weather_city
+        {
+            self.ui.settings.focused_weather_city = false;
         }
         self.handle_action(action, x, y);
     }
@@ -973,6 +1120,7 @@ impl App {
                 }
                 self.ui.settings.open = false;
                 self.ui.settings.focused_ai = None;
+                self.ui.settings.focused_weather_city = false;
                 self.ui.active_tab = tab;
                 self.ui.hovered_action = None;
                 self.ui.hovered_memory_id = None;
@@ -1090,6 +1238,7 @@ impl App {
                     self.ui.settings.scroll.offset = 0.0;
                     self.ui.settings.scroll_target = 0.0;
                     self.ui.settings.focused_ai = None;
+                    self.ui.settings.focused_weather_city = false;
                     if next == SettingsTab::Ai {
                         self.ui.settings.sync_ai_fields(&self.cfg.ai);
                     }
@@ -1147,10 +1296,56 @@ impl App {
                 next.language = l;
                 self.apply_config(next);
             }
+            Action::SetClockFont(f) => {
+                let mut next = self.cfg.clone();
+                next.clock_font = f;
+                self.apply_config(next);
+            }
+            Action::SetPillWidget(w) => {
+                let mut next = self.cfg.clone();
+                next.pill_widget = w;
+                if matches!(
+                    w,
+                    config::PillWidget::System
+                        | config::PillWidget::Network
+                        | config::PillWidget::Battery
+                ) {
+                    self.vitals = self.vitals_sampler.sample();
+                }
+                self.apply_config(next);
+                if w == config::PillWidget::Weather {
+                    self.ensure_weather_fresh(false);
+                }
+            }
             Action::ToggleShowDate => {
                 let mut next = self.cfg.clone();
                 next.clock_show_date = !next.clock_show_date;
                 self.apply_config(next);
+            }
+            Action::ToggleShowSeconds => {
+                let mut next = self.cfg.clone();
+                next.clock_show_seconds = !next.clock_show_seconds;
+                self.apply_config(next);
+            }
+            Action::SettingsWeatherCityFocus => {
+                self.ui.settings.focused_weather_city = true;
+                self.ui.settings.focused_ai = None;
+                self.ui.ai_input.focused = false;
+                self.ui.memory_search.focused = false;
+                self.ui.caret_visible = true;
+                unsafe {
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
+                self.redraw();
+                update_ime_position(self.hwnd, self.caret_rect, self.metrics.scale());
+            }
+            Action::SettingsWeatherCityApply => {
+                let mut next = self.cfg.clone();
+                next.weather_city = self.ui.settings.weather_city_field.text.trim().to_string();
+                self.ui.settings.focused_weather_city = false;
+                self.apply_config(next);
+                self.ensure_weather_fresh(true);
+                self.redraw();
             }
             Action::ToggleOledHide => {
                 let mut next = self.cfg.clone();
@@ -1582,6 +1777,51 @@ impl App {
     }
 
     pub fn on_wheel(&mut self, delta: f32) {
+        if self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Tool
+            && !self.has_live_media_pill()
+        {
+            if self.last_wheel_cycle.elapsed().as_millis() >= 140 {
+                self.last_wheel_cycle = Instant::now();
+                let dir = if delta < 0.0 { 1 } else { -1 };
+                let next_w = self.cfg.pill_widget.cycle(dir, self.vitals_sampler.has_battery());
+                if next_w != self.cfg.pill_widget {
+                    self.cfg.pill_widget = next_w;
+                    let _ = self.cfg.save_to(&self.data_dir);
+                    if matches!(
+                        next_w,
+                        config::PillWidget::System
+                            | config::PillWidget::Network
+                            | config::PillWidget::Battery
+                    ) {
+                        self.vitals = self.vitals_sampler.sample();
+                    }
+                    if next_w == config::PillWidget::Weather {
+                        self.ensure_weather_fresh(false);
+                    }
+                    if self.ui.settings.open {
+                        self.ui
+                            .settings
+                            .sync_anim_targets(&self.cfg, self.cfg.motion == MotionProfile::Reduced);
+                    }
+                    let shape = self.current_shape();
+                    self.redraw();
+                    let _ = self.visual.animate_to_shape(
+                        &self.device,
+                        shape,
+                        self.mode,
+                        &self.theme,
+                        self.metrics.scale(),
+                        self.cfg.motion,
+                        true,
+                        false,
+                        false,
+                        false,
+                    );
+                }
+            }
+            return;
+        }
         if self.mode == IslandMode::Expanded {
             if self.ui.settings.open {
                 self.ui.settings.wheel_smooth(delta * 0.45, self.cfg.motion);
@@ -1624,6 +1864,7 @@ impl App {
                 self.ui.ai_input.focused = false;
                 self.ui.memory_search.focused = false;
                 self.ui.settings.focused_ai = None;
+                self.ui.settings.focused_weather_city = false;
                 self.redraw();
             } else if self.ui.settings.open {
                 self.close_settings();
@@ -1632,20 +1873,23 @@ impl App {
             }
             return;
         }
+        let is_weather_city = self.ui.settings.open && self.ui.settings.focused_weather_city;
         let is_settings_ai = self.ui.settings.open && self.ui.settings.focused_ai.is_some();
         let is_mem = self.ui.memory_search.focused;
-        if !self.ui.ai_input.focused && !is_mem && !is_settings_ai {
+        if !self.ui.ai_input.focused && !is_mem && !is_settings_ai && !is_weather_city {
             return;
         }
         let ctrl = unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
         if ctrl && vk == 0x56 {
             if let Some(txt) = read_clipboard_text() {
-                let clean = if is_settings_ai {
+                let clean = if is_settings_ai || is_weather_city {
                     txt.replace(['\r', '\n'], "").trim().to_string()
                 } else {
                     txt.replace(['\r', '\n'], " ")
                 };
-                if is_settings_ai {
+                if is_weather_city {
+                    self.ui.settings.weather_city_field.insert_str(&clean);
+                } else if is_settings_ai {
                     if let Some(f) = self.ui.settings.active_field_mut() {
                         f.insert_str(&clean);
                     }
@@ -1661,7 +1905,9 @@ impl App {
             }
             return;
         }
-        let field = if is_settings_ai {
+        let field = if is_weather_city {
+            &mut self.ui.settings.weather_city_field
+        } else if is_settings_ai {
             let Some(f) = self.ui.settings.active_field_mut() else {
                 return;
             };
@@ -1696,9 +1942,10 @@ impl App {
     }
 
     pub fn on_char(&mut self, unit: u16) {
+        let is_weather_city = self.ui.settings.open && self.ui.settings.focused_weather_city;
         let is_settings_ai = self.ui.settings.open && self.ui.settings.focused_ai.is_some();
         let is_mem = self.ui.memory_search.focused;
-        if !self.ui.ai_input.focused && !is_mem && !is_settings_ai {
+        if !self.ui.ai_input.focused && !is_mem && !is_settings_ai && !is_weather_city {
             return;
         }
         if (0xD800..=0xDBFF).contains(&unit) {
@@ -1717,12 +1964,18 @@ impl App {
         };
         if let Some(c) = ch {
             if c == '\r' || c == '\n' {
+                if is_weather_city {
+                    self.handle_action(Action::SettingsWeatherCityApply, 0.0, 0.0);
+                    return;
+                }
                 if !is_mem && !is_settings_ai {
                     self.submit_ai_input();
                     return;
                 }
             } else if !c.is_control() {
-                if is_settings_ai {
+                if is_weather_city {
+                    self.ui.settings.weather_city_field.insert_char(c);
+                } else if is_settings_ai {
                     if let Some(f) = self.ui.settings.active_field_mut() {
                         f.insert_char(c);
                     }
@@ -1807,6 +2060,7 @@ impl App {
                     }
                     self.sync_rhythm_flag();
                     self.sync_lyrics_timer();
+                    self.sync_lyric_rolls();
                     let new_shape = self.current_shape();
                     if new_shape != old_shape {
                         let _ = self.visual.animate_to_shape(
@@ -1835,6 +2089,8 @@ impl App {
                     if key == self.lyrics_key {
                         self.lyrics = lines;
                         self.lyrics_loading = false;
+                        self.sync_lyric_rolls();
+                        self.sync_ambient_timer();
                         self.redraw();
                     }
                 }
@@ -2078,6 +2334,18 @@ impl App {
                     self.sync_ambient_timer();
                     self.redraw();
                 }
+                AppEvent::WeatherUpdated(res) => {
+                    self.weather_loading = false;
+                    if let Ok(snap) = res {
+                        self.weather = Some(snap);
+                    }
+                    if self.mode == IslandMode::Collapsed
+                        && self.cfg.idle_face == IdleFace::Tool
+                        && self.cfg.pill_widget == config::PillWidget::Weather
+                    {
+                        self.redraw();
+                    }
+                }
             }
         }
     }
@@ -2207,6 +2475,7 @@ impl App {
         let prev_tab = self.ui.settings.tab;
         if !was_open {
             self.ui.settings.sync_ai_fields(&self.cfg.ai);
+            self.ui.settings.weather_city_field.set_text(&self.cfg.weather_city);
             self.ui.settings.tab = tab;
             self.ui.settings.sync_anim_targets(&self.cfg, true);
         } else {
@@ -2217,6 +2486,7 @@ impl App {
         self.ui.settings.scroll_target = 0.0;
         self.ui.settings.backup_note = false;
         self.ui.settings.focused_ai = None;
+        self.ui.settings.focused_weather_city = false;
         self.ui.ai_input.focused = false;
         self.ui.memory_search.focused = false;
         self.ui.hovered_action = None;
@@ -2259,6 +2529,7 @@ impl App {
         }
         self.ui.settings.open = false;
         self.ui.settings.focused_ai = None;
+        self.ui.settings.focused_weather_city = false;
         self.ui.hovered_action = None;
         self.sync_ui_anim_timer();
         let shape = self.current_shape();
@@ -2761,6 +3032,9 @@ impl App {
             ai_streaming: self.ai_streaming,
             ai_attachment_label: self.ai_attachment.as_ref().map(|a| a.label()),
             pilot_status: &self.pilot_status,
+            vitals: &self.vitals,
+            weather: self.weather.as_ref(),
+            weather_loading: self.weather_loading,
         };
 
         let hovered = self.ui.hovered_action;

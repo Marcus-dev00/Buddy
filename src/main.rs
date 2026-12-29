@@ -20,6 +20,7 @@ mod render;
 mod shelf;
 mod tools;
 mod ui;
+mod vitals;
 mod window;
 mod winver;
 

@@ -4,6 +4,7 @@
 use crate::config::{Config, Rgba, Theme};
 use crate::i18n;
 use crate::music::{active_lyric_index, LyricLine, MusicSnapshot};
+use crate::panels::{draw_rolling_text, LyricRollState};
 use crate::presence::RectF;
 use crate::ui::{icons, Action, Painter, TextAlign};
 
@@ -32,6 +33,7 @@ pub fn draw_compact_music_strip(
     album_color: Option<Rgba>,
     lyrics: &[LyricLine],
     lyrics_loading: bool,
+    lyric_roll: &LyricRollState,
     anim_phase: f32,
     out_rects: &mut MusicHitRects,
 ) -> f32 {
@@ -233,8 +235,10 @@ pub fn draw_compact_music_strip(
     } else {
         (artist, theme.text_secondary)
     };
-    p.text(
+    draw_rolling_text(
+        p,
         RectF::new(tx, card_r.y + 28.0, avail_w, 18.0),
+        lyric_roll,
         sub_txt,
         11.0,
         500,

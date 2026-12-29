@@ -15,6 +15,7 @@ use crate::music::{LyricLine, MusicSnapshot};
 use crate::osd::OsdKind;
 use crate::pilot::PilotStatus;
 use crate::ui::PanelId;
+use crate::vitals::WeatherSnapshot;
 
 pub const WM_APP_EVENT: u32 = WM_APP + 10;
 pub const WM_APP_TRAY: u32 = WM_APP + 11;
@@ -65,6 +66,7 @@ pub enum AppEvent {
     AiStreamDone { stream_id: u64, error: Option<String> },
     AiTestResult(Result<u64, String>),
     PilotStatusChanged(PilotStatus),
+    WeatherUpdated(Result<WeatherSnapshot, String>),
 }
 
 #[derive(Clone)]

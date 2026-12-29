@@ -5,8 +5,8 @@
 
 use crate::anim::Spring;
 use crate::config::{
-    AccentMode, AiConfig, AiProvider, Backdrop, Config, IdleFace, Lang, MotionProfile, OpenTrigger,
-    Rgba, Theme,
+    AccentMode, AiConfig, AiProvider, Backdrop, ClockFont, Config, IdleFace, Lang, MotionProfile,
+    OpenTrigger, PillWidget, Rgba, Theme,
 };
 use crate::i18n;
 use crate::presence::RectF;
@@ -54,13 +54,15 @@ pub struct InlineSettingsState {
     pub url_field: TextField,
     pub key_field: TextField,
     pub model_field: TextField,
+    pub weather_city_field: TextField,
     pub focused_ai: Option<SettingsAiField>,
+    pub focused_weather_city: bool,
     pub ai_status: Option<(bool, String)>,
     pub ai_testing: bool,
     // Spring animation states (on-demand 10ms timer for controls/scroll ONLY — sub-tab pill runs 180Hz on GPU!)
     anim_initialized: bool,
-    pub seg_springs: [Spring; 7],
-    pub toggle_springs: [Spring; 13],
+    pub seg_springs: [Spring; 9],
+    pub toggle_springs: [Spring; 14],
 }
 
 impl Default for InlineSettingsState {
@@ -75,18 +77,20 @@ impl Default for InlineSettingsState {
             url_field: TextField::default(),
             key_field: TextField::default(),
             model_field: TextField::default(),
+            weather_city_field: TextField::default(),
             focused_ai: None,
+            focused_weather_city: false,
             ai_status: None,
             ai_testing: false,
             anim_initialized: false,
-            seg_springs: [Spring::new(0.0); 7],
-            toggle_springs: [Spring::new(0.0); 13],
+            seg_springs: [Spring::new(0.0); 9],
+            toggle_springs: [Spring::new(0.0); 14],
         }
     }
 }
 
 impl InlineSettingsState {
-    fn config_seg_targets(cfg: &Config) -> [f32; 7] {
+    fn config_seg_targets(cfg: &Config) -> [f32; 9] {
         [
             match cfg.language {
                 Lang::Zh => 0.0,
@@ -120,10 +124,12 @@ impl InlineSettingsState {
                 AiProvider::Gemini => 2.0,
                 AiProvider::Ollama => 3.0,
             },
+            cfg.clock_font.code() as f32,
+            cfg.pill_widget.code() as f32,
         ]
     }
 
-    fn config_toggle_targets(cfg: &Config) -> [f32; 13] {
+    fn config_toggle_targets(cfg: &Config) -> [f32; 14] {
         [
             cfg.clock_show_date as u8 as f32,
             cfg.oled_hide as u8 as f32,
@@ -138,6 +144,7 @@ impl InlineSettingsState {
             cfg.autostart as u8 as f32,
             cfg.ai.web_search as u8 as f32,
             cfg.ai.thinking_enabled as u8 as f32,
+            cfg.clock_show_seconds as u8 as f32,
         ]
     }
 
@@ -459,7 +466,7 @@ pub fn draw_settings_panel(
                     p.text(
                         br,
                         txt,
-                        11.0,
+                        if opts.len() >= 5 { 10.0 } else { 11.0 },
                         if active_w > 0.5 { 600 } else { 450 },
                         lerp_rgba(base, obsidian, active_w),
                         TextAlign::Center,
@@ -522,6 +529,86 @@ pub fn draw_settings_panel(
                     (s.motion_reduced, Action::SetMotion(MotionProfile::Reduced)),
                 ],
             );
+            seg_row(
+                s.settings_clock_font,
+                7,
+                &[
+                    (s.font_modern, Action::SetClockFont(ClockFont::Modern)),
+                    (s.font_geometric, Action::SetClockFont(ClockFont::Geometric)),
+                    (s.font_mono, Action::SetClockFont(ClockFont::Mono)),
+                    (s.font_serif, Action::SetClockFont(ClockFont::Serif)),
+                ],
+            );
+            seg_row(
+                s.settings_pill_widget,
+                8,
+                &[
+                    (s.widget_none, Action::SetPillWidget(PillWidget::None)),
+                    (s.widget_weather, Action::SetPillWidget(PillWidget::Weather)),
+                    (s.widget_system, Action::SetPillWidget(PillWidget::System)),
+                    (s.widget_network, Action::SetPillWidget(PillWidget::Network)),
+                    (s.widget_battery, Action::SetPillWidget(PillWidget::Battery)),
+                ],
+            );
+
+            if cfg.pill_widget == PillWidget::Weather {
+                p.text(
+                    RectF::new(x, y, 160.0, 28.0),
+                    s.settings_weather_city,
+                    12.0,
+                    450,
+                    theme.text_secondary,
+                    TextAlign::Left,
+                );
+                let gx = x + w - 264.0;
+                let btn_w = 56.0;
+                let box_w = 264.0 - btn_w - 6.0;
+                let box_r = RectF::new(gx, y + 1.0, box_w, 26.0);
+                p.fill_round_rect(box_r, 8.0, Rgba::rgba8(255, 255, 255, 0.06));
+                if st.focused_weather_city {
+                    p.stroke_round_rect(box_r, 8.0, 1.0, white.with_alpha(0.55));
+                } else {
+                    p.stroke_round_rect(box_r, 8.0, 1.0, theme.border);
+                }
+                let txt = if st.weather_city_field.text.is_empty() {
+                    s.settings_weather_city_hint
+                } else {
+                    st.weather_city_field.text.as_str()
+                };
+                let col = if st.weather_city_field.text.is_empty() {
+                    theme.text_muted
+                } else {
+                    white
+                };
+                let txt_r = RectF::new(box_r.x + 10.0, box_r.y, box_r.w - 20.0, box_r.h);
+                p.text(txt_r, txt, 11.0, 450, col, TextAlign::Left);
+                if st.focused_weather_city && caret_visible {
+                    let before = st.weather_city_field.before_cursor();
+                    let cw = p
+                        .measure_text_width(before, 11.0, 450)
+                        .min(txt_r.w - 2.0);
+                    p.text_cursor(txt_r.x + cw, box_r.y + 6.0, 14.0, white);
+                }
+                clipped_hit(p, box_r, list_r, Action::SettingsWeatherCityFocus);
+
+                let apply_r = RectF::new(gx + box_w + 6.0, y + 1.0, btn_w, 26.0);
+                let apply_bg = if p.is_hovered(Action::SettingsWeatherCityApply) {
+                    brighten(white, 0.04)
+                } else {
+                    white
+                };
+                p.fill_round_rect(apply_r, 13.0, apply_bg);
+                p.text(
+                    apply_r,
+                    s.settings_weather_apply,
+                    11.0,
+                    600,
+                    obsidian,
+                    TextAlign::Center,
+                );
+                clipped_hit(p, apply_r, list_r, Action::SettingsWeatherCityApply);
+                y += 34.0;
+            }
 
             // Live opacity slider (previews directly on the island itself!)
             p.text(
@@ -547,28 +634,26 @@ pub fn draw_settings_panel(
             p.line(x, y, x + w, y, 1.0, Rgba::rgba8(255, 255, 255, 0.08));
             y += 10.0;
 
-            for (idx, (label, act)) in [
-                (s.settings_show_date, Action::ToggleShowDate),
-                (s.settings_oled_hide, Action::ToggleOledHide),
-                (s.settings_slim_max, Action::ToggleSlimOnMax),
-                (s.settings_hide_games, Action::ToggleHideInGames),
-                (s.settings_synced_lyrics, Action::ToggleSyncedLyrics),
-                (s.settings_closed_lyrics, Action::ToggleClosedLyrics),
-                (s.settings_music_rhythm, Action::ToggleMusicRhythm),
-                (s.settings_osd_popups, Action::ToggleOsdPopups),
-                (s.settings_quick_search, Action::ToggleQuickSearch),
-                (s.settings_quicklook, Action::ToggleQuickLook),
-                (s.settings_autostart, Action::ToggleAutostart),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (spring_idx, label, act) in [
+                (0usize, s.settings_show_date, Action::ToggleShowDate),
+                (13usize, s.settings_show_seconds, Action::ToggleShowSeconds),
+                (1usize, s.settings_oled_hide, Action::ToggleOledHide),
+                (2usize, s.settings_slim_max, Action::ToggleSlimOnMax),
+                (3usize, s.settings_hide_games, Action::ToggleHideInGames),
+                (4usize, s.settings_synced_lyrics, Action::ToggleSyncedLyrics),
+                (5usize, s.settings_closed_lyrics, Action::ToggleClosedLyrics),
+                (6usize, s.settings_music_rhythm, Action::ToggleMusicRhythm),
+                (7usize, s.settings_osd_popups, Action::ToggleOsdPopups),
+                (8usize, s.settings_quick_search, Action::ToggleQuickSearch),
+                (9usize, s.settings_quicklook, Action::ToggleQuickLook),
+                (10usize, s.settings_autostart, Action::ToggleAutostart),
+            ] {
                 draw_animated_toggle_row(
                     p,
                     RectF::new(x, y, w, 28.0),
                     list_r,
                     label,
-                    st.toggle_springs[idx],
+                    st.toggle_springs[spring_idx],
                     theme.accent,
                     obsidian,
                     theme.text_primary,
@@ -960,6 +1045,9 @@ mod tests {
 
         cfg.language = Lang::En;
         cfg.oled_hide = !cfg.oled_hide;
+        cfg.clock_font = ClockFont::Mono;
+        cfg.pill_widget = PillWidget::Network;
+        cfg.clock_show_seconds = true;
         st.sync_anim_targets(&cfg, false);
         assert!(st.is_animating());
 
@@ -968,6 +1056,9 @@ mod tests {
         }
         assert!(!st.is_animating());
         assert_eq!(st.seg_springs[0].pos, 1.0);
+        assert_eq!(st.seg_springs[7].pos, ClockFont::Mono.code() as f32);
+        assert_eq!(st.seg_springs[8].pos, PillWidget::Network.code() as f32);
         assert_eq!(st.toggle_springs[1].pos, cfg.oled_hide as u8 as f32);
+        assert_eq!(st.toggle_springs[13].pos, 1.0);
     }
 }

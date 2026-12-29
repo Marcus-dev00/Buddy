@@ -30,8 +30,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STRETCH_SEMI_CONDENSED, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -47,10 +49,11 @@ use windows::Win32::System::WinRT::Composition::{
 use windows_core::{w, Interface, Result};
 use windows_numerics::Matrix3x2;
 
-use crate::config::Rgba;
+use crate::config::{ClockFont, Rgba};
 use crate::winver;
 
 type TextFormatKey = (u16, u16, u8, bool, bool, bool);
+type ClockFormatKey = (u8, u16, u16, u8);
 
 pub fn to_d2d_color(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -82,7 +85,9 @@ pub struct RenderDevice {
     round_stroke: ID2D1StrokeStyle,
     dashed_stroke: ID2D1StrokeStyle,
     text_formats: Rc<RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>>,
+    clock_formats: Rc<RefCell<HashMap<ClockFormatKey, IDWriteTextFormat>>>,
     icon_formats: Rc<RefCell<HashMap<u16, IDWriteTextFormat>>>,
+    tabular_typography: Option<IDWriteTypography>,
     font_family_is_win11: bool,
 }
 
@@ -124,6 +129,15 @@ impl RenderDevice {
         let interop: ICompositorInterop = compositor.cast()?;
         let graphics = unsafe { interop.CreateGraphicsDevice(&d2d_device)? };
 
+        let tabular_typography = unsafe {
+            dwrite.CreateTypography().ok().inspect(|t| {
+                let _ = t.AddFontFeature(DWRITE_FONT_FEATURE {
+                    nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                    parameter: 1,
+                });
+            })
+        };
+
         Ok(Self {
             compositor,
             dwrite,
@@ -135,7 +149,9 @@ impl RenderDevice {
             round_stroke,
             dashed_stroke,
             text_formats: Rc::new(RefCell::new(HashMap::with_capacity(32))),
+            clock_formats: Rc::new(RefCell::new(HashMap::with_capacity(16))),
             icon_formats: Rc::new(RefCell::new(HashMap::with_capacity(16))),
+            tabular_typography,
             font_family_is_win11: winver::is_win11(),
         })
     }
@@ -241,6 +257,92 @@ impl RenderDevice {
             }
         }
         self.text_formats.borrow_mut().insert(key, fmt.clone());
+        Some(fmt)
+    }
+
+    pub fn tabular_typography(&self) -> Option<&IDWriteTypography> {
+        self.tabular_typography.as_ref()
+    }
+
+    /// Returns a cached display `IDWriteTextFormat` for hero clocks & numeric telemetry.
+    pub fn get_clock_format(
+        &self,
+        font: ClockFont,
+        size: f32,
+        weight: u16,
+        align: u8,
+    ) -> Option<IDWriteTextFormat> {
+        let size_key = (size.max(6.0) * 10.0).round() as u16;
+        let w_bucket = match weight {
+            650.. => 700,
+            550..=649 => 600,
+            450..=549 => 500,
+            350..=449 => 400,
+            _ => 300,
+        };
+        let key: ClockFormatKey = (font.code(), size_key, w_bucket, align);
+        if let Some(cached) = self.clock_formats.borrow().get(&key) {
+            return Some(cached.clone());
+        }
+
+        let (family, stretch) = match font {
+            ClockFont::Modern => (
+                if self.font_family_is_win11 {
+                    w!("Segoe UI Variable Display")
+                } else {
+                    w!("Segoe UI")
+                },
+                DWRITE_FONT_STRETCH_NORMAL,
+            ),
+            ClockFont::Geometric => (w!("Bahnschrift"), DWRITE_FONT_STRETCH_SEMI_CONDENSED),
+            ClockFont::Mono => (
+                if self.font_family_is_win11 {
+                    w!("Cascadia Mono")
+                } else {
+                    w!("Consolas")
+                },
+                DWRITE_FONT_STRETCH_NORMAL,
+            ),
+            ClockFont::Serif => (
+                if self.font_family_is_win11 {
+                    w!("Sitka Display")
+                } else {
+                    w!("Georgia")
+                },
+                DWRITE_FONT_STRETCH_NORMAL,
+            ),
+        };
+        let w_enum = match w_bucket {
+            700 => DWRITE_FONT_WEIGHT_BOLD,
+            600 => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            500 => DWRITE_FONT_WEIGHT_MEDIUM,
+            300 => DWRITE_FONT_WEIGHT_LIGHT,
+            _ => DWRITE_FONT_WEIGHT_NORMAL,
+        };
+        let fmt: IDWriteTextFormat = unsafe {
+            self.dwrite
+                .CreateTextFormat(
+                    family,
+                    None,
+                    w_enum,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    stretch,
+                    size_key as f32 / 10.0,
+                    w!(""),
+                )
+                .ok()?
+        };
+        unsafe {
+            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+            let _ = fmt.SetTextAlignment(match align {
+                1 => DWRITE_TEXT_ALIGNMENT_CENTER,
+                2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                _ => DWRITE_TEXT_ALIGNMENT_LEADING,
+            });
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        self.clock_formats.borrow_mut().insert(key, fmt.clone());
         Some(fmt)
     }
 

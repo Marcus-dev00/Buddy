@@ -13,14 +13,20 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_RANGE,
+};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::config::{AccentMode, AiProvider, Backdrop, IdleFace, Lang, MotionProfile, OpenTrigger, Rgba};
+use crate::config::{
+    AccentMode, AiProvider, Backdrop, ClockFont, IdleFace, Lang, MotionProfile, OpenTrigger,
+    PillWidget, Rgba,
+};
 use crate::presence::RectF;
 use crate::render::device::{to_d2d_color, RenderDevice};
 use crate::ui::PanelId;
+use crate::vitals::WeatherKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -37,7 +43,12 @@ pub enum Action {
     SetOpenTrigger(OpenTrigger),
     SetMotion(MotionProfile),
     SetLang(Lang),
+    SetClockFont(ClockFont),
+    SetPillWidget(PillWidget),
     ToggleShowDate,
+    ToggleShowSeconds,
+    SettingsWeatherCityFocus,
+    SettingsWeatherCityApply,
     ToggleOledHide,
     ToggleSlimOnMax,
     ToggleHideInGames,
@@ -431,6 +442,173 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Draws 5 vibrant rounded equalizer bars for the enlarged collapsed live media pill.
+    pub fn equalizer_bars_5(&self, r: RectF, phase: f32, level: f32, color: Rgba) {
+        let gap = 2.5;
+        let bar_w = ((r.w - gap * 4.0) / 5.0).max(2.8);
+        let amp = (0.48 + level * 0.52).clamp(0.48, 1.0);
+        let profile = [0.76f32, 0.98, 1.0, 0.92, 0.72];
+        let speeds = [5.1f32, 6.4, 5.7, 7.0, 4.8];
+        let offsets = [0.0f32, 1.15, 2.35, 3.4, 4.5];
+        for i in 0..5 {
+            let s1 = (phase * speeds[i] + offsets[i]).sin() * 0.5 + 0.5;
+            let s2 = (phase * (speeds[i] * 0.47) + offsets[i] * 1.7).cos() * 0.5 + 0.5;
+            let wave = (s1 * 0.65 + s2 * 0.35) * 0.78 + 0.22;
+            let bh = (r.h * wave * amp * profile[i]).max(5.0).min(r.h);
+            let bx = r.x + i as f32 * (bar_w + gap);
+            let by = r.y + (r.h - bh) * 0.5;
+            self.fill_round_rect(RectF::new(bx, by, bar_w, bh), bar_w * 0.5, color);
+        }
+    }
+
+    /// Draws a bespoke D2D vector celestial icon reflecting the time of day.
+    pub fn celestial_icon(&self, cx: f32, cy: f32, hour: u32) {
+        match hour {
+            6..=8 | 17..=19 => {
+                // Dawn / Dusk warm amber sun rising/setting across a subtle horizon line.
+                let col = Rgba::rgba8(251, 191, 120, 0.95);
+                self.radial_soft_glow(cx, cy + 1.0, 14.0, 14.0, col.with_alpha(0.20));
+                self.fill_ellipse(cx, cy + 1.0, 4.8, 4.8, col);
+                self.fill_round_rect(RectF::new(cx - 8.0, cy + 2.5, 16.0, 5.5), 1.0, Rgba::rgba8(2, 3, 5, 1.0));
+                self.line(cx - 7.0, cy + 2.5, cx + 7.0, cy + 2.5, 1.3, col.with_alpha(0.85));
+                for deg in [-140.0f32, -90.0, -40.0] {
+                    let rad = deg.to_radians();
+                    let (sx, sy) = (cx + rad.cos() * 6.8, cy + 1.0 + rad.sin() * 6.8);
+                    let (ex, ey) = (cx + rad.cos() * 8.9, cy + 1.0 + rad.sin() * 8.9);
+                    self.line(sx, sy, ex, ey, 1.2, col.with_alpha(0.85));
+                }
+            }
+            9..=16 => {
+                // Crisp sunlit amber disc with 8 short radial rays.
+                let col = Rgba::rgba8(253, 214, 118, 0.96);
+                self.radial_soft_glow(cx, cy, 14.0, 14.0, col.with_alpha(0.20));
+                self.fill_ellipse(cx, cy, 4.2, 4.2, col);
+                for i in 0..8 {
+                    let rad = (i as f32 * 45.0).to_radians();
+                    let (sx, sy) = (cx + rad.cos() * 6.2, cy + rad.sin() * 6.2);
+                    let (ex, ey) = (cx + rad.cos() * 8.2, cy + rad.sin() * 8.2);
+                    self.line(sx, sy, ex, ey, 1.25, col.with_alpha(0.90));
+                }
+            }
+            _ => {
+                // Cool silver crescent moon with a tiny companion star.
+                let moon = Rgba::rgba8(216, 224, 248, 0.94);
+                self.radial_soft_glow(cx, cy, 14.0, 14.0, Rgba::rgba8(147, 197, 253, 0.20));
+                self.fill_ellipse(cx - 0.5, cy, 6.2, 6.2, moon);
+                self.fill_ellipse(cx + 2.5, cy - 1.8, 5.2, 5.2, Rgba::rgba8(2, 3, 5, 1.0));
+                self.fill_ellipse(cx + 5.6, cy - 4.2, 1.15, 1.15, Rgba::rgba8(254, 249, 195, 0.92));
+            }
+        }
+    }
+
+    /// Draws a crisp bespoke D2D vector weather icon matching `WeatherKind`.
+    pub fn weather_icon(&self, cx: f32, cy: f32, kind: WeatherKind) {
+        let cloud = Rgba::rgba8(226, 232, 240, 0.92);
+        let sun = Rgba::rgba8(253, 214, 118, 0.96);
+        match kind {
+            WeatherKind::ClearDay => self.celestial_icon(cx, cy, 12),
+            WeatherKind::ClearNight => self.celestial_icon(cx, cy, 23),
+            WeatherKind::PartlyCloudy => {
+                self.radial_soft_glow(cx + 2.0, cy - 2.0, 12.0, 12.0, sun.with_alpha(0.18));
+                self.fill_ellipse(cx + 3.0, cy - 2.5, 4.0, 4.0, sun);
+                self.fill_round_rect(RectF::new(cx - 7.5, cy - 0.5, 13.5, 6.5), 3.25, cloud);
+                self.fill_ellipse(cx - 2.5, cy - 0.2, 4.0, 4.0, cloud);
+                self.fill_ellipse(cx + 2.0, cy + 0.8, 3.0, 3.0, cloud);
+            }
+            WeatherKind::Cloudy => {
+                self.radial_soft_glow(cx, cy, 12.0, 10.0, cloud.with_alpha(0.14));
+                self.fill_round_rect(RectF::new(cx - 7.5, cy, 15.0, 6.5), 3.25, cloud);
+                self.fill_ellipse(cx - 2.0, cy - 0.5, 4.5, 4.5, cloud);
+                self.fill_ellipse(cx + 3.0, cy + 0.5, 3.3, 3.3, cloud);
+            }
+            WeatherKind::Fog => {
+                let fog = Rgba::rgba8(203, 213, 225, 0.84);
+                self.line(cx - 6.5, cy - 3.5, cx + 6.5, cy - 3.5, 1.5, fog);
+                self.line(cx - 4.5, cy, cx + 7.0, cy, 1.5, fog.with_alpha(0.72));
+                self.line(cx - 6.0, cy + 3.5, cx + 4.5, cy + 3.5, 1.5, fog.with_alpha(0.55));
+            }
+            WeatherKind::Rain => {
+                let drop = Rgba::rgba8(96, 165, 250, 0.95);
+                self.fill_round_rect(RectF::new(cx - 7.0, cy - 3.5, 14.0, 5.5), 2.75, cloud);
+                self.fill_ellipse(cx - 1.5, cy - 3.8, 3.8, 3.8, cloud);
+                for dx in [-4.0f32, 0.0, 4.0] {
+                    self.line(cx + dx, cy + 4.0, cx + dx - 1.2, cy + 7.2, 1.3, drop);
+                }
+            }
+            WeatherKind::Snow => {
+                let snow = Rgba::rgba8(224, 242, 254, 0.96);
+                self.fill_round_rect(RectF::new(cx - 7.0, cy - 3.5, 14.0, 5.5), 2.75, cloud);
+                self.fill_ellipse(cx - 1.5, cy - 3.8, 3.8, 3.8, cloud);
+                for (dx, dy) in [(-4.0f32, 5.0), (0.0, 6.2), (4.0, 5.0)] {
+                    self.fill_ellipse(cx + dx, cy + dy, 1.3, 1.3, snow);
+                }
+            }
+            WeatherKind::Thunder => {
+                let bolt = Rgba::rgba8(250, 204, 21, 0.96);
+                self.fill_round_rect(RectF::new(cx - 7.0, cy - 4.0, 14.0, 5.5), 2.75, cloud.with_alpha(0.84));
+                self.fill_ellipse(cx - 1.5, cy - 4.2, 3.8, 3.8, cloud.with_alpha(0.84));
+                self.stroke_polyline(
+                    &[(cx + 1.0, cy + 1.0), (cx - 2.0, cy + 4.5), (cx + 1.2, cy + 4.5), (cx - 1.2, cy + 8.0)],
+                    1.4,
+                    bolt,
+                    false,
+                );
+            }
+        }
+    }
+
+    /// Draws a sleek rounded battery icon with fill level and charging bolt (or AC dot).
+    pub fn battery_icon(&self, r: RectF, pct: Option<u8>, charging: bool) {
+        let body = RectF::new(r.x, r.y, r.w - 3.0, r.h);
+        let fill_col = match (pct, charging) {
+            (_, true) => Rgba::rgba8(52, 211, 153, 0.96),
+            (Some(p), false) if p <= 20 => Rgba::rgba8(251, 146, 60, 0.96),
+            _ => Rgba::rgba8(245, 245, 247, 0.92),
+        };
+        let outline = Rgba::rgba8(245, 245, 247, 0.45);
+        self.stroke_round_rect(body, 3.5, 1.2, outline);
+        self.fill_round_rect(
+            RectF::new(body.x + body.w + 1.0, body.y + body.h * 0.5 - 2.2, 2.0, 4.4),
+            1.0,
+            outline,
+        );
+        if let Some(p) = pct {
+            let frac = (p.min(100) as f32) / 100.0;
+            let inner_max = (body.w - 4.0).max(0.0);
+            let fw = (inner_max * frac).max(if p > 0 { 2.0 } else { 0.0 });
+            if fw > 0.5 {
+                self.fill_round_rect(
+                    RectF::new(body.x + 2.0, body.y + 2.0, fw, body.h - 4.0),
+                    1.8,
+                    fill_col,
+                );
+            }
+        } else {
+            self.fill_ellipse(
+                body.x + body.w * 0.5,
+                body.y + body.h * 0.5,
+                2.5,
+                2.5,
+                Rgba::rgba8(52, 211, 153, 0.95),
+            );
+        }
+        if charging && pct.is_some() {
+            let cx = body.x + body.w * 0.5;
+            let cy = body.y + body.h * 0.5;
+            self.stroke_polyline(
+                &[
+                    (cx + 1.0, cy - 3.6),
+                    (cx - 1.5, cy + 0.3),
+                    (cx + 0.6, cy + 0.3),
+                    (cx - 1.0, cy + 3.6),
+                ],
+                1.4,
+                Rgba::rgba8(2, 3, 5, 0.95),
+                false,
+            );
+        }
+    }
+
     /// Draws a smooth curved sleeping eye arc with rounded caps.
     pub fn sleep_eye_arc(&self, cx: f32, cy: f32, w: f32, color: Rgba) {
         let Some(b) = self.set_brush(color) else {
@@ -633,6 +811,101 @@ impl<'a> Painter<'a> {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn clock_text(
+        &self,
+        rect: RectF,
+        value: &str,
+        font: ClockFont,
+        size: f32,
+        weight: u16,
+        color: Rgba,
+        align: TextAlign,
+    ) {
+        if value.is_empty() || color.a <= 0.001 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        let Some(fmt) = self
+            .device
+            .get_clock_format(font, size, weight, align.code())
+        else {
+            return;
+        };
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let Ok(layout) = (unsafe {
+            self.device
+                .dwrite
+                .CreateTextLayout(&utf16, &fmt, rect.w.max(1.0), rect.h.max(1.0))
+        }) else {
+            return;
+        };
+        if let Some(typo) = self.device.tabular_typography() {
+            unsafe {
+                let _ = layout.SetTypography(
+                    typo,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: utf16.len() as u32,
+                    },
+                );
+            }
+        }
+        unsafe {
+            self.dc.DrawTextLayout(
+                Vector2 {
+                    X: self.snap(rect.x),
+                    Y: self.snap(rect.y),
+                },
+                &layout,
+                b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            );
+        }
+    }
+
+    pub fn measure_clock_text_width(
+        &self,
+        value: &str,
+        font: ClockFont,
+        size: f32,
+        weight: u16,
+    ) -> f32 {
+        if value.is_empty() {
+            return 0.0;
+        }
+        let Some(fmt) = self.device.get_clock_format(font, size, weight, 0) else {
+            return 0.0;
+        };
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let Ok(layout) = (unsafe {
+            self.device
+                .dwrite
+                .CreateTextLayout(&utf16, &fmt, 2000.0, 100.0)
+        }) else {
+            return 0.0;
+        };
+        if let Some(typo) = self.device.tabular_typography() {
+            unsafe {
+                let _ = layout.SetTypography(
+                    typo,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: utf16.len() as u32,
+                    },
+                );
+            }
+        }
+        let mut metrics = Default::default();
+        if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+            metrics.widthIncludingTrailingWhitespace
+        } else {
+            0.0
         }
     }
 

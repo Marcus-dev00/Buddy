@@ -55,6 +55,73 @@ pub enum OpenTrigger {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ClockFont {
+    #[default]
+    Modern,
+    Geometric,
+    Mono,
+    Serif,
+}
+
+impl ClockFont {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Modern => 0,
+            Self::Geometric => 1,
+            Self::Mono => 2,
+            Self::Serif => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PillWidget {
+    #[default]
+    None,
+    Weather,
+    System,
+    Network,
+    Battery,
+}
+
+impl PillWidget {
+    pub const ALL: [PillWidget; 5] = [
+        Self::None,
+        Self::Weather,
+        Self::System,
+        Self::Network,
+        Self::Battery,
+    ];
+
+    pub fn code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Weather => 1,
+            Self::System => 2,
+            Self::Network => 3,
+            Self::Battery => 4,
+        }
+    }
+
+    pub fn cycle(self, dir: i32, has_battery: bool) -> Self {
+        let len = Self::ALL.len() as i32;
+        let step = if dir >= 0 { 1 } else { -1 };
+        let mut idx = self.code() as i32;
+        for _ in 0..len {
+            idx = (idx + step).rem_euclid(len);
+            let candidate = Self::ALL[idx as usize];
+            if candidate == Self::Battery && !has_battery {
+                continue;
+            }
+            return candidate;
+        }
+        Self::None
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MotionProfile {
     /// Disney 12-Principles bouncy springs, anticipation, squash & stretch, parallax.
     #[default]
@@ -147,6 +214,10 @@ pub struct Config {
     pub slim_on_maximize: bool,
     pub hide_in_games: bool,
     pub clock_show_date: bool,
+    pub clock_font: ClockFont,
+    pub clock_show_seconds: bool,
+    pub pill_widget: PillWidget,
+    pub weather_city: String,
     pub autostart: bool,
     pub synced_lyrics: bool,
     pub closed_lyrics: bool,
@@ -176,6 +247,10 @@ impl Default for Config {
             slim_on_maximize: true,
             hide_in_games: true,
             clock_show_date: false,
+            clock_font: ClockFont::Modern,
+            clock_show_seconds: false,
+            pill_widget: PillWidget::None,
+            weather_city: String::new(),
             autostart: false,
             synced_lyrics: true,
             closed_lyrics: true,
@@ -524,6 +599,43 @@ mod tests {
         export_backup(&cfg, &file).unwrap();
         let restored = restore_backup(&file).unwrap();
         assert_eq!(restored, cfg);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clock_font_and_pill_widget_roundtrip_and_cycle() {
+        let dir = temp_dir("clock_widget");
+        let cfg = Config {
+            clock_font: ClockFont::Geometric,
+            clock_show_seconds: true,
+            pill_widget: PillWidget::System,
+            weather_city: "Shanghai".into(),
+            ..Config::default()
+        };
+        cfg.save_to(&dir).unwrap();
+        let loaded = Config::load_from(&dir);
+        assert_eq!(loaded.clock_font, ClockFont::Geometric);
+        assert!(loaded.clock_show_seconds);
+        assert_eq!(loaded.pill_widget, PillWidget::System);
+        assert_eq!(loaded.weather_city, "Shanghai");
+
+        // Old TOML without new fields loads cleanly with defaults
+        fs::write(dir.join("config.toml"), "opacity = 42\n").unwrap();
+        let old = Config::load_from(&dir);
+        assert_eq!(old.opacity, 42);
+        assert_eq!(old.clock_font, ClockFont::Modern);
+        assert!(!old.clock_show_seconds);
+        assert_eq!(old.pill_widget, PillWidget::None);
+        assert!(old.weather_city.is_empty());
+
+        // Cycle forward/backward with and without battery
+        assert_eq!(PillWidget::None.cycle(1, true), PillWidget::Weather);
+        assert_eq!(PillWidget::Network.cycle(1, true), PillWidget::Battery);
+        assert_eq!(PillWidget::Battery.cycle(1, true), PillWidget::None);
+        assert_eq!(PillWidget::Network.cycle(1, false), PillWidget::None);
+        assert_eq!(PillWidget::None.cycle(-1, false), PillWidget::Network);
+        assert_eq!(PillWidget::None.cycle(-1, true), PillWidget::Battery);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

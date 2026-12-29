@@ -8,11 +8,11 @@ mod music;
 mod settings;
 mod shelf;
 
-use chrono::Local;
+use chrono::{Datelike, Local, Timelike, Weekday};
 use std::collections::HashMap;
 
 use crate::ai::ChatMessage;
-use crate::config::{Config, IdleFace, Rgba, Theme};
+use crate::config::{ClockFont, Config, IdleFace, Lang, PillWidget, Rgba, Theme};
 use crate::controls::ControlsSnapshot;
 use crate::i18n;
 use crate::memory::{BgraImage, MemoryFilter, MemoryItem};
@@ -22,6 +22,7 @@ use crate::pilot::PilotStatus;
 use crate::presence::{IslandMode, IslandShape, RectF};
 use crate::shelf::ShelfItem;
 use crate::ui::{icons, Action, Painter, PanelId, ScrollView, TextAlign, TextField};
+use crate::vitals::{format_speed, map_wmo_code, SystemVitals, WeatherKind, WeatherSnapshot};
 
 pub use controls::ControlsHitRects;
 pub use music::MusicHitRects;
@@ -68,6 +69,85 @@ pub fn shelf_mode_pill_canvas_rect(expanded_shape: IslandShape, move_mode: bool)
     }
 }
 
+/// Smooth vertical slide-fade transition state for live lyric replacement.
+#[derive(Clone, Debug)]
+pub struct LyricRollState {
+    pub current: String,
+    pub outgoing: String,
+    pub progress: f32,
+}
+
+impl Default for LyricRollState {
+    fn default() -> Self {
+        Self {
+            current: String::new(),
+            outgoing: String::new(),
+            progress: 1.0,
+        }
+    }
+}
+
+impl LyricRollState {
+    /// Updates target text. Returns `true` when a smooth roll animation started.
+    pub fn sync(&mut self, next: &str) -> bool {
+        if self.current == next {
+            return false;
+        }
+        if self.current.is_empty() || next.is_empty() {
+            self.outgoing.clear();
+            self.current = next.to_string();
+            self.progress = 1.0;
+            return false;
+        }
+        self.outgoing = std::mem::replace(&mut self.current, next.to_string());
+        self.progress = 0.0;
+        true
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        if self.progress < 1.0 {
+            self.progress = (self.progress + dt.clamp(0.0, 0.06) / 0.32).min(1.0);
+            if self.progress >= 1.0 {
+                self.outgoing.clear();
+            }
+        }
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.progress < 0.999
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_rolling_text(
+    p: &Painter,
+    r: RectF,
+    roll: &LyricRollState,
+    fallback: &str,
+    size: f32,
+    weight: u16,
+    color: Rgba,
+    align: TextAlign,
+) {
+    p.push_clip(r);
+    let t = roll.progress.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    if t < 1.0 && !roll.outgoing.is_empty() {
+        let out_r = RectF::new(r.x, r.y - ease * 13.0, r.w, r.h);
+        let out_a = color.a * (1.0 - t).powf(1.6);
+        p.text(out_r, &roll.outgoing, size, weight, color.with_alpha(out_a), align);
+    }
+    let active = if roll.current.is_empty() {
+        fallback
+    } else {
+        roll.current.as_str()
+    };
+    let in_r = RectF::new(r.x, r.y + (1.0 - ease) * 14.0, r.w, r.h);
+    let in_a = color.a * if t >= 0.999 { 1.0 } else { t.powf(0.85) };
+    p.text(in_r, active, size, weight, color.with_alpha(in_a), align);
+    p.pop_clip();
+}
+
 pub struct IslandUiState {
     pub active_tab: PanelId,
     pub hovered_action: Option<Action>,
@@ -82,11 +162,14 @@ pub struct IslandUiState {
     pub shelf_scroll: ScrollView,
     pub hover_dx: f32,
     pub hover_dy: f32,
+    pub hover_x: f32,
     pub is_hovered: bool,
     pub is_sleeping: bool,
     pub caret_visible: bool,
     pub rhythm_level: f32,
     pub ambient_phase: f32,
+    pub pill_lyric_roll: LyricRollState,
+    pub home_lyric_roll: LyricRollState,
     pub active_osd: Option<OsdKind>,
     pub music_rects: MusicHitRects,
     pub controls_rects: ControlsHitRects,
@@ -111,11 +194,14 @@ impl Default for IslandUiState {
             shelf_scroll: ScrollView::default(),
             hover_dx: 0.0,
             hover_dy: 0.0,
+            hover_x: 0.0,
             is_hovered: false,
             is_sleeping: false,
             caret_visible: true,
             rhythm_level: 0.0,
             ambient_phase: 0.0,
+            pill_lyric_roll: LyricRollState::default(),
+            home_lyric_roll: LyricRollState::default(),
             active_osd: None,
             music_rects: MusicHitRects::default(),
             controls_rects: ControlsHitRects::default(),
@@ -141,6 +227,9 @@ pub struct IslandRenderData<'a> {
     pub ai_streaming: bool,
     pub ai_attachment_label: Option<&'a str>,
     pub pilot_status: &'a PilotStatus,
+    pub vitals: &'a SystemVitals,
+    pub weather: Option<&'a WeatherSnapshot>,
+    pub weather_loading: bool,
 }
 
 pub fn draw_island(
@@ -340,63 +429,171 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
     }
 }
 
+fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let k = t.clamp(0.0, 1.0);
+    Rgba {
+        r: a.r + (b.r - a.r) * k,
+        g: a.g + (b.g - a.g) * k,
+        b: a.b + (b.b - a.b) * k,
+        a: a.a + (b.a - a.a) * k,
+    }
+}
+
+fn localized_weekday(wd: Weekday, lang: Lang) -> &'static str {
+    match (lang, wd) {
+        (Lang::Zh, Weekday::Mon) => "周一",
+        (Lang::Zh, Weekday::Tue) => "周二",
+        (Lang::Zh, Weekday::Wed) => "周三",
+        (Lang::Zh, Weekday::Thu) => "周四",
+        (Lang::Zh, Weekday::Fri) => "周五",
+        (Lang::Zh, Weekday::Sat) => "周六",
+        (Lang::Zh, Weekday::Sun) => "周日",
+        (Lang::En, Weekday::Mon) => "MON",
+        (Lang::En, Weekday::Tue) => "TUE",
+        (Lang::En, Weekday::Wed) => "WED",
+        (Lang::En, Weekday::Thu) => "THU",
+        (Lang::En, Weekday::Fri) => "FRI",
+        (Lang::En, Weekday::Sat) => "SAT",
+        (Lang::En, Weekday::Sun) => "SUN",
+    }
+}
+
+fn localized_date_full(now: chrono::DateTime<Local>, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!("{}月{}日", now.month(), now.day()),
+        Lang::En => now.format("%b %e").to_string().replace("  ", " "),
+    }
+}
+
+fn metric_tint(pct: u8, base: Rgba) -> Rgba {
+    if pct >= 85 {
+        Rgba::rgba8(251, 113, 133, 0.96)
+    } else if pct >= 65 {
+        Rgba::rgba8(251, 191, 36, 0.95)
+    } else {
+        base
+    }
+}
+
+fn draw_compact_date_block(
+    p: &Painter,
+    x: f32,
+    r: RectF,
+    max_w: f32,
+    now: chrono::DateTime<Local>,
+    lang: Lang,
+) {
+    if max_w < 34.0 {
+        return;
+    }
+    let wd = localized_weekday(now.weekday(), lang);
+    let md = format!("{}/{}", now.month(), now.day());
+    p.text(
+        RectF::new(x, r.y + 9.0, max_w, 13.0),
+        wd,
+        9.0,
+        500,
+        Rgba::rgba8(245, 245, 247, 0.54),
+        TextAlign::Left,
+    );
+    p.text(
+        RectF::new(x, r.y + 22.0, max_w, 16.0),
+        &md,
+        11.0,
+        550,
+        Rgba::rgba8(245, 245, 247, 0.86),
+        TextAlign::Left,
+    );
+}
+
 fn draw_tool_pill(
     p: &mut Painter,
     r: RectF,
     cfg: &Config,
-    _theme: &Theme,
+    theme: &Theme,
     ui: &IslandUiState,
     data: &IslandRenderData<'_>,
 ) {
     let now = Local::now();
     let cy = r.y + r.h * 0.5;
-    let pure_white = Rgba::rgba8(245, 245, 247, 0.92);
+    let pure_white = Rgba::rgba8(248, 248, 252, 0.96);
 
     if cfg.closed_lyrics && data.music.playing && data.music.has_track() {
         let wave_col = data.album_color.unwrap_or(pure_white);
-        // Left: 30×30 rounded album cover
-        let cov = RectF::new(r.x + 14.0, cy - 15.0, 30.0, 30.0);
+        let luminous_wave = lerp_rgba(wave_col, pure_white, 0.25);
+
+        // Soft bounded album glow clipped cleanly inside the enlarged 420×52 pill.
+        p.push_clip(r);
+        let cov = RectF::new(r.x + 12.0, cy - 19.0, 38.0, 38.0);
+        if data.music.cover.is_some() {
+            p.radial_soft_glow(
+                cov.x + cov.w * 0.5,
+                cov.y + cov.h * 0.5,
+                25.0,
+                25.0,
+                wave_col.with_alpha(0.28),
+            );
+        }
+        p.pop_clip();
+
+        // Left: enlarged 38×38 rounded album cover with crisp 1px glass rim.
         if let Some(bm) = &data.music.cover {
-            p.draw_rounded_bgra_bitmap(cov, 8.0, bm.width, bm.height, &bm.bgra);
+            p.draw_rounded_bgra_bitmap(cov, 10.0, bm.width, bm.height, &bm.bgra);
+            p.stroke_round_rect(cov, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.14));
         } else {
-            p.fill_round_rect(cov, 8.0, Rgba::rgba8(255, 255, 255, 0.12));
-            p.fluent_icon(cov, icons::MUSIC, 14.0, pure_white);
+            p.fill_round_rect(cov, 10.0, Rgba::rgba8(255, 255, 255, 0.12));
+            p.stroke_round_rect(cov, 10.0, 1.0, Rgba::rgba8(255, 255, 255, 0.14));
+            p.fluent_icon(cov, icons::MUSIC, 16.0, pure_white);
         }
 
-        // Right: album-tinted thin 4-bar waveform
-        p.equalizer_bars(
-            RectF::new(r.x + r.w - 34.0, cy - 8.0, 18.0, 16.0),
+        // Right: larger luminous 28×24 5-bar animated waveform.
+        p.equalizer_bars_5(
+            RectF::new(r.x + r.w - 42.0, cy - 12.0, 28.0, 24.0),
             ui.ambient_phase,
             0.55 + ui.rhythm_level * 0.45,
-            wave_col,
+            luminous_wave,
         );
 
         let lyric = active_lyric_index(data.lyrics, data.music_pos_ms)
             .and_then(|i| data.lyrics.get(i))
             .map(|l| l.text.as_str());
-        let main_txt = lyric.unwrap_or(data.music.title.as_str());
-        let text_r = RectF::new(r.x + 52.0, r.y, r.w - 94.0, r.h);
-        p.push_clip(text_r);
-        p.text(text_r, main_txt, 13.5, 500, pure_white, TextAlign::Center);
-        p.pop_clip();
+        let fallback_txt = lyric.unwrap_or(data.music.title.as_str());
+        let text_r = RectF::new(r.x + 58.0, r.y + 4.0, r.w - 108.0, r.h - 8.0);
+        draw_rolling_text(
+            p,
+            text_r,
+            &ui.pill_lyric_roll,
+            fallback_txt,
+            14.5,
+            550,
+            pure_white,
+            TextAlign::Center,
+        );
         return;
     }
 
-    // Ultra-clean pitch-black hardware notch clock — zero stray cyan dots!
-    let time_text = if cfg.clock_show_date {
-        now.format("%m/%d   %H:%M").to_string()
-    } else {
-        now.format("%H:%M").to_string()
-    };
-    let right_pad = if data.pilot_status.is_watching() { 26.0 } else { 0.0 };
-    p.text(
-        RectF::new(r.x + 10.0, r.y, r.w - 20.0 - right_pad, r.h),
-        &time_text,
-        16.5,
-        550,
-        pure_white,
-        TextAlign::Center,
-    );
+    // Subtle cursor-tracked hover sheen + crisp inner rim highlight.
+    if ui.is_hovered {
+        p.push_clip(r);
+        let sheen_x = ui.hover_x.clamp(r.x + 24.0, r.x + r.w - 24.0);
+        p.radial_soft_glow(
+            sheen_x,
+            r.y + r.h,
+            72.0,
+            30.0,
+            Rgba::rgba8(255, 255, 255, 0.08),
+        );
+        p.pop_clip();
+        p.stroke_round_rect(
+            RectF::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
+            22.0,
+            1.0,
+            Rgba::rgba8(255, 255, 255, 0.14),
+        );
+    }
+
+    // Optional App Pilot watching pulse on the far right edge.
+    let pilot_pad = if data.pilot_status.is_watching() { 18.0 } else { 0.0 };
     if data.pilot_status.is_watching() {
         let pulse = (ui.ambient_phase * 3.2).sin() * 0.5 + 0.5;
         let em = Rgba::rgba8(52, 211, 153, 1.0);
@@ -409,6 +606,357 @@ fn draw_tool_pill(
         );
         p.fill_ellipse(r.x + r.w - 14.0, cy, 2.8, 2.8, em);
     }
+
+    // Right Zone: Hero display clock with tabular figures & 1Hz breathing colon.
+    let font = cfg.clock_font;
+    let main_size = 22.5;
+    let main_weight = if font == ClockFont::Mono { 600 } else { 700 };
+    let hh = format!("{:02}", now.hour());
+    let mm = format!("{:02}", now.minute());
+    let ss = if cfg.clock_show_seconds {
+        Some(format!("{:02}", now.second()))
+    } else {
+        None
+    };
+
+    let hh_w = p.measure_clock_text_width(&hh, font, main_size, main_weight);
+    let colon_w = p.measure_clock_text_width(":", font, 21.0, 600) + 2.0;
+    let mm_w = p.measure_clock_text_width(&mm, font, main_size, main_weight);
+    let ss_w = ss
+        .as_deref()
+        .map(|s| p.measure_clock_text_width(s, font, 11.5, 500) + 4.0)
+        .unwrap_or(0.0);
+
+    let total_clock_w = hh_w + colon_w + mm_w + ss_w;
+    let right_x = r.x + r.w - 18.0 - pilot_pad;
+    let clock_left_x = right_x - total_clock_w;
+
+    p.clock_text(
+        RectF::new(clock_left_x, r.y, hh_w + 1.0, r.h),
+        &hh,
+        font,
+        main_size,
+        main_weight,
+        pure_white,
+        TextAlign::Left,
+    );
+    let colon_alpha = if now.second() % 2 == 0 { 0.90 } else { 0.32 };
+    p.clock_text(
+        RectF::new(clock_left_x + hh_w, r.y - 1.5, colon_w, r.h),
+        ":",
+        font,
+        21.0,
+        600,
+        pure_white.with_alpha(colon_alpha),
+        TextAlign::Center,
+    );
+    p.clock_text(
+        RectF::new(clock_left_x + hh_w + colon_w, r.y, mm_w + 1.0, r.h),
+        &mm,
+        font,
+        main_size,
+        main_weight,
+        pure_white,
+        TextAlign::Left,
+    );
+    if let Some(sec_str) = ss.as_deref() {
+        p.clock_text(
+            RectF::new(clock_left_x + hh_w + colon_w + mm_w + 3.0, r.y + 18.0, ss_w, 18.0),
+            sec_str,
+            font,
+            11.5,
+            500,
+            Rgba::rgba8(245, 245, 247, 0.52),
+            TextAlign::Left,
+        );
+    }
+
+    // Left Zone: Celestial calendar OR selected micro-widget (clipped safely left of clock).
+    let left_limit = (clock_left_x - 10.0).max(r.x + 20.0);
+    let left_clip = RectF::new(r.x + 6.0, r.y, (left_limit - (r.x + 6.0)).max(0.0), r.h);
+    let s = i18n::strings(cfg.language);
+    p.push_clip(left_clip);
+
+    match cfg.pill_widget {
+        PillWidget::None => {
+            p.celestial_icon(r.x + 26.0, cy, now.hour());
+            if cfg.clock_show_date {
+                let text_x = r.x + 44.0;
+                let max_w = (left_limit - text_x).max(0.0);
+                let wd = localized_weekday(now.weekday(), cfg.language);
+                let date_str = localized_date_full(now, cfg.language);
+                p.text(
+                    RectF::new(text_x, r.y + 8.0, max_w, 14.0),
+                    wd,
+                    9.5,
+                    500,
+                    Rgba::rgba8(245, 245, 247, 0.54),
+                    TextAlign::Left,
+                );
+                p.text(
+                    RectF::new(text_x, r.y + 21.0, max_w, 18.0),
+                    &date_str,
+                    12.0,
+                    550,
+                    Rgba::rgba8(245, 245, 247, 0.88),
+                    TextAlign::Left,
+                );
+            }
+        }
+        PillWidget::Weather => {
+            let mut next_x = r.x + 92.0;
+            if let Some(w) = data.weather {
+                let (_, zh_desc, en_desc) = map_wmo_code(w.wmo_code, w.kind != WeatherKind::ClearNight);
+                let top_lbl = if !w.city.is_empty() && w.city.chars().count() <= 5 {
+                    w.city.as_str()
+                } else if cfg.language == Lang::Zh {
+                    zh_desc
+                } else {
+                    en_desc
+                };
+                p.weather_icon(r.x + 25.0, cy, w.kind);
+                p.text(
+                    RectF::new(r.x + 42.0, r.y + 8.0, 56.0, 14.0),
+                    top_lbl,
+                    9.5,
+                    500,
+                    Rgba::rgba8(245, 245, 247, 0.58),
+                    TextAlign::Left,
+                );
+                p.clock_text(
+                    RectF::new(r.x + 42.0, r.y + 20.0, 56.0, 20.0),
+                    &format!("{}°", w.temp_c),
+                    font,
+                    13.5,
+                    650,
+                    pure_white,
+                    TextAlign::Left,
+                );
+                next_x = r.x + 96.0;
+            } else {
+                p.weather_icon(r.x + 25.0, cy, WeatherKind::PartlyCloudy);
+                let status_txt = if data.weather_loading {
+                    s.weather_loading
+                } else {
+                    "--°"
+                };
+                p.text(
+                    RectF::new(r.x + 42.0, r.y, 58.0, r.h),
+                    status_txt,
+                    10.5,
+                    500,
+                    theme.text_muted,
+                    TextAlign::Left,
+                );
+            }
+            if cfg.clock_show_date && next_x + 42.0 <= left_limit {
+                p.line(
+                    next_x,
+                    cy - 10.0,
+                    next_x,
+                    cy + 10.0,
+                    1.0,
+                    Rgba::rgba8(255, 255, 255, 0.12),
+                );
+                draw_compact_date_block(
+                    p,
+                    next_x + 10.0,
+                    r,
+                    left_limit - (next_x + 10.0),
+                    now,
+                    cfg.language,
+                );
+            }
+        }
+        PillWidget::System => {
+            let x0 = r.x + 18.0;
+            let bar_x = x0 + 68.0;
+            let bar_w = 28.0;
+            let rows = [
+                (
+                    r.y + 10.0,
+                    "CPU",
+                    data.vitals.cpu_percent,
+                    metric_tint(data.vitals.cpu_percent, Rgba::rgba8(56, 189, 248, 0.95)),
+                ),
+                (
+                    r.y + 25.0,
+                    "RAM",
+                    data.vitals.ram_percent,
+                    metric_tint(data.vitals.ram_percent, Rgba::rgba8(167, 139, 250, 0.95)),
+                ),
+            ];
+            for (ry, label, pct, col) in rows {
+                p.fill_ellipse(x0 + 3.0, ry + 6.5, 2.5, 2.5, col);
+                p.text(
+                    RectF::new(x0 + 9.0, ry, 28.0, 13.0),
+                    label,
+                    9.0,
+                    500,
+                    Rgba::rgba8(245, 245, 247, 0.52),
+                    TextAlign::Left,
+                );
+                p.clock_text(
+                    RectF::new(x0 + 34.0, ry, 31.0, 13.0),
+                    &format!("{pct:>2}%"),
+                    font,
+                    10.5,
+                    600,
+                    pure_white,
+                    TextAlign::Right,
+                );
+                p.progress_bar(
+                    RectF::new(bar_x, ry + 4.75, bar_w, 3.5),
+                    pct as f32 / 100.0,
+                    Rgba::rgba8(255, 255, 255, 0.14),
+                    col,
+                    false,
+                );
+            }
+            let div_x = x0 + 106.0;
+            if cfg.clock_show_date && div_x + 42.0 <= left_limit {
+                p.line(
+                    div_x,
+                    cy - 10.0,
+                    div_x,
+                    cy + 10.0,
+                    1.0,
+                    Rgba::rgba8(255, 255, 255, 0.12),
+                );
+                draw_compact_date_block(
+                    p,
+                    div_x + 10.0,
+                    r,
+                    left_limit - (div_x + 10.0),
+                    now,
+                    cfg.language,
+                );
+            }
+        }
+        PillWidget::Network => {
+            let x0 = r.x + 18.0;
+            let down_s = format_speed(data.vitals.net_down_bps);
+            let up_s = format_speed(data.vitals.net_up_bps);
+
+            p.text(
+                RectF::new(x0, r.y + 10.0, 12.0, 13.0),
+                "↓",
+                10.5,
+                600,
+                Rgba::rgba8(52, 211, 153, 0.96),
+                TextAlign::Left,
+            );
+            p.clock_text(
+                RectF::new(x0 + 13.0, r.y + 10.0, 74.0, 13.0),
+                &down_s,
+                font,
+                11.0,
+                600,
+                pure_white,
+                TextAlign::Left,
+            );
+            p.text(
+                RectF::new(x0, r.y + 25.0, 12.0, 13.0),
+                "↑",
+                10.5,
+                550,
+                Rgba::rgba8(56, 189, 248, 0.92),
+                TextAlign::Left,
+            );
+            p.clock_text(
+                RectF::new(x0 + 13.0, r.y + 25.0, 74.0, 13.0),
+                &up_s,
+                font,
+                10.5,
+                500,
+                Rgba::rgba8(245, 245, 247, 0.72),
+                TextAlign::Left,
+            );
+
+            let div_x = x0 + 92.0;
+            if cfg.clock_show_date && div_x + 42.0 <= left_limit {
+                p.line(
+                    div_x,
+                    cy - 10.0,
+                    div_x,
+                    cy + 10.0,
+                    1.0,
+                    Rgba::rgba8(255, 255, 255, 0.12),
+                );
+                draw_compact_date_block(
+                    p,
+                    div_x + 10.0,
+                    r,
+                    left_limit - (div_x + 10.0),
+                    now,
+                    cfg.language,
+                );
+            }
+        }
+        PillWidget::Battery => {
+            p.battery_icon(
+                RectF::new(r.x + 18.0, cy - 6.5, 24.0, 13.0),
+                data.vitals.battery_percent,
+                data.vitals.battery_charging,
+            );
+            let (status_lbl, val_str, val_col) = match (data.vitals.battery_percent, data.vitals.battery_charging) {
+                (Some(pct), true) => (
+                    s.battery_charging,
+                    format!("{pct}%"),
+                    Rgba::rgba8(52, 211, 153, 0.96),
+                ),
+                (Some(pct), false) if pct <= 20 => (
+                    s.battery_on_batt,
+                    format!("{pct}%"),
+                    Rgba::rgba8(251, 146, 60, 0.96),
+                ),
+                (Some(pct), false) => (s.battery_on_batt, format!("{pct}%"), pure_white),
+                (None, _) => (
+                    s.battery_ac,
+                    "AC".to_string(),
+                    Rgba::rgba8(52, 211, 153, 0.96),
+                ),
+            };
+            p.text(
+                RectF::new(r.x + 48.0, r.y + 8.0, 56.0, 14.0),
+                status_lbl,
+                9.0,
+                500,
+                Rgba::rgba8(245, 245, 247, 0.56),
+                TextAlign::Left,
+            );
+            p.clock_text(
+                RectF::new(r.x + 48.0, r.y + 21.0, 56.0, 18.0),
+                &val_str,
+                font,
+                12.5,
+                650,
+                val_col,
+                TextAlign::Left,
+            );
+            let div_x = r.x + 104.0;
+            if cfg.clock_show_date && div_x + 42.0 <= left_limit {
+                p.line(
+                    div_x,
+                    cy - 10.0,
+                    div_x,
+                    cy + 10.0,
+                    1.0,
+                    Rgba::rgba8(255, 255, 255, 0.12),
+                );
+                draw_compact_date_block(
+                    p,
+                    div_x + 10.0,
+                    r,
+                    left_limit - (div_x + 10.0),
+                    now,
+                    cfg.language,
+                );
+            }
+        }
+    }
+
+    p.pop_clip();
 }
 
 fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiState) {
@@ -609,6 +1157,7 @@ fn draw_expanded(
                     data.album_color,
                     data.lyrics,
                     data.lyrics_loading,
+                    &ui.home_lyric_roll,
                     ui.ambient_phase,
                     &mut ui.music_rects,
                 );
@@ -684,4 +1233,37 @@ fn draw_expanded(
         }
     }
     p.pop_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lyric_roll_state_animates_only_on_line_change() {
+        let mut r = LyricRollState::default();
+        assert!(!r.is_animating());
+        // Initial populate snaps without animating
+        assert!(!r.sync("First line"));
+        assert_eq!(r.current, "First line");
+        assert!(!r.is_animating());
+        // Same line is a no-op
+        assert!(!r.sync("First line"));
+        // Changing to a new non-empty line triggers slide-fade
+        assert!(r.sync("Second line"));
+        assert_eq!(r.outgoing, "First line");
+        assert_eq!(r.current, "Second line");
+        assert!(r.is_animating());
+        for _ in 0..4 {
+            r.step(0.04);
+        }
+        assert!(r.is_animating());
+        assert!(r.progress > 0.4 && r.progress < 0.6);
+        for _ in 0..5 {
+            r.step(0.04);
+        }
+        assert!(!r.is_animating());
+        assert!(r.outgoing.is_empty());
+        assert_eq!(r.progress, 1.0);
+    }
 }
