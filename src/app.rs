@@ -1,10 +1,12 @@
-//! Single UI-thread application controller coordinating state, timers, sensors, and rendering.
+//! Single UI-thread application controller coordinating state, timers, sensors, M2 services, and rendering.
 
 use chrono::{Local, Timelike};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
+    VK_BACK, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -14,16 +16,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, PCWSTR};
 
 use crate::config::{self, AccentMode, Config, IdleFace, OpenTrigger, Theme};
+use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
-use crate::panels::{draw_island, IslandUiState};
+use crate::music::smtc::now_epoch_ms;
+use crate::music::{
+    fetch_lrclib_async, start_rhythm_worker, LyricLine, MusicAction, MusicController,
+    MusicSnapshot,
+};
+use crate::osd::{start_osd_watcher, OsdKind};
+use crate::panels::{draw_island, IslandRenderData, IslandUiState};
 use crate::presence::{
-    self, decide_idle_mode, detect_active_game, is_foreground_maximized, primary_monitor_metrics,
+    decide_idle_mode, detect_active_game, is_foreground_maximized, primary_monitor_metrics,
     system_idle_ms, target_shape, IslandMode, MonitorMetrics, RectF, CANVAS_H, CANVAS_W,
 };
 use crate::render::{IslandVisual, RenderDevice};
-use crate::ui::{Action, HitRegion, Painter};
+use crate::shelf::dragout::start_file_drag_out;
+use crate::shelf::drop::{register_drop_target, revoke_drop_target};
+use crate::shelf::ShelfStore;
+use crate::ui::{Action, HitRegion, Painter, PanelId};
 use crate::window::overlay::{
-    ensure_topmost, position_overlay_hwnd, set_activatable, set_click_through,
+    ensure_topmost, position_overlay_hwnd, run_modal, set_activatable, set_click_through,
 };
 use crate::window::settings::SettingsWindow;
 use crate::window::tray::TrayIcon;
@@ -36,8 +48,19 @@ const TIMER_CLOCK: usize = 3;
 const TIMER_REST: usize = 4;
 const TIMER_BLINK: usize = 5;
 const TIMER_CARET: usize = 6;
+const TIMER_OSD: usize = 7;
+const TIMER_LYRICS: usize = 8;
 
 const SLEEP_AFTER_MS: u32 = 10 * 60 * 1000;
+const OSD_DURATION_MS: u32 = 1800;
+
+#[derive(Clone, Copy, Debug)]
+enum ActiveSlider {
+    MusicSeek,
+    MasterVol,
+    Brightness,
+    AppVol(u32),
+}
 
 pub struct App {
     pub hwnd: HWND,
@@ -51,6 +74,24 @@ pub struct App {
     visual: IslandVisual,
     _tray: TrayIcon,
     settings_win: Option<SettingsWindow>,
+
+    // M2 services
+    music_ctrl: MusicController,
+    music: MusicSnapshot,
+    lyrics_key: String,
+    lyrics: Vec<LyricLine>,
+    lyrics_loading: bool,
+    lyrics_timer_on: bool,
+    rhythm_active: Arc<AtomicBool>,
+    workers_stop: Arc<AtomicBool>,
+
+    controls_svc: ControlsService,
+    controls: ControlsSnapshot,
+    osd_enabled: Arc<AtomicBool>,
+
+    shelf: ShelfStore,
+    pending_drag_out: Option<(Vec<PathBuf>, f32, f32)>,
+    active_slider: Option<ActiveSlider>,
 
     mode: IslandMode,
     ui: IslandUiState,
@@ -76,7 +117,7 @@ impl App {
         let metrics = primary_monitor_metrics();
         let device = RenderDevice::new()?;
         let mode = IslandMode::Collapsed;
-        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, CANVAS_W);
+        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, CANVAS_W);
         let visual = IslandVisual::attach(
             &device,
             hwnd,
@@ -87,6 +128,19 @@ impl App {
             &theme,
         )?;
         let tray = TrayIcon::add(hwnd);
+        let _ = register_drop_target(hwnd, bus.clone());
+
+        let workers_stop = Arc::new(AtomicBool::new(false));
+        let rhythm_active = Arc::new(AtomicBool::new(false));
+        let osd_enabled = Arc::new(AtomicBool::new(cfg.osd_popups));
+
+        let music_ctrl = MusicController::start(bus.clone());
+        let controls_svc = ControlsService::start(bus.clone());
+        controls_svc.send(ControlsAction::Refresh);
+        start_rhythm_worker(bus.clone(), rhythm_active.clone(), workers_stop.clone());
+        start_osd_watcher(bus.clone(), osd_enabled.clone(), workers_stop.clone());
+
+        let shelf = ShelfStore::load(&data_dir);
         let now = Local::now();
 
         let mut app = Self {
@@ -101,6 +155,20 @@ impl App {
             visual,
             _tray: tray,
             settings_win: None,
+            music_ctrl,
+            music: MusicSnapshot::default(),
+            lyrics_key: String::new(),
+            lyrics: Vec::new(),
+            lyrics_loading: false,
+            lyrics_timer_on: false,
+            rhythm_active,
+            workers_stop,
+            controls_svc,
+            controls: ControlsSnapshot::default(),
+            osd_enabled,
+            shelf,
+            pending_drag_out: None,
+            active_slider: None,
             mode,
             ui: IslandUiState::default(),
             hits: Vec::new(),
@@ -125,6 +193,45 @@ impl App {
         Ok(app)
     }
 
+    fn has_live_media_pill(&self) -> bool {
+        self.cfg.closed_lyrics && self.music.playing && self.music.has_track()
+    }
+
+    fn current_shape(&self) -> crate::presence::IslandShape {
+        target_shape(
+            self.mode,
+            self.cfg.idle_face,
+            self.cfg.clock_show_date,
+            self.has_live_media_pill(),
+            CANVAS_W,
+        )
+    }
+
+    fn sync_rhythm_flag(&self) {
+        let on = self.cfg.music_rhythm
+            && self.music.playing
+            && self.cfg.idle_face == IdleFace::Eyes
+            && self.mode == IslandMode::Collapsed
+            && !self.ui.is_sleeping
+            && !self.in_game;
+        self.rhythm_active.store(on, Ordering::Release);
+    }
+
+    fn sync_lyrics_timer(&mut self) {
+        let want = self.music.playing && self.music.has_track() && (self.mode == IslandMode::Expanded || self.cfg.closed_lyrics);
+        if want && !self.lyrics_timer_on {
+            self.lyrics_timer_on = true;
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_LYRICS, 250, None);
+            }
+        } else if !want && self.lyrics_timer_on {
+            self.lyrics_timer_on = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_LYRICS);
+            }
+        }
+    }
+
     pub fn on_timer(&mut self, id: usize) {
         match id {
             TIMER_CURSOR => self.poll_cursor(),
@@ -145,6 +252,24 @@ impl App {
                     self.redraw();
                 }
             }
+            TIMER_OSD => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_OSD);
+                }
+                self.ui.active_osd = None;
+                if self.mode == IslandMode::Osd {
+                    self.sync_idle_mode(true);
+                }
+            }
+            TIMER_LYRICS => {
+                if (self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music)
+                    || (self.mode == IslandMode::Collapsed
+                        && self.cfg.idle_face == IdleFace::Tool
+                        && self.has_live_media_pill())
+                {
+                    self.redraw();
+                }
+            }
             _ => {}
         }
     }
@@ -161,10 +286,10 @@ impl App {
         let lx = (pt.x - wr.left) as f32 / scale;
         let ly = (pt.y - wr.top) as f32 / scale;
         let near_top = pt.y <= self.metrics.origin_y + (10.0 * scale) as i32
-            && lx >= (CANVAS_W * 0.5 - 120.0)
-            && lx <= (CANVAS_W * 0.5 + 120.0);
+            && lx >= (CANVAS_W * 0.5 - 140.0)
+            && lx <= (CANVAS_W * 0.5 + 140.0);
 
-        let shape = target_shape(self.mode, self.cfg.idle_face, self.cfg.clock_show_date, CANVAS_W);
+        let shape = self.current_shape();
         let hit_rect = match self.mode {
             IslandMode::Slim => RectF::new(shape.rect.x - 16.0, 0.0, shape.rect.w + 32.0, 22.0),
             IslandMode::Hidden => RectF::new(shape.rect.x - 16.0, 0.0, shape.rect.w + 32.0, 10.0),
@@ -175,18 +300,20 @@ impl App {
 
         if near_top != self.cursor_near_top {
             self.cursor_near_top = near_top;
-            if self.mode != IslandMode::Expanded {
+            if self.mode != IslandMode::Expanded && self.mode != IslandMode::Osd {
                 self.sync_idle_mode(true);
             }
         }
 
-        // Hover tracking & gaze for Buddy Eyes face
         let prev_hover = self.ui.is_hovered;
         let prev_dx = self.ui.hover_dx;
         let prev_dy = self.ui.hover_dy;
         self.ui.is_hovered = inside;
 
-        if self.mode == IslandMode::Collapsed && self.cfg.idle_face == IdleFace::Eyes && !self.ui.is_sleeping {
+        if self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Eyes
+            && !self.ui.is_sleeping
+        {
             let cx = shape.rect.x + shape.rect.w * 0.5;
             let cy = shape.rect.y + shape.rect.h * 0.5;
             let dx = ((lx - cx) / 220.0).clamp(-1.0, 1.0);
@@ -198,9 +325,8 @@ impl App {
             }
         }
 
-        // Hover-to-open & gentle leave-to-close
-        if self.cfg.open_trigger == OpenTrigger::Hover {
-            if self.mode == IslandMode::Collapsed || self.mode == IslandMode::Slim {
+        if self.cfg.open_trigger == OpenTrigger::Hover && self.active_slider.is_none() {
+            if matches!(self.mode, IslandMode::Collapsed | IslandMode::Slim | IslandMode::Osd) {
                 if inside {
                     self.hover_open_ticks = self.hover_open_ticks.saturating_add(1);
                     if self.hover_open_ticks >= 4 {
@@ -235,12 +361,13 @@ impl App {
         let sleeping = system_idle_ms() >= SLEEP_AFTER_MS;
         if sleeping != self.ui.is_sleeping {
             self.ui.is_sleeping = sleeping;
+            self.sync_rhythm_flag();
             if self.mode == IslandMode::Collapsed && self.cfg.idle_face == IdleFace::Eyes {
                 self.redraw();
             }
         }
 
-        if self.mode != IslandMode::Expanded {
+        if self.mode != IslandMode::Expanded && self.mode != IslandMode::Osd {
             self.sync_idle_mode(true);
         } else if self.in_game && self.cfg.hide_in_games {
             self.set_mode(IslandMode::Hidden, true);
@@ -290,12 +417,19 @@ impl App {
         self.mode = next;
         self.hover_open_ticks = 0;
         self.hover_leave_ticks = 0;
+        self.active_slider = None;
+        self.pending_drag_out = None;
         if next == IslandMode::Expanded {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_REST);
+                let _ = KillTimer(Some(self.hwnd), TIMER_OSD);
                 let _ = SetTimer(Some(self.hwnd), TIMER_CARET, 530, None);
             }
+            self.ui.active_osd = None;
             set_activatable(self.hwnd, true);
+            if self.ui.active_tab == PanelId::Controls {
+                self.controls_svc.send(ControlsAction::Refresh);
+            }
         } else {
             self.ui.ai_input.focused = false;
             set_activatable(self.hwnd, false);
@@ -304,11 +438,24 @@ impl App {
                 let _ = SetTimer(Some(self.hwnd), TIMER_REST, 15_000, None);
             }
         }
-        let shape = target_shape(next, self.cfg.idle_face, self.cfg.clock_show_date, CANVAS_W);
+        self.sync_rhythm_flag();
+        self.sync_lyrics_timer();
+        let shape = self.current_shape();
         let _ = self
             .visual
             .set_shape(&self.device, shape, self.metrics.scale(), animate);
         self.redraw();
+    }
+
+    fn show_osd(&mut self, kind: OsdKind) {
+        if !self.cfg.osd_popups || self.in_game || self.mode == IslandMode::Expanded {
+            return;
+        }
+        self.ui.active_osd = Some(kind);
+        self.set_mode(IslandMode::Osd, true);
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_OSD, OSD_DURATION_MS, None);
+        }
     }
 
     pub fn on_click(&mut self, x_px: f32, y_px: f32) {
@@ -333,15 +480,102 @@ impl App {
         if action != Action::FocusAiInput && self.ui.ai_input.focused {
             self.ui.ai_input.focused = false;
         }
-        self.handle_action(action);
+        self.handle_action(action, x, y);
     }
 
-    fn handle_action(&mut self, action: Action) {
+    pub fn on_mouse_move(&mut self, x_px: f32, y_px: f32) {
+        let scale = self.metrics.scale();
+        let x = x_px / scale;
+        let y = y_px / scale;
+
+        if let Some(slider) = self.active_slider {
+            self.apply_slider_at(slider, x);
+            return;
+        }
+
+        if let Some((paths, sx, sy)) = &self.pending_drag_out {
+            if (x - sx).hypot(y - sy) >= 6.0 {
+                let drag_paths = paths.clone();
+                let move_mode = self.cfg.shelf_move_mode;
+                self.pending_drag_out = None;
+                let dropped = run_modal(|| start_file_drag_out(&drag_paths, move_mode));
+                if dropped && move_mode {
+                    self.shelf.prune_missing();
+                    self.redraw();
+                }
+            }
+        }
+    }
+
+    pub fn on_mouse_up(&mut self) {
+        self.active_slider = None;
+        self.pending_drag_out = None;
+    }
+
+    fn apply_slider_at(&mut self, slider: ActiveSlider, x: f32) {
+        match slider {
+            ActiveSlider::MusicSeek => {
+                let r = self.ui.music_rects.seek_bar;
+                if r.w > 1.0 && self.music.duration_ms > 0 {
+                    let frac = ((x - r.x) / r.w).clamp(0.0, 1.0);
+                    let target_ms = (frac * self.music.duration_ms as f32).round() as u64;
+                    self.music.position_ms = target_ms;
+                    self.music.timeline_updated_epoch_ms = now_epoch_ms();
+                    self.music_ctrl.send(MusicAction::SeekMs(target_ms));
+                    self.redraw();
+                }
+            }
+            ActiveSlider::MasterVol => {
+                let r = self.ui.controls_rects.master_vol_bar;
+                if r.w > 1.0 {
+                    let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+                    self.controls.master_vol = pct;
+                    self.controls.master_muted = pct == 0;
+                    self.controls_svc.send(ControlsAction::SetMasterVol(pct));
+                    self.redraw();
+                }
+            }
+            ActiveSlider::Brightness => {
+                let r = self.ui.controls_rects.brightness_bar;
+                if r.w > 1.0 {
+                    let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+                    self.controls.brightness = Some(pct);
+                    self.controls_svc.send(ControlsAction::SetBrightness(pct));
+                    self.redraw();
+                }
+            }
+            ActiveSlider::AppVol(pid) => {
+                if let Some((_, r)) = self
+                    .ui
+                    .controls_rects
+                    .app_bars
+                    .iter()
+                    .find(|(p, _)| *p == pid)
+                    .copied()
+                {
+                    if r.w > 1.0 {
+                        let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        if let Some(a) = self.controls.apps.iter_mut().find(|a| a.pid == pid) {
+                            a.volume = pct;
+                            a.muted = pct == 0;
+                        }
+                        self.controls_svc.send(ControlsAction::SetAppVol(pid, pct));
+                        self.redraw();
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_action(&mut self, action: Action, x: f32, y: f32) {
         match action {
             Action::OpenIsland => self.set_mode(IslandMode::Expanded, true),
             Action::CollapseIsland => self.set_mode(IslandMode::Collapsed, true),
             Action::SwitchTab(tab) => {
                 self.ui.active_tab = tab;
+                if tab == PanelId::Controls {
+                    self.controls_svc.send(ControlsAction::Refresh);
+                }
                 self.redraw();
             }
             Action::FocusAiInput => {
@@ -361,30 +595,115 @@ impl App {
                 };
                 self.apply_config(next);
             }
-            Action::SetBackdrop(b) => {
-                let mut next = self.cfg.clone();
-                next.backdrop = b;
-                self.apply_config(next);
-            }
-            Action::ToggleOledHide => {
-                let mut next = self.cfg.clone();
-                next.oled_hide = !next.oled_hide;
-                self.apply_config(next);
-            }
-            Action::ToggleSlimOnMax => {
-                let mut next = self.cfg.clone();
-                next.slim_on_maximize = !next.slim_on_maximize;
-                self.apply_config(next);
-            }
             Action::OpenSettings => self.open_settings(),
             Action::ExportBackup => self.export_backup(),
             Action::OpenDataFolder => self.open_data_folder(),
+
+            // Music
+            Action::MusicPlayPause => self.music_ctrl.send(MusicAction::PlayPause),
+            Action::MusicPrev => self.music_ctrl.send(MusicAction::Prev),
+            Action::MusicNext => self.music_ctrl.send(MusicAction::Next),
+            Action::MusicSelectSession(i) => {
+                self.music_ctrl.send(MusicAction::SelectSession(i));
+            }
+            Action::MusicSeekStart => {
+                self.active_slider = Some(ActiveSlider::MusicSeek);
+                self.apply_slider_at(ActiveSlider::MusicSeek, x);
+            }
+            Action::ToggleSyncedLyrics => {
+                let mut next = self.cfg.clone();
+                next.synced_lyrics = !next.synced_lyrics;
+                self.apply_config(next);
+                if self.cfg.synced_lyrics && self.music.has_track() && self.lyrics.is_empty() {
+                    self.trigger_lyrics_fetch();
+                }
+            }
+
+            // Controls
+            Action::MasterVolStart => {
+                self.active_slider = Some(ActiveSlider::MasterVol);
+                self.apply_slider_at(ActiveSlider::MasterVol, x);
+            }
+            Action::ToggleMasterMute => self.controls_svc.send(ControlsAction::ToggleMasterMute),
+            Action::BrightnessStart => {
+                self.active_slider = Some(ActiveSlider::Brightness);
+                self.apply_slider_at(ActiveSlider::Brightness, x);
+            }
+            Action::ToggleWifi => self.controls_svc.send(ControlsAction::ToggleWifi),
+            Action::ToggleBluetooth => self.controls_svc.send(ControlsAction::ToggleBluetooth),
+            Action::ToggleNightLight => self.controls_svc.send(ControlsAction::ToggleNightLight),
+            Action::ToggleDnd => self.controls_svc.send(ControlsAction::ToggleDnd),
+            Action::ToggleKeepAwake => {
+                let next = !self.controls.keep_awake;
+                self.controls.keep_awake = next;
+                self.controls_svc.set_keep_awake_immediate(next);
+                self.controls_svc.send(ControlsAction::SetKeepAwake(next));
+                self.redraw();
+            }
+            Action::AppVolStart(pid) => {
+                self.active_slider = Some(ActiveSlider::AppVol(pid));
+                self.apply_slider_at(ActiveSlider::AppVol(pid), x);
+            }
+            Action::ToggleAppMute(pid) => self.controls_svc.send(ControlsAction::ToggleAppMute(pid)),
+
+            // Shelf
+            Action::SetShelfMoveMode(move_mode) => {
+                let mut next = self.cfg.clone();
+                next.shelf_move_mode = move_mode;
+                self.apply_config(next);
+            }
+            Action::ShelfItemPress(idx) => {
+                if let Some(it) = self.shelf.items.get(idx) {
+                    self.pending_drag_out = Some((vec![it.path.clone()], x, y));
+                }
+            }
+            Action::ShelfDragAll => {
+                let paths = self.shelf.all_paths();
+                if !paths.is_empty() {
+                    self.pending_drag_out = Some((paths, x, y));
+                }
+            }
+            Action::ShelfRemove(idx) => {
+                self.shelf.remove_at(idx);
+                self.redraw();
+            }
+            Action::ShelfClear => {
+                self.shelf.clear();
+                self.redraw();
+            }
+            Action::ShelfOpenFolder(idx) => {
+                if let Some(it) = self.shelf.items.get(idx) {
+                    let arg = format!("/select,\"{}\"", it.path.display());
+                    let mut wide: Vec<u16> = arg.encode_utf16().collect();
+                    wide.push(0);
+                    unsafe {
+                        let _ = ShellExecuteW(
+                            Some(self.hwnd),
+                            w!("open"),
+                            w!("explorer.exe"),
+                            PCWSTR(wide.as_ptr()),
+                            None,
+                            SW_SHOWNORMAL,
+                        );
+                    }
+                }
+            }
+            Action::ShelfSendToAi(idx) => {
+                if let Some(it) = self.shelf.items.get(idx) {
+                    self.ui.ai_attached_file = Some(it.path.clone());
+                    self.ui.active_tab = PanelId::Ai;
+                    self.redraw();
+                }
+            }
             _ => {}
         }
     }
 
-    pub fn on_wheel(&mut self, _delta: f32) {
-        // Hooked up for scrollable lists in M2–M4.
+    pub fn on_wheel(&mut self, delta: f32) {
+        if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Shelf {
+            self.ui.shelf_scroll.wheel(delta * 0.4);
+            self.redraw();
+        }
     }
 
     pub fn on_key(&mut self, vk: u32) {
@@ -400,7 +719,6 @@ impl App {
         if !self.ui.ai_input.focused {
             return;
         }
-        let _ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
         match vk {
             x if x == VK_BACK.0 as u32 => self.ui.ai_input.backspace(),
             x if x == VK_DELETE.0 as u32 => self.ui.ai_input.delete(),
@@ -418,7 +736,6 @@ impl App {
         if !self.ui.ai_input.focused {
             return;
         }
-        // Join UTF-16 surrogate pairs for emoji input.
         if (0xD800..=0xDBFF).contains(&unit) {
             self.pending_surrogate = Some(unit);
             return;
@@ -481,19 +798,93 @@ impl App {
             match ev {
                 AppEvent::Command(cmd) => self.handle_command(cmd),
                 AppEvent::ThemeAccentUpdated { wallpaper, windows } => {
-                    let next = match self.cfg.accent_mode {
+                    self.accent_rgb = match self.cfg.accent_mode {
                         AccentMode::Wallpaper => wallpaper.unwrap_or(windows),
                         AccentMode::Windows => windows,
                         AccentMode::Cyan => (56, 189, 248),
                     };
-                    self.accent_rgb = next;
                     self.refresh_theme();
                 }
-                AppEvent::SettingsClosed => {
-                    self.settings_win = None;
+                AppEvent::SettingsClosed => self.settings_win = None,
+                AppEvent::MusicUpdated(snap) => {
+                    let prev_key = self.lyrics_key.clone();
+                    let prev_live = self.has_live_media_pill();
+                    let new_key = snap.track_key();
+                    self.music = *snap;
+                    if new_key != prev_key {
+                        self.lyrics_key = new_key;
+                        self.lyrics.clear();
+                        self.lyrics_loading = false;
+                        if self.cfg.synced_lyrics && self.music.has_track() {
+                            self.trigger_lyrics_fetch();
+                        }
+                    }
+                    self.sync_rhythm_flag();
+                    self.sync_lyrics_timer();
+                    if self.mode == IslandMode::Collapsed && self.has_live_media_pill() != prev_live
+                    {
+                        let shape = self.current_shape();
+                        let _ = self
+                            .visual
+                            .set_shape(&self.device, shape, self.metrics.scale(), true);
+                    }
+                    if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music
+                        || self.mode == IslandMode::Collapsed
+                    {
+                        self.redraw();
+                    }
+                }
+                AppEvent::LyricsLoaded { key, lines } => {
+                    if key == self.lyrics_key {
+                        self.lyrics = lines;
+                        self.lyrics_loading = false;
+                        self.redraw();
+                    }
+                }
+                AppEvent::RhythmLevel(lvl) => {
+                    self.ui.rhythm_level = lvl;
+                    if self.mode == IslandMode::Collapsed && self.cfg.idle_face == IdleFace::Eyes {
+                        self.redraw();
+                    }
+                }
+                AppEvent::ControlsUpdated(snap) => {
+                    self.controls = snap;
+                    if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Controls
+                    {
+                        self.redraw();
+                    }
+                }
+                AppEvent::Osd(kind) => self.show_osd(kind),
+                AppEvent::DragHoverStart => {
+                    self.ui.active_tab = PanelId::Shelf;
+                    if self.mode != IslandMode::Expanded {
+                        self.set_mode(IslandMode::Expanded, true);
+                    } else {
+                        self.redraw();
+                    }
+                }
+                AppEvent::FilesDropped(paths) => {
+                    self.shelf.add_paths(&paths);
+                    self.ui.active_tab = PanelId::Shelf;
+                    if self.mode != IslandMode::Expanded {
+                        self.set_mode(IslandMode::Expanded, true);
+                    } else {
+                        self.redraw();
+                    }
                 }
             }
         }
+    }
+
+    fn trigger_lyrics_fetch(&mut self) {
+        self.lyrics_loading = true;
+        fetch_lrclib_async(
+            self.lyrics_key.clone(),
+            self.music.artist.clone(),
+            self.music.title.clone(),
+            self.music.duration_ms / 1000,
+            self.bus.clone(),
+        );
     }
 
     fn handle_command(&mut self, cmd: AppCommand) {
@@ -517,7 +908,7 @@ impl App {
                 self.ui.active_tab = tab;
                 self.redraw();
             }
-            AppCommand::ToggleIdleFace => self.handle_action(Action::ToggleIdleFace),
+            AppCommand::ToggleIdleFace => self.handle_action(Action::ToggleIdleFace, 0.0, 0.0),
             AppCommand::OpenSettings => self.open_settings(),
             AppCommand::ApplyConfig(next) => self.apply_config(next),
             AppCommand::ExportBackup => self.export_backup(),
@@ -531,6 +922,7 @@ impl App {
         let autostart_changed = next.autostart != self.cfg.autostart;
         let accent_changed = next.accent_mode != self.cfg.accent_mode;
         self.cfg = next;
+        self.osd_enabled.store(self.cfg.osd_popups, Ordering::Release);
         let _ = self.cfg.save_to(&self.data_dir);
         if autostart_changed {
             config::sync_autostart(self.cfg.autostart);
@@ -538,13 +930,10 @@ impl App {
         if accent_changed {
             self.accent_rgb = resolve_accent(&self.cfg);
         }
+        self.sync_rhythm_flag();
+        self.sync_lyrics_timer();
         self.refresh_theme();
-        let shape = target_shape(
-            self.mode,
-            self.cfg.idle_face,
-            self.cfg.clock_show_date,
-            CANVAS_W,
-        );
+        let shape = self.current_shape();
         let _ = self
             .visual
             .set_shape(&self.device, shape, self.metrics.scale(), true);
@@ -596,20 +985,25 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        let shape = target_shape(
-            self.mode,
-            self.cfg.idle_face,
-            self.cfg.clock_show_date,
-            CANVAS_W,
-        );
+        let shape = self.current_shape();
         let scale = self.metrics.scale();
         let dpi = scale * 96.0;
+        let music_pos_ms = self.music.interpolated_pos_ms(now_epoch_ms());
         let mut recorded_hits = Vec::new();
         let mut recorded_caret = None;
 
+        let data = IslandRenderData {
+            music: &self.music,
+            music_pos_ms,
+            lyrics: &self.lyrics,
+            lyrics_loading: self.lyrics_loading,
+            controls: &self.controls,
+            shelf_items: &self.shelf.items,
+        };
+
         let draw_res = self.device.draw_surface(&self.visual.surface, dpi, |dc, dw| {
             let mut p = Painter::new(dc, dw, scale);
-            draw_island(&mut p, self.mode, shape, &self.cfg, &self.theme, &self.ui);
+            draw_island(&mut p, self.mode, shape, &self.cfg, &self.theme, &mut self.ui, &data);
             let (h, c) = p.take_hits();
             recorded_hits = h;
             recorded_caret = c;
@@ -624,6 +1018,13 @@ impl App {
     }
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        self.workers_stop.store(true, Ordering::Release);
+        revoke_drop_target(self.hwnd);
+    }
+}
+
 fn resolve_accent(cfg: &Config) -> (u8, u8, u8) {
     match cfg.accent_mode {
         AccentMode::Cyan => (56, 189, 248),
@@ -632,10 +1033,4 @@ fn resolve_accent(cfg: &Config) -> (u8, u8, u8) {
             winver::wallpaper_accent_rgb().unwrap_or_else(winver::windows_accent_rgb)
         }
     }
-}
-
-// Keep `presence` module referenced cleanly on unit builds.
-#[allow(dead_code)]
-fn _check_rect() -> RectF {
-    presence::RectF::new(0.0, 0.0, 0.0, 0.0)
 }

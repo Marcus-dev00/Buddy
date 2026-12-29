@@ -67,6 +67,11 @@ pub struct Config {
     pub hide_in_games: bool,
     pub clock_show_date: bool,
     pub autostart: bool,
+    pub synced_lyrics: bool,
+    pub closed_lyrics: bool,
+    pub music_rhythm: bool,
+    pub osd_popups: bool,
+    pub shelf_move_mode: bool,
 }
 
 impl Default for Config {
@@ -87,6 +92,11 @@ impl Default for Config {
             hide_in_games: true,
             clock_show_date: false,
             autostart: false,
+            synced_lyrics: true,
+            closed_lyrics: true,
+            music_rhythm: true,
+            osd_popups: true,
+            shelf_move_mode: false,
         }
     }
 }
@@ -314,6 +324,7 @@ mod tests {
             hide_in_games: true,
             clock_show_date: true,
             autostart: false,
+            ..Config::default()
         };
         cfg.save_to(&dir).unwrap();
         let loaded = Config::load_from(&dir);

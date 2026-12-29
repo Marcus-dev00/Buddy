@@ -4,11 +4,15 @@
 //! (V2 BuddyMobile) drive the island identically without touching rendering internals.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::config::Config;
+use crate::controls::ControlsSnapshot;
+use crate::music::{LyricLine, MusicSnapshot};
+use crate::osd::OsdKind;
 use crate::ui::PanelId;
 
 pub const WM_APP_EVENT: u32 = WM_APP + 10;
@@ -37,6 +41,13 @@ pub enum AppEvent {
     Command(AppCommand),
     ThemeAccentUpdated { wallpaper: Option<(u8, u8, u8)>, windows: (u8, u8, u8) },
     SettingsClosed,
+    MusicUpdated(Box<MusicSnapshot>),
+    LyricsLoaded { key: String, lines: Vec<LyricLine> },
+    RhythmLevel(f32),
+    ControlsUpdated(ControlsSnapshot),
+    Osd(OsdKind),
+    DragHoverStart,
+    FilesDropped(Vec<PathBuf>),
 }
 
 #[derive(Clone)]

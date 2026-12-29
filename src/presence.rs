@@ -31,10 +31,11 @@ pub enum IslandMode {
     Hidden,
     Slim,
     Collapsed,
+    Osd,
     Expanded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RectF {
     pub x: f32,
     pub y: f32,
@@ -59,11 +60,19 @@ pub struct IslandShape {
 }
 
 /// Computes the centered top island geometry in canvas DIP coordinates.
-pub fn target_shape(mode: IslandMode, face: IdleFace, show_date: bool, canvas_w: f32) -> IslandShape {
+pub fn target_shape(
+    mode: IslandMode,
+    face: IdleFace,
+    show_date: bool,
+    has_live_media: bool,
+    canvas_w: f32,
+) -> IslandShape {
     let (w, h, y, r) = match mode {
         IslandMode::Hidden => (148.0, 2.0, -6.0, 2.0),
         IslandMode::Slim => (116.0, 6.0, 4.0, 3.0),
+        IslandMode::Osd => (264.0, 44.0, 8.0, 22.0),
         IslandMode::Collapsed => match face {
+            IdleFace::Tool if has_live_media => (284.0, 34.0, 8.0, 17.0),
             IdleFace::Tool if show_date => (236.0, 34.0, 8.0, 17.0),
             IdleFace::Tool => (178.0, 34.0, 8.0, 17.0),
             IdleFace::Eyes => (148.0, 36.0, 8.0, 18.0),
@@ -406,9 +415,14 @@ mod tests {
 
     #[test]
     fn target_shape_centers_horizontally() {
-        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, CANVAS_W);
+        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, CANVAS_W);
         assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
-        let exp = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, CANVAS_W);
+        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, true, CANVAS_W);
+        assert!(live.rect.w > s.rect.w);
+        let osd = target_shape(IslandMode::Osd, IdleFace::Tool, false, false, CANVAS_W);
+        assert_eq!(osd.rect.w, 264.0);
+        assert_eq!(osd.rect.h, 44.0);
+        let exp = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, CANVAS_W);
         assert_eq!(exp.rect.w, 560.0);
         assert_eq!(exp.rect.h, 380.0);
     }

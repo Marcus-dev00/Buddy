@@ -4,7 +4,7 @@ pub mod painter;
 pub mod widgets;
 
 pub use painter::{Action, HitRegion, Painter, TextAlign};
-pub use widgets::TextField;
+pub use widgets::{ScrollView, TextField};
 
 use crate::i18n::Strings;
 

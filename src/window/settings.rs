@@ -29,7 +29,7 @@ use crate::render::device::{to_winrt_color, RenderDevice};
 use crate::ui::{Action, HitRegion, Painter, TextAlign};
 
 const WIN_W_DIP: f32 = 520.0;
-const WIN_H_DIP: f32 = 478.0;
+const WIN_H_DIP: f32 = 592.0;
 const CLASS_NAME: PCWSTR = w!("BuddySettingsWindowClass");
 
 struct SettingsCtx {
@@ -308,10 +308,14 @@ impl SettingsWindow {
                 (s.settings_oled_hide, cfg.oled_hide, Action::ToggleOledHide),
                 (s.settings_slim_max, cfg.slim_on_maximize, Action::ToggleSlimOnMax),
                 (s.settings_hide_games, cfg.hide_in_games, Action::ToggleHideInGames),
+                (s.settings_synced_lyrics, cfg.synced_lyrics, Action::ToggleSyncedLyrics),
+                (s.settings_closed_lyrics, cfg.closed_lyrics, Action::ToggleClosedLyrics),
+                (s.settings_music_rhythm, cfg.music_rhythm, Action::ToggleMusicRhythm),
+                (s.settings_osd_popups, cfg.osd_popups, Action::ToggleOsdPopups),
                 (s.settings_autostart, cfg.autostart, Action::ToggleAutostart),
             ] {
                 p.toggle_row(
-                    RectF::new(x, y, w, 28.0),
+                    RectF::new(x, y, w, 26.0),
                     label,
                     on,
                     theme.accent,
@@ -319,7 +323,7 @@ impl SettingsWindow {
                     theme.text_muted,
                     act,
                 );
-                y += 30.0;
+                y += 28.0;
             }
 
             y += 8.0;
@@ -412,6 +416,10 @@ unsafe extern "system" fn settings_wnd_proc(
                         Action::ToggleOledHide => next.oled_hide = !next.oled_hide,
                         Action::ToggleSlimOnMax => next.slim_on_maximize = !next.slim_on_maximize,
                         Action::ToggleHideInGames => next.hide_in_games = !next.hide_in_games,
+                        Action::ToggleSyncedLyrics => next.synced_lyrics = !next.synced_lyrics,
+                        Action::ToggleClosedLyrics => next.closed_lyrics = !next.closed_lyrics,
+                        Action::ToggleMusicRhythm => next.music_rhythm = !next.music_rhythm,
+                        Action::ToggleOsdPopups => next.osd_popups = !next.osd_popups,
                         Action::ToggleAutostart => next.autostart = !next.autostart,
                         Action::ExportBackup => {
                             ctx.bus.send_cmd(AppCommand::ExportBackup);

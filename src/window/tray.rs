@@ -83,15 +83,17 @@ impl TrayIcon {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = SetForegroundWindow(self.hwnd);
-            let picked = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.hwnd,
-                None,
-            );
+            let picked = crate::window::overlay::run_modal(|| {
+                TrackPopupMenu(
+                    menu,
+                    TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                    pt.x,
+                    pt.y,
+                    Some(0),
+                    self.hwnd,
+                    None,
+                )
+            });
             let _ = DestroyMenu(menu);
 
             match picked.0 as usize {

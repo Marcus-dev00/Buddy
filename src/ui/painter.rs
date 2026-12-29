@@ -4,12 +4,16 @@
 //! pixels so nothing shimmers at 125% / 150% / 175% DPI scaling.
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows_numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1Factory, ID2D1SolidColorBrush, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE,
+    D2D1_ROUNDED_RECT,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -43,11 +47,40 @@ pub enum Action {
     ToggleOledHide,
     ToggleSlimOnMax,
     ToggleHideInGames,
+    ToggleSyncedLyrics,
+    ToggleClosedLyrics,
+    ToggleMusicRhythm,
+    ToggleOsdPopups,
     ToggleAutostart,
     OpenSettings,
     FocusAiInput,
     ExportBackup,
     OpenDataFolder,
+    // Music
+    MusicPlayPause,
+    MusicPrev,
+    MusicNext,
+    MusicSelectSession(usize),
+    MusicSeekStart,
+    // Controls
+    MasterVolStart,
+    ToggleMasterMute,
+    BrightnessStart,
+    ToggleWifi,
+    ToggleBluetooth,
+    ToggleNightLight,
+    ToggleDnd,
+    ToggleKeepAwake,
+    AppVolStart(u32),
+    ToggleAppMute(u32),
+    // Shelf
+    SetShelfMoveMode(bool),
+    ShelfItemPress(usize),
+    ShelfRemove(usize),
+    ShelfOpenFolder(usize),
+    ShelfClear,
+    ShelfDragAll,
+    ShelfSendToAi(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -362,6 +395,103 @@ impl<'a> Painter<'a> {
             metrics.widthIncludingTrailingWhitespace
         } else {
             0.0
+        }
+    }
+
+    pub fn draw_bgra_bitmap(
+        &self,
+        r: RectF,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+    ) {
+        if width == 0 || height == 0 || bgra.len() < (width * height * 4) as usize {
+            return;
+        }
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let size = D2D_SIZE_U { width, height };
+        let pitch = width * 4;
+        let Ok(bmp) = (unsafe {
+            ID2D1RenderTarget::CreateBitmap(
+                &self.dc,
+                size,
+                Some(bgra.as_ptr() as *const _),
+                pitch,
+                &props,
+            )
+        }) else {
+            return;
+        };
+        let dst = D2D_RECT_F {
+            left: r.x,
+            top: r.y,
+            right: r.x + r.w,
+            bottom: r.y + r.h,
+        };
+        unsafe {
+            ID2D1RenderTarget::DrawBitmap(
+                &self.dc,
+                &bmp,
+                Some(&dst),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    }
+
+    pub fn progress_bar(
+        &self,
+        bar: RectF,
+        frac: f32,
+        track_color: Rgba,
+        fill_color: Rgba,
+        thumb: bool,
+    ) {
+        let f = frac.clamp(0.0, 1.0);
+        let rad = bar.h * 0.5;
+        self.fill_round_rect(bar, rad, track_color);
+        let fw = (bar.w * f).max(if f > 0.0 { bar.h } else { 0.0 });
+        if fw > 0.5 {
+            self.fill_round_rect(RectF::new(bar.x, bar.y, fw, bar.h), rad, fill_color);
+        }
+        if thumb {
+            let tx = (bar.x + bar.w * f).clamp(bar.x + 5.0, bar.x + bar.w - 5.0);
+            self.fill_ellipse(
+                tx,
+                bar.y + bar.h * 0.5,
+                5.5,
+                5.5,
+                Rgba::rgba8(255, 255, 255, 0.96),
+            );
+        }
+    }
+
+    pub fn push_clip(&self, r: RectF) {
+        let rc = D2D_RECT_F {
+            left: r.x,
+            top: r.y,
+            right: r.x + r.w,
+            bottom: r.y + r.h,
+        };
+        unsafe {
+            self.dc.PushAxisAlignedClip(
+                &rc,
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
+    }
+
+    pub fn pop_clip(&self) {
+        unsafe {
+            self.dc.PopAxisAlignedClip();
         }
     }
 

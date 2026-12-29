@@ -4,11 +4,16 @@
 
 mod app;
 mod config;
+mod controls;
 mod events;
 mod i18n;
+mod music;
+mod net;
+mod osd;
 mod panels;
 mod presence;
 mod render;
+mod shelf;
 mod ui;
 mod window;
 mod winver;
@@ -19,7 +24,7 @@ use presence::primary_monitor_metrics;
 use window::overlay::{bind_app_ptr, create_overlay_hwnd, unbind_app_ptr};
 
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE,
@@ -52,9 +57,9 @@ fn main() {
         }
     };
 
-    // 3. STA COM + DispatcherQueueController (kept alive until exit for Composition).
+    // 3. OLE STA initialization (required for RegisterDragDrop / DoDragDrop) + DispatcherQueueController.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _ = OleInitialize(None);
     }
     let _dq = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -68,14 +73,14 @@ fn main() {
     // 4. Create overlay HWND and initialize `App`.
     let metrics = primary_monitor_metrics();
     let Ok(hwnd) = create_overlay_hwnd(metrics) else {
-        unsafe { CoUninitialize() };
+        unsafe { OleUninitialize() };
         return;
     };
     let bus = EventBus::default();
     bus.bind_hwnd(hwnd);
 
     let Ok(mut app) = App::new(hwnd, bus) else {
-        unsafe { CoUninitialize() };
+        unsafe { OleUninitialize() };
         return;
     };
     bind_app_ptr(hwnd, &mut app as *mut App);
@@ -92,6 +97,6 @@ fn main() {
     unbind_app_ptr(hwnd);
     drop(app);
     unsafe {
-        CoUninitialize();
+        OleUninitialize();
     }
 }

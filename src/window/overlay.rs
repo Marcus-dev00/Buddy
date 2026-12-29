@@ -3,6 +3,7 @@
 //! Uses dynamic `WS_EX_TRANSPARENT` toggling so clicks outside the visible pill
 //! pass straight through to underlying desktop apps with zero window-resize flicker.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -10,9 +11,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
     GWL_EXSTYLE, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, WNDCLASSW, WM_CHAR, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_TIMER, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_core::{w, PCWSTR};
 
@@ -21,6 +22,17 @@ use crate::events::{WM_APP_EVENT, WM_APP_TRAY};
 use crate::presence::{CANVAS_H, CANVAS_W, MonitorMetrics};
 
 const OVERLAY_CLASS: PCWSTR = w!("BuddyIslandOverlayClass");
+
+static IN_MODAL_CALL: AtomicBool = AtomicBool::new(false);
+
+/// Runs a modal Win32 loop (`TrackPopupMenu`, `DoDragDrop`) while preventing re-entrant
+/// `&mut App` aliasing inside `overlay_wnd_proc`.
+pub fn run_modal<R>(f: impl FnOnce() -> R) -> R {
+    IN_MODAL_CALL.store(true, Ordering::Release);
+    let res = f();
+    IN_MODAL_CALL.store(false, Ordering::Release);
+    res
+}
 
 pub fn create_overlay_hwnd(m: MonitorMetrics) -> windows_core::Result<HWND> {
     let scale = m.scale();
@@ -143,6 +155,9 @@ unsafe extern "system" fn overlay_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if IN_MODAL_CALL.load(Ordering::Acquire) {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut App;
     if !ptr.is_null() {
         let app = unsafe { &mut *ptr };
@@ -155,6 +170,16 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
                 let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                 app.on_click(x_px, y_px);
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+                let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                app.on_mouse_move(x_px, y_px);
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                app.on_mouse_up();
                 return LRESULT(0);
             }
             WM_MOUSEWHEEL => {
