@@ -17,7 +17,7 @@ use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::config::{AccentMode, Backdrop, IdleFace, Lang, MotionProfile, OpenTrigger, Rgba};
+use crate::config::{AccentMode, AiProvider, Backdrop, IdleFace, Lang, MotionProfile, OpenTrigger, Rgba};
 use crate::presence::RectF;
 use crate::render::device::{to_d2d_color, RenderDevice};
 use crate::ui::PanelId;
@@ -49,6 +49,16 @@ pub enum Action {
     ToggleQuickLook,
     ToggleAutostart,
     OpenSettings,
+    CloseSettings,
+    SetSettingsTab(u8),
+    SettingsOpacityStart,
+    SettingsAiProvider(AiProvider),
+    SettingsAiFocus(u8),
+    SettingsAiPaste(u8),
+    SettingsAiToggleWeb,
+    SettingsAiToggleThink,
+    SettingsAiSave,
+    SettingsAiTest,
     FocusAiInput,
     ExportBackup,
     OpenDataFolder,
@@ -881,47 +891,6 @@ impl<'a> Painter<'a> {
             );
         }
         draw_icon(self, r, hov);
-        self.hit(r, action);
-    }
-
-    pub fn toggle_row(
-        &mut self,
-        r: RectF,
-        label: &str,
-        on: bool,
-        accent: Rgba,
-        fg: Rgba,
-        muted: Rgba,
-        action: Action,
-    ) {
-        let label_r = RectF::new(r.x, r.y, r.w - 48.0, r.h);
-        self.text(label_r, label, 12.5, 450, fg, TextAlign::Left);
-
-        let sw = RectF::new(r.x + r.w - 38.0, r.y + (r.h - 20.0) * 0.5, 38.0, 20.0);
-        let is_light_accent = (accent.r + accent.g + accent.b) > 2.3;
-        self.fill_round_rect(
-            sw,
-            10.0,
-            if on {
-                accent
-            } else {
-                Rgba::rgba8(255, 255, 255, 0.16)
-            },
-        );
-        let knob_x = if on { sw.x + 20.0 } else { sw.x + 2.0 };
-        self.fill_ellipse(
-            knob_x + 8.0,
-            sw.y + 10.0,
-            7.5,
-            7.5,
-            if on && is_light_accent {
-                Rgba::rgba8(12, 13, 16, 0.96)
-            } else if on {
-                Rgba::rgba8(255, 255, 255, 0.98)
-            } else {
-                muted.with_alpha(0.95)
-            },
-        );
         self.hit(r, action);
     }
 }

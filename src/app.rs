@@ -37,7 +37,10 @@ use crate::music::{
     MusicSnapshot,
 };
 use crate::osd::{start_osd_watcher, OsdKind};
-use crate::panels::{draw_island, tab_pill_canvas_rect, IslandRenderData, IslandUiState};
+use crate::panels::{
+    draw_island, tab_pill_canvas_rect, IslandRenderData, IslandUiState, SettingsAiField,
+    SettingsTab,
+};
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
 use crate::presence::{
@@ -59,7 +62,6 @@ use crate::ui::{Action, HitRegion, Painter, PanelId};
 use crate::window::overlay::{
     ensure_topmost, position_overlay_hwnd, run_modal, set_activatable, set_click_through,
 };
-use crate::window::settings::{SettingsTab, SettingsWindow};
 use crate::window::tray::TrayIcon;
 use crate::window::update_ime_position;
 use crate::winver;
@@ -83,6 +85,7 @@ enum ActiveSlider {
     MasterVol,
     Brightness,
     AppVol(u32),
+    SettingsOpacity,
 }
 
 enum AiAttachment {
@@ -110,7 +113,6 @@ pub struct App {
     device: RenderDevice,
     visual: IslandVisual,
     _tray: TrayIcon,
-    settings_win: Option<SettingsWindow>,
 
     // M2 services
     music_ctrl: MusicController,
@@ -182,7 +184,7 @@ impl App {
         let metrics = primary_monitor_metrics();
         let device = RenderDevice::new()?;
         let mode = IslandMode::Collapsed;
-        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, PanelId::Music, CANVAS_W);
+        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, PanelId::Music, false, CANVAS_W);
         let mut visual = IslandVisual::attach(
             &device,
             hwnd,
@@ -240,7 +242,6 @@ impl App {
             device,
             visual,
             _tray: tray,
-            settings_win: None,
             music_ctrl,
             music: MusicSnapshot::default(),
             album_color: None,
@@ -312,8 +313,15 @@ impl App {
             self.cfg.clock_show_date,
             self.has_live_media_pill(),
             self.ui.active_tab,
+            self.ui.settings.open,
             CANVAS_W,
         )
+    }
+
+    fn any_text_field_focused(&self) -> bool {
+        self.ui.ai_input.focused
+            || self.ui.memory_search.focused
+            || (self.ui.settings.open && self.ui.settings.focused_ai.is_some())
     }
 
     fn sync_rhythm_flag(&self) {
@@ -413,9 +421,7 @@ impl App {
             }
             TIMER_BLINK => self.step_blink(),
             TIMER_CARET => {
-                if self.mode == IslandMode::Expanded
-                    && (self.ui.ai_input.focused || self.ui.memory_search.focused)
-                {
+                if self.mode == IslandMode::Expanded && self.any_text_field_focused() {
                     self.ui.caret_visible = !self.ui.caret_visible;
                     self.redraw();
                 }
@@ -454,8 +460,8 @@ impl App {
         let lx = (pt.x - wr.left) as f32 / scale;
         let ly = (pt.y - wr.top) as f32 / scale;
         let near_top = pt.y <= self.metrics.origin_y + (10.0 * scale) as i32
-            && lx >= (CANVAS_W * 0.5 - 140.0)
-            && lx <= (CANVAS_W * 0.5 + 140.0);
+            && lx >= (CANVAS_W * 0.5 - 160.0)
+            && lx <= (CANVAS_W * 0.5 + 160.0);
 
         let shape = self.current_shape();
         let hit_rect = match self.mode {
@@ -508,10 +514,7 @@ impl App {
             }
         }
 
-        if self.cfg.open_trigger == OpenTrigger::Hover
-            && self.active_slider.is_none()
-            && self.settings_win.is_none()
-        {
+        if self.cfg.open_trigger == OpenTrigger::Hover && self.active_slider.is_none() {
             if matches!(self.mode, IslandMode::Collapsed | IslandMode::Slim | IslandMode::Osd) {
                 if inside {
                     self.hover_open_ticks = self.hover_open_ticks.saturating_add(1);
@@ -523,7 +526,7 @@ impl App {
                     self.hover_open_ticks = 0;
                 }
             } else if self.mode == IslandMode::Expanded {
-                if !inside && !self.ui.ai_input.focused && !self.ui.memory_search.focused {
+                if !inside && !self.any_text_field_focused() {
                     self.hover_leave_ticks = self.hover_leave_ticks.saturating_add(1);
                     if self.hover_leave_ticks >= 14 {
                         self.hover_leave_ticks = 0;
@@ -626,6 +629,8 @@ impl App {
         } else {
             self.ui.ai_input.focused = false;
             self.ui.memory_search.focused = false;
+            self.ui.settings.open = false;
+            self.ui.settings.focused_ai = None;
             set_activatable(self.hwnd, false);
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
@@ -640,7 +645,7 @@ impl App {
         let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
         let _ = self.visual.set_tab_pill(
             &self.device,
-            next == IslandMode::Expanded,
+            next == IslandMode::Expanded && !self.ui.settings.open,
             pill_r,
             scale,
             self.cfg.motion,
@@ -693,9 +698,10 @@ impl App {
             .map(|h| h.action);
 
         let Some(action) = hit else {
-            if self.ui.ai_input.focused || self.ui.memory_search.focused {
+            if self.any_text_field_focused() {
                 self.ui.ai_input.focused = false;
                 self.ui.memory_search.focused = false;
+                self.ui.settings.focused_ai = None;
                 self.redraw();
             }
             return;
@@ -706,6 +712,11 @@ impl App {
         }
         if action != Action::FocusMemorySearch && self.ui.memory_search.focused {
             self.ui.memory_search.focused = false;
+        }
+        if !matches!(action, Action::SettingsAiFocus(_) | Action::SettingsAiPaste(_))
+            && self.ui.settings.focused_ai.is_some()
+        {
+            self.ui.settings.focused_ai = None;
         }
         self.handle_action(action, x, y);
     }
@@ -772,7 +783,10 @@ impl App {
     }
 
     pub fn on_mouse_up(&mut self) {
-        if self.active_slider.is_some() {
+        if let Some(slider) = self.active_slider {
+            if matches!(slider, ActiveSlider::SettingsOpacity) {
+                let _ = self.cfg.save_to(&self.data_dir);
+            }
             let _ = unsafe { ReleaseCapture() };
         }
         self.active_slider = None;
@@ -822,6 +836,17 @@ impl App {
                     }
                 }
             }
+            ActiveSlider::SettingsOpacity => {
+                let r = self.ui.settings.opacity_bar_rect;
+                if r.w > 1.0 {
+                    let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+                    if pct != self.cfg.opacity {
+                        let mut next = self.cfg.clone();
+                        next.opacity = pct;
+                        self.preview_config(next);
+                    }
+                }
+            }
             ActiveSlider::AppVol(pid) => {
                 if let Some((_, r)) = self
                     .ui
@@ -856,9 +881,12 @@ impl App {
             Action::OpenIsland => self.set_mode(IslandMode::Expanded, true),
             Action::CollapseIsland => self.set_mode(IslandMode::Collapsed, true),
             Action::SwitchTab(tab) => {
-                if self.ui.active_tab == tab {
+                let was_settings = self.ui.settings.open;
+                if !was_settings && self.ui.active_tab == tab {
                     return;
                 }
+                self.ui.settings.open = false;
+                self.ui.settings.focused_ai = None;
                 self.ui.active_tab = tab;
                 self.ui.hovered_action = None;
                 self.ui.hovered_memory_id = None;
@@ -871,7 +899,7 @@ impl App {
                     pill_r,
                     self.metrics.scale(),
                     self.cfg.motion,
-                    true,
+                    !was_settings,
                 );
                 if tab == PanelId::Controls {
                     self.controls_svc.send(ControlsAction::Refresh);
@@ -955,7 +983,181 @@ impl App {
                 };
                 self.apply_config(next);
             }
-            Action::OpenSettings => self.open_settings(SettingsTab::General),
+            Action::OpenSettings => {
+                if self.mode == IslandMode::Expanded && self.ui.settings.open {
+                    self.close_settings();
+                } else {
+                    self.open_settings(SettingsTab::General);
+                }
+            }
+            Action::CloseSettings => self.close_settings(),
+            Action::SetSettingsTab(code) => {
+                let next = if code == 1 {
+                    SettingsTab::Ai
+                } else {
+                    SettingsTab::General
+                };
+                if self.ui.settings.tab != next {
+                    self.ui.settings.tab = next;
+                    self.ui.settings.scroll.offset = 0.0;
+                    self.ui.settings.focused_ai = None;
+                    if next == SettingsTab::Ai {
+                        self.ui.settings.sync_ai_fields(&self.cfg.ai);
+                    }
+                    self.redraw();
+                }
+            }
+            Action::SettingsOpacityStart => {
+                self.active_slider = Some(ActiveSlider::SettingsOpacity);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.apply_slider_at(ActiveSlider::SettingsOpacity, x);
+            }
+            Action::SetIdleFace(f) => {
+                let mut next = self.cfg.clone();
+                next.idle_face = f;
+                self.apply_config(next);
+            }
+            Action::SetBackdrop(b) => {
+                let mut next = self.cfg.clone();
+                next.backdrop = b;
+                self.apply_config(next);
+            }
+            Action::SetAccent(a) => {
+                let mut next = self.cfg.clone();
+                next.accent_mode = a;
+                self.apply_config(next);
+            }
+            Action::SetOpenTrigger(t) => {
+                let mut next = self.cfg.clone();
+                next.open_trigger = t;
+                self.apply_config(next);
+            }
+            Action::SetMotion(m) => {
+                let mut next = self.cfg.clone();
+                next.motion = m;
+                self.apply_config(next);
+            }
+            Action::SetLang(l) => {
+                let mut next = self.cfg.clone();
+                next.language = l;
+                self.apply_config(next);
+            }
+            Action::ToggleShowDate => {
+                let mut next = self.cfg.clone();
+                next.clock_show_date = !next.clock_show_date;
+                self.apply_config(next);
+            }
+            Action::ToggleOledHide => {
+                let mut next = self.cfg.clone();
+                next.oled_hide = !next.oled_hide;
+                self.apply_config(next);
+            }
+            Action::ToggleSlimOnMax => {
+                let mut next = self.cfg.clone();
+                next.slim_on_maximize = !next.slim_on_maximize;
+                self.apply_config(next);
+            }
+            Action::ToggleHideInGames => {
+                let mut next = self.cfg.clone();
+                next.hide_in_games = !next.hide_in_games;
+                self.apply_config(next);
+            }
+            Action::ToggleClosedLyrics => {
+                let mut next = self.cfg.clone();
+                next.closed_lyrics = !next.closed_lyrics;
+                self.apply_config(next);
+            }
+            Action::ToggleMusicRhythm => {
+                let mut next = self.cfg.clone();
+                next.music_rhythm = !next.music_rhythm;
+                self.apply_config(next);
+            }
+            Action::ToggleOsdPopups => {
+                let mut next = self.cfg.clone();
+                next.osd_popups = !next.osd_popups;
+                self.apply_config(next);
+            }
+            Action::ToggleQuickSearch => {
+                let mut next = self.cfg.clone();
+                next.quick_search_enabled = !next.quick_search_enabled;
+                self.apply_config(next);
+            }
+            Action::ToggleQuickLook => {
+                let mut next = self.cfg.clone();
+                next.quicklook_enabled = !next.quicklook_enabled;
+                self.apply_config(next);
+            }
+            Action::ToggleAutostart => {
+                let mut next = self.cfg.clone();
+                next.autostart = !next.autostart;
+                self.apply_config(next);
+            }
+            Action::SettingsAiProvider(prov) => {
+                let mut next = self.cfg.clone();
+                next.ai.provider = prov;
+                self.ui
+                    .settings
+                    .url_field
+                    .set_text(prov.default_base_url());
+                self.ui.settings.model_field.set_text(prov.default_model());
+                self.ui.settings.ai_status = None;
+                self.cfg = next;
+                self.redraw();
+            }
+            Action::SettingsAiFocus(code) => {
+                self.ui.settings.focused_ai = Some(SettingsAiField::from_code(code));
+                self.ui.ai_input.focused = false;
+                self.ui.memory_search.focused = false;
+                self.ui.caret_visible = true;
+                unsafe {
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
+                self.redraw();
+                update_ime_position(self.hwnd, self.caret_rect, self.metrics.scale());
+            }
+            Action::SettingsAiPaste(code) => {
+                let fid = SettingsAiField::from_code(code);
+                if let Some(txt) = read_clipboard_text() {
+                    let clean = txt.replace(['\r', '\n'], "").trim().to_string();
+                    self.ui.settings.field_mut(fid).set_text(&clean);
+                    self.ui.settings.focused_ai = Some(fid);
+                    self.ui.caret_visible = true;
+                    self.redraw();
+                }
+            }
+            Action::SettingsAiToggleWeb => {
+                let mut next = self.cfg.clone();
+                next.ai.web_search = !next.ai.web_search;
+                self.apply_config(next);
+            }
+            Action::SettingsAiToggleThink => {
+                let mut next = self.cfg.clone();
+                next.ai.thinking_enabled = !next.ai.thinking_enabled;
+                self.apply_config(next);
+            }
+            Action::SettingsAiSave => {
+                let mut next = self.cfg.clone();
+                next.ai = self.ui.settings.build_ai_config(&self.cfg.ai);
+                self.apply_config(next);
+                let s = i18n::strings(self.cfg.language);
+                self.ui.settings.ai_status = Some((true, s.settings_ai_saved.to_string()));
+                self.redraw();
+            }
+            Action::SettingsAiTest => {
+                if !self.ui.settings.ai_testing {
+                    let ai_cfg = self.ui.settings.build_ai_config(&self.cfg.ai);
+                    self.ui.settings.ai_testing = true;
+                    self.ui.settings.ai_status = None;
+                    let bus = self.bus.clone();
+                    std::thread::spawn(move || {
+                        let res = test_connection(&ai_cfg);
+                        bus.send(AppEvent::AiTestResult(res));
+                    });
+                    self.redraw();
+                }
+            }
             Action::AiOpenConfig => self.open_settings(SettingsTab::Ai),
             Action::AiSend => self.submit_ai_input(),
             Action::AiStopStream => {
@@ -1266,6 +1468,11 @@ impl App {
 
     pub fn on_wheel(&mut self, delta: f32) {
         if self.mode == IslandMode::Expanded {
+            if self.ui.settings.open {
+                self.ui.settings.scroll.wheel(delta * 0.45);
+                self.redraw();
+                return;
+            }
             if self.ui.active_tab == PanelId::Shelf {
                 self.ui.shelf_scroll.wheel(delta * 0.4);
                 self.redraw();
@@ -1297,24 +1504,36 @@ impl App {
 
     pub fn on_key(&mut self, vk: u32) {
         if vk == VK_ESCAPE.0 as u32 {
-            if self.ui.ai_input.focused || self.ui.memory_search.focused {
+            if self.any_text_field_focused() {
                 self.ui.ai_input.focused = false;
                 self.ui.memory_search.focused = false;
+                self.ui.settings.focused_ai = None;
                 self.redraw();
+            } else if self.ui.settings.open {
+                self.close_settings();
             } else if self.mode == IslandMode::Expanded {
                 self.set_mode(IslandMode::Collapsed, true);
             }
             return;
         }
+        let is_settings_ai = self.ui.settings.open && self.ui.settings.focused_ai.is_some();
         let is_mem = self.ui.memory_search.focused;
-        if !self.ui.ai_input.focused && !is_mem {
+        if !self.ui.ai_input.focused && !is_mem && !is_settings_ai {
             return;
         }
         let ctrl = unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
         if ctrl && vk == 0x56 {
             if let Some(txt) = read_clipboard_text() {
-                let clean = txt.replace(['\r', '\n'], " ");
-                if is_mem {
+                let clean = if is_settings_ai {
+                    txt.replace(['\r', '\n'], "").trim().to_string()
+                } else {
+                    txt.replace(['\r', '\n'], " ")
+                };
+                if is_settings_ai {
+                    if let Some(f) = self.ui.settings.active_field_mut() {
+                        f.insert_str(&clean);
+                    }
+                } else if is_mem {
                     self.ui.memory_search.insert_str(&clean);
                     self.ui.memory_scroll.offset = 0.0;
                     self.reload_memories();
@@ -1326,7 +1545,12 @@ impl App {
             }
             return;
         }
-        let field = if is_mem {
+        let field = if is_settings_ai {
+            let Some(f) = self.ui.settings.active_field_mut() else {
+                return;
+            };
+            f
+        } else if is_mem {
             &mut self.ui.memory_search
         } else {
             &mut self.ui.ai_input
@@ -1356,8 +1580,9 @@ impl App {
     }
 
     pub fn on_char(&mut self, unit: u16) {
+        let is_settings_ai = self.ui.settings.open && self.ui.settings.focused_ai.is_some();
         let is_mem = self.ui.memory_search.focused;
-        if !self.ui.ai_input.focused && !is_mem {
+        if !self.ui.ai_input.focused && !is_mem && !is_settings_ai {
             return;
         }
         if (0xD800..=0xDBFF).contains(&unit) {
@@ -1376,12 +1601,16 @@ impl App {
         };
         if let Some(c) = ch {
             if c == '\r' || c == '\n' {
-                if !is_mem {
+                if !is_mem && !is_settings_ai {
                     self.submit_ai_input();
                     return;
                 }
             } else if !c.is_control() {
-                if is_mem {
+                if is_settings_ai {
+                    if let Some(f) = self.ui.settings.active_field_mut() {
+                        f.insert_char(c);
+                    }
+                } else if is_mem {
                     self.ui.memory_search.insert_char(c);
                     self.ui.memory_scroll.offset = 0.0;
                     self.reload_memories();
@@ -1438,7 +1667,6 @@ impl App {
                     };
                     self.refresh_theme();
                 }
-                AppEvent::SettingsClosed => self.settings_win = None,
                 AppEvent::MusicUpdated(snap) => {
                     let prev_key = self.lyrics_key.clone();
                     let prev_live = self.has_live_media_pill();
@@ -1697,8 +1925,14 @@ impl App {
                     }
                 }
                 AppEvent::AiTestResult(res) => {
-                    if let Some(sw) = &mut self.settings_win {
-                        sw.set_ai_test_result(res);
+                    self.ui.settings.ai_testing = false;
+                    let s = i18n::strings(self.cfg.language);
+                    self.ui.settings.ai_status = Some(match res {
+                        Ok(ms) => (true, format!("{} ({ms} ms)", s.settings_ai_test_ok)),
+                        Err(e) => (false, e),
+                    });
+                    if self.mode == IslandMode::Expanded && self.ui.settings.open {
+                        self.redraw();
                     }
                 }
                 AppEvent::PilotStatusChanged(status) => {
@@ -1816,9 +2050,6 @@ impl App {
         }
         self.sync_ambient_timer();
         self.redraw();
-        if let Some(sw) = &mut self.settings_win {
-            sw.sync_config(&self.device, &self.cfg, &self.theme);
-        }
     }
 
     fn refresh_theme(&mut self) {
@@ -1827,32 +2058,86 @@ impl App {
     }
 
     fn open_settings(&mut self, tab: SettingsTab) {
-        // Keep the island expanded so opacity/backdrop changes preview live!
+        let was_open = self.ui.settings.open;
+        if !was_open {
+            self.ui.settings.sync_ai_fields(&self.cfg.ai);
+        }
+        self.ui.settings.open = true;
+        self.ui.settings.tab = tab;
+        self.ui.settings.scroll.offset = 0.0;
+        self.ui.settings.backup_note = false;
+        self.ui.settings.focused_ai = None;
+        self.ui.ai_input.focused = false;
+        self.ui.memory_search.focused = false;
+        self.ui.hovered_action = None;
+        self.ui.hovered_memory_id = None;
+        self.ui.hovered_shelf_idx = None;
         if self.mode != IslandMode::Expanded {
             self.set_mode(IslandMode::Expanded, true);
+        } else {
+            let shape = self.current_shape();
+            let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
+            let _ = self.visual.set_tab_pill(
+                &self.device,
+                false,
+                pill_r,
+                self.metrics.scale(),
+                self.cfg.motion,
+                false,
+            );
+            self.redraw();
+            let _ = self.visual.animate_to_shape(
+                &self.device,
+                shape,
+                self.mode,
+                &self.theme,
+                self.metrics.scale(),
+                self.cfg.motion,
+                true,
+                false,
+                false,
+                false,
+            );
         }
-        if let Some(sw) = &mut self.settings_win {
-            sw.switch_tab(tab);
-            sw.bring_to_front();
+    }
+
+    fn close_settings(&mut self) {
+        if !self.ui.settings.open {
             return;
         }
-        if let Ok(sw) = SettingsWindow::open(
+        self.ui.settings.open = false;
+        self.ui.settings.focused_ai = None;
+        self.ui.hovered_action = None;
+        let shape = self.current_shape();
+        let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
+        let _ = self.visual.set_tab_pill(
             &self.device,
-            self.bus.clone(),
-            self.cfg.clone(),
+            self.mode == IslandMode::Expanded,
+            pill_r,
+            self.metrics.scale(),
+            self.cfg.motion,
+            false,
+        );
+        self.redraw();
+        let _ = self.visual.animate_to_shape(
+            &self.device,
+            shape,
+            self.mode,
             &self.theme,
-            tab,
-        ) {
-            self.settings_win = Some(sw);
-        }
+            self.metrics.scale(),
+            self.cfg.motion,
+            true,
+            false,
+            false,
+            false,
+        );
     }
 
     fn export_backup(&mut self) {
         let out = self.data_dir.join("backup.json");
         if config::export_backup(&self.cfg, &out).is_ok() {
-            if let Some(sw) = &mut self.settings_win {
-                sw.mark_backup_ok(&self.device, &self.theme);
-            }
+            self.ui.settings.backup_note = true;
+            self.redraw();
         }
     }
 

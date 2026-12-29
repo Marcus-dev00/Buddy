@@ -196,6 +196,7 @@ pub struct Strings {
 
     // Settings window
     pub settings_title: &'static str,
+    pub settings_back: &'static str,
     pub settings_lang: &'static str,
     pub settings_idle_face: &'static str,
     pub face_tool: &'static str,
@@ -407,6 +408,7 @@ const ZH: Strings = Strings {
     tray_quit: "退出 Buddy",
 
     settings_title: "Buddy 设置",
+    settings_back: "返回",
     settings_lang: "界面语言",
     settings_idle_face: "收起形态",
     face_tool: "工具胶囊",
@@ -617,6 +619,7 @@ const EN: Strings = Strings {
     tray_quit: "Quit Buddy",
 
     settings_title: "Buddy Settings",
+    settings_back: "Back",
     settings_lang: "Language",
     settings_idle_face: "Idle Face",
     face_tool: "Tool Pill",

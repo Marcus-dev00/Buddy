@@ -308,6 +308,7 @@ mod tests {
             false,
             false,
             PanelId::Music,
+            false,
             CANVAS_W,
         );
         let expanded = target_shape(
@@ -316,6 +317,7 @@ mod tests {
             false,
             false,
             PanelId::Ai,
+            false,
             CANVAS_W,
         );
 

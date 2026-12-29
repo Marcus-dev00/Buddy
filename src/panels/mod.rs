@@ -5,6 +5,7 @@ mod ai;
 mod controls;
 mod memory;
 mod music;
+mod settings;
 mod shelf;
 
 use chrono::Local;
@@ -24,6 +25,7 @@ use crate::ui::{icons, Action, Painter, PanelId, ScrollView, TextAlign, TextFiel
 
 pub use controls::ControlsHitRects;
 pub use music::MusicHitRects;
+pub use settings::{InlineSettingsState, SettingsAiField, SettingsTab};
 
 // All header constants are multiples of 4 DIPs -> exact integer physical pixels at 125% DPI!
 const HEADER_PAD_X: f32 = 20.0;
@@ -69,6 +71,7 @@ pub struct IslandUiState {
     pub controls_rects: ControlsHitRects,
     pub memory_row_rects: Vec<(i64, RectF)>,
     pub shelf_tile_rects: Vec<(usize, RectF)>,
+    pub settings: InlineSettingsState,
 }
 
 impl Default for IslandUiState {
@@ -97,6 +100,7 @@ impl Default for IslandUiState {
             controls_rects: ControlsHitRects::default(),
             memory_row_rects: Vec::new(),
             shelf_tile_rects: Vec::new(),
+            settings: InlineSettingsState::default(),
         }
     }
 }
@@ -329,18 +333,18 @@ fn draw_tool_pill(
 
     if cfg.closed_lyrics && data.music.playing && data.music.has_track() {
         let wave_col = data.album_color.unwrap_or(pure_white);
-        // Left: 24×24 rounded album cover
-        let cov = RectF::new(r.x + 12.0, cy - 12.0, 24.0, 24.0);
+        // Left: 30×30 rounded album cover
+        let cov = RectF::new(r.x + 14.0, cy - 15.0, 30.0, 30.0);
         if let Some(bm) = &data.music.cover {
-            p.draw_rounded_bgra_bitmap(cov, 6.5, bm.width, bm.height, &bm.bgra);
+            p.draw_rounded_bgra_bitmap(cov, 8.0, bm.width, bm.height, &bm.bgra);
         } else {
-            p.fill_round_rect(cov, 6.5, Rgba::rgba8(255, 255, 255, 0.12));
-            p.fluent_icon(cov, icons::MUSIC, 12.0, pure_white);
+            p.fill_round_rect(cov, 8.0, Rgba::rgba8(255, 255, 255, 0.12));
+            p.fluent_icon(cov, icons::MUSIC, 14.0, pure_white);
         }
 
         // Right: album-tinted thin 4-bar waveform
         p.equalizer_bars(
-            RectF::new(r.x + r.w - 30.0, cy - 6.5, 16.0, 13.0),
+            RectF::new(r.x + r.w - 34.0, cy - 8.0, 18.0, 16.0),
             ui.ambient_phase,
             0.55 + ui.rhythm_level * 0.45,
             wave_col,
@@ -350,9 +354,9 @@ fn draw_tool_pill(
             .and_then(|i| data.lyrics.get(i))
             .map(|l| l.text.as_str());
         let main_txt = lyric.unwrap_or(data.music.title.as_str());
-        let text_r = RectF::new(r.x + 44.0, r.y, r.w - 82.0, r.h);
+        let text_r = RectF::new(r.x + 52.0, r.y, r.w - 94.0, r.h);
         p.push_clip(text_r);
-        p.text(text_r, main_txt, 12.5, 500, pure_white, TextAlign::Center);
+        p.text(text_r, main_txt, 13.5, 500, pure_white, TextAlign::Center);
         p.pop_clip();
         return;
     }
@@ -363,11 +367,11 @@ fn draw_tool_pill(
     } else {
         now.format("%H:%M").to_string()
     };
-    let right_pad = if data.pilot_status.is_watching() { 24.0 } else { 0.0 };
+    let right_pad = if data.pilot_status.is_watching() { 26.0 } else { 0.0 };
     p.text(
-        RectF::new(r.x + 8.0, r.y, r.w - 16.0 - right_pad, r.h),
+        RectF::new(r.x + 10.0, r.y, r.w - 20.0 - right_pad, r.h),
         &time_text,
-        14.5,
+        16.5,
         550,
         pure_white,
         TextAlign::Center,
@@ -395,35 +399,35 @@ fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiS
 
     let cx = r.x + r.w * 0.5;
     let cy = r.y + r.h * 0.5;
-    p.sleep_eye_arc(cx - 16.0, cy - 0.5, 13.0, Rgba::rgba8(235, 235, 245, 0.72));
-    p.sleep_eye_arc(cx + 16.0, cy - 0.5, 13.0, Rgba::rgba8(235, 235, 245, 0.72));
+    p.sleep_eye_arc(cx - 26.0, cy - 1.0, 20.0, Rgba::rgba8(235, 235, 245, 0.78));
+    p.sleep_eye_arc(cx + 26.0, cy - 1.0, 20.0, Rgba::rgba8(235, 235, 245, 0.78));
 
     let z1_t = (ui.ambient_phase * 0.85) % 1.0;
     let z2_t = ((ui.ambient_phase * 0.85) + 0.5) % 1.0;
-    let z1_a = (1.0 - (z1_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.65;
-    let z2_a = (1.0 - (z2_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.65;
+    let z1_a = (1.0 - (z1_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.70;
+    let z2_a = (1.0 - (z2_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.70;
     p.text(
         RectF::new(
-            cx + 22.0 + (z1_t * 4.2).sin() * 1.8,
-            r.y + 9.0 - z1_t * 7.5,
-            12.0,
-            12.0,
+            cx + 36.0 + (z1_t * 4.2).sin() * 2.0,
+            r.y + 11.0 - z1_t * 8.5,
+            14.0,
+            14.0,
         ),
         "z",
-        8.5,
+        10.5,
         500,
         theme.text_secondary.with_alpha(z1_a),
         TextAlign::Left,
     );
     p.text(
         RectF::new(
-            cx + 28.0 + (z2_t * 4.2).cos() * 1.8,
-            r.y + 7.0 - z2_t * 8.5,
-            14.0,
-            14.0,
+            cx + 44.0 + (z2_t * 4.2).cos() * 2.0,
+            r.y + 8.0 - z2_t * 10.0,
+            16.0,
+            16.0,
         ),
         "Z",
-        10.0,
+        12.5,
         550,
         theme.text_secondary.with_alpha(z2_a),
         TextAlign::Left,
@@ -450,7 +454,7 @@ fn draw_expanded(
             HEADER_H,
         );
         let pill_r = tab_pill_canvas_rect(shape, idx);
-        let active = ui.active_tab == *tab;
+        let active = !ui.settings.open && ui.active_tab == *tab;
         let act = Action::SwitchTab(*tab);
         let hov = p.is_hovered(act);
         if hov && !active {
@@ -505,10 +509,15 @@ fn draw_expanded(
             );
         },
     );
+    let settings_open = ui.settings.open;
     p.icon_button(
         set_r,
         13.0,
-        transparent,
+        if settings_open {
+            Rgba::rgba8(255, 255, 255, 0.16)
+        } else {
+            transparent
+        },
         ghost_hov,
         None,
         Action::OpenSettings,
@@ -517,7 +526,11 @@ fn draw_expanded(
                 br,
                 icons::SETTINGS,
                 12.5,
-                if hov { theme.text_primary } else { theme.text_muted },
+                if settings_open || hov {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
             );
         },
     );
@@ -547,85 +560,99 @@ fn draw_expanded(
     );
 
     p.push_clip(content);
-    match ui.active_tab {
-        PanelId::Music => {
-            music::draw_music_panel(
-                p,
-                content,
-                cfg,
-                theme,
-                data.music,
-                data.music_pos_ms,
-                data.album_color,
-                data.lyrics,
-                data.lyrics_loading,
-                ui.ambient_phase,
-                &mut ui.music_rects,
-            );
-        }
-        PanelId::Ai => {
-            ui.ai_scroll.view_h = (content.h - 100.0).max(40.0);
-            let total_h = ai::draw_ai_panel(
-                p,
-                content,
-                cfg,
-                theme,
-                &ui.ai_input,
-                ui.caret_visible,
-                data.ai_messages,
-                data.ai_streaming,
-                ui.ai_pilot_mode,
-                data.pilot_status,
-                data.ai_attachment_label,
-                ui.ai_scroll.offset,
-            );
-            ui.ai_scroll.content_h = total_h;
-            ui.ai_scroll.offset = ui.ai_scroll.offset.min(ui.ai_scroll.max_offset());
-        }
-        PanelId::Memory => {
-            ui.memory_scroll.view_h = (content.h - 68.0).max(40.0);
-            let total_h = memory::draw_memory_panel(
-                p,
-                content,
-                cfg,
-                theme,
-                &ui.memory_search,
-                ui.caret_visible,
-                data.memory_filter,
-                data.memory_items,
-                data.memory_thumbs,
-                ui.memory_scroll.offset,
-                ui.hovered_memory_id,
-                ui.expanded_memory_id,
-                &mut ui.memory_row_rects,
-            );
-            ui.memory_scroll.content_h = total_h;
-            ui.memory_scroll.offset = ui.memory_scroll.offset.min(ui.memory_scroll.max_offset());
-        }
-        PanelId::Shelf => {
-            let total_w = shelf::draw_shelf_panel(
-                p,
-                content,
-                cfg,
-                theme,
-                data.shelf_items,
-                ui.shelf_scroll.offset,
-                ui.hovered_shelf_idx,
-                &mut ui.shelf_tile_rects,
-            );
-            ui.shelf_scroll.view_h = content.w;
-            ui.shelf_scroll.content_h = total_w;
-            ui.shelf_scroll.offset = ui.shelf_scroll.offset.min(ui.shelf_scroll.max_offset());
-        }
-        PanelId::Controls => {
-            controls::draw_controls_panel(
-                p,
-                content,
-                cfg,
-                theme,
-                data.controls,
-                &mut ui.controls_rects,
-            );
+    if ui.settings.open {
+        let total_h = settings::draw_settings_panel(
+            p,
+            content,
+            cfg,
+            theme,
+            &mut ui.settings,
+            ui.caret_visible,
+        );
+        ui.settings.scroll.view_h = (content.h - 38.0).max(40.0);
+        ui.settings.scroll.content_h = total_h;
+        ui.settings.scroll.offset = ui.settings.scroll.offset.min(ui.settings.scroll.max_offset());
+    } else {
+        match ui.active_tab {
+            PanelId::Music => {
+                music::draw_music_panel(
+                    p,
+                    content,
+                    cfg,
+                    theme,
+                    data.music,
+                    data.music_pos_ms,
+                    data.album_color,
+                    data.lyrics,
+                    data.lyrics_loading,
+                    ui.ambient_phase,
+                    &mut ui.music_rects,
+                );
+            }
+            PanelId::Ai => {
+                ui.ai_scroll.view_h = (content.h - 100.0).max(40.0);
+                let total_h = ai::draw_ai_panel(
+                    p,
+                    content,
+                    cfg,
+                    theme,
+                    &ui.ai_input,
+                    ui.caret_visible,
+                    data.ai_messages,
+                    data.ai_streaming,
+                    ui.ai_pilot_mode,
+                    data.pilot_status,
+                    data.ai_attachment_label,
+                    ui.ai_scroll.offset,
+                );
+                ui.ai_scroll.content_h = total_h;
+                ui.ai_scroll.offset = ui.ai_scroll.offset.min(ui.ai_scroll.max_offset());
+            }
+            PanelId::Memory => {
+                ui.memory_scroll.view_h = (content.h - 68.0).max(40.0);
+                let total_h = memory::draw_memory_panel(
+                    p,
+                    content,
+                    cfg,
+                    theme,
+                    &ui.memory_search,
+                    ui.caret_visible,
+                    data.memory_filter,
+                    data.memory_items,
+                    data.memory_thumbs,
+                    ui.memory_scroll.offset,
+                    ui.hovered_memory_id,
+                    ui.expanded_memory_id,
+                    &mut ui.memory_row_rects,
+                );
+                ui.memory_scroll.content_h = total_h;
+                ui.memory_scroll.offset = ui.memory_scroll.offset.min(ui.memory_scroll.max_offset());
+            }
+            PanelId::Shelf => {
+                let total_w = shelf::draw_shelf_panel(
+                    p,
+                    content,
+                    cfg,
+                    theme,
+                    data.shelf_items,
+                    ui.shelf_scroll.offset,
+                    ui.hovered_shelf_idx,
+                    &mut ui.shelf_tile_rects,
+                );
+                ui.shelf_scroll.view_h = content.w;
+                ui.shelf_scroll.content_h = total_w;
+                ui.shelf_scroll.offset = ui.shelf_scroll.offset.min(ui.shelf_scroll.max_offset());
+            }
+            PanelId::Controls => {
+                controls::draw_controls_panel(
+                    p,
+                    content,
+                    cfg,
+                    theme,
+                    data.controls,
+                    &mut ui.controls_rects,
+                );
+            }
         }
     }
     p.pop_clip();

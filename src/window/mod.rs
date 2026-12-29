@@ -1,7 +1,6 @@
-//! Native Win32 windows: Dynamic Island overlay, system tray icon, and lightweight Settings window.
+//! Native Win32 windows: Dynamic Island overlay and system tray icon.
 
 pub mod overlay;
-pub mod settings;
 pub mod tray;
 
 use windows::Win32::Foundation::HWND;

@@ -40,12 +40,12 @@ use crate::presence::{IslandMode, IslandShape, RectF, CANVAS_W};
 use crate::render::acrylic::create_frosted_backdrop_brush;
 use crate::render::device::{to_winrt_color, RenderDevice};
 
-const EYE_TEX_W: u32 = 48;
-const EYE_TEX_H: u32 = 68;
-const EYE_BASE_W_DIP: f32 = 9.6;
-const EYE_BASE_H_DIP: f32 = 15.2;
-const EYE_GAP_DIP: f32 = 18.0;
-const EYE_NOTCH_H_DIP: f32 = 38.0;
+const EYE_TEX_W: u32 = 64;
+const EYE_TEX_H: u32 = 92;
+const EYE_BASE_W_DIP: f32 = 16.4;
+const EYE_BASE_H_DIP: f32 = 25.6;
+const EYE_GAP_DIP: f32 = 26.0;
+const EYE_NOTCH_H_DIP: f32 = 48.0;
 const BEZIER_K: f32 = 0.552_284_8;
 
 fn ts_ms(ms: u32) -> TimeSpan {
@@ -160,9 +160,9 @@ fn build_eye_core_bgra() -> Vec<u8> {
     let mut px = vec![0u8; (EYE_TEX_W * EYE_TEX_H * 4) as usize];
     let cx = EYE_TEX_W as f32 * 0.5;
     let cy = EYE_TEX_H as f32 * 0.5;
-    let half_w = 17.5f32;
-    let half_h = 26.0f32;
-    let r = 17.5f32;
+    let half_w = 24.0f32;
+    let half_h = 37.0f32;
+    let r = 24.0f32;
     let bx = half_w - r;
     let by = half_h - r;
 
@@ -179,7 +179,7 @@ fn build_eye_core_bgra() -> Vec<u8> {
             let ox = fx.max(0.0);
             let oy = fy.max(0.0);
             let d = (ox * ox + oy * oy).sqrt() + fx.max(fy).min(0.0) - r;
-            let a = (0.5 - d / 1.35).clamp(0.0, 1.0);
+            let a = (0.5 - d / 1.5).clamp(0.0, 1.0);
             let idx = ((y * EYE_TEX_W + x) * 4) as usize;
             px[idx] = (cb * a * 255.0).round() as u8;
             px[idx + 1] = (cg * a * 255.0).round() as u8;
@@ -762,14 +762,14 @@ impl IslandVisual {
         if !self.last_eyes_visible {
             return;
         }
-        // Subtle curved arc within the 188×38 pitch-black notch
-        let tx = dx.clamp(-1.0, 1.0) * 13.5 * scale;
-        let ty = (dy.clamp(-1.0, 1.0) * 3.0 + dx * dx * 1.5) * scale;
+        // Subtle curved arc within the 248×48 pitch-black notch
+        let tx = dx.clamp(-1.0, 1.0) * 22.0 * scale;
+        let ty = (dy.clamp(-1.0, 1.0) * 4.2 + dx * dx * 2.0) * scale;
         self.spring_eyes_offset(device, tx, ty, profile);
 
         if hovered != self.eye_hovered {
             self.eye_hovered = hovered;
-            let s = if hovered { 1.12 } else { 1.0 };
+            let s = if hovered { 1.10 } else { 1.0 };
             if let Ok(sc) = device.compositor.CreateVector3KeyFrameAnimation() {
                 let _ = sc.SetDuration(ts_ms(160));
                 let _ = sc.InsertKeyFrame(1.0, Vector3 { X: s, Y: s, Z: 1.0 });
@@ -808,7 +808,7 @@ impl IslandVisual {
             return;
         }
         let lvl = level.clamp(0.0, 1.0);
-        let sy = 1.0 + lvl * 0.24;
+        let sy = 1.0 + lvl * 0.22;
         let sx = 1.0 / sy.sqrt();
         if let Ok(sc) = device.compositor.CreateVector3KeyFrameAnimation() {
             let _ = sc.SetDuration(ts_ms(110));

@@ -70,26 +70,33 @@ pub fn target_shape(
     show_date: bool,
     has_live_media: bool,
     active_tab: PanelId,
+    settings_open: bool,
     canvas_w: f32,
 ) -> IslandShape {
     let (w, h, r, ear) = match mode {
         IslandMode::Hidden => (160.0, 2.0, 2.0, 0.0),
         IslandMode::Slim => (144.0, 6.0, 3.0, 4.0),
-        IslandMode::Osd => (308.0, 48.0, 20.0, 12.0),
+        IslandMode::Osd => (348.0, 52.0, 22.0, 14.0),
         IslandMode::Collapsed => match face {
-            IdleFace::Tool if has_live_media => (344.0, 38.0, 18.0, 12.0),
-            IdleFace::Tool if show_date => (256.0, 38.0, 18.0, 12.0),
-            IdleFace::Tool => (208.0, 38.0, 18.0, 12.0),
-            IdleFace::Eyes => (188.0, 38.0, 18.0, 12.0),
+            IdleFace::Tool if has_live_media => (396.0, 48.0, 22.0, 14.0),
+            IdleFace::Tool if show_date => (304.0, 48.0, 22.0, 14.0),
+            IdleFace::Tool => (248.0, 48.0, 22.0, 14.0),
+            IdleFace::Eyes => (248.0, 48.0, 22.0, 14.0),
         },
         // Unified expanded width (536px) keeps header tabs anchored at exact pixel X = 52!
-        IslandMode::Expanded => match active_tab {
-            PanelId::Music => (536.0, 228.0, 26.0, 14.0),
-            PanelId::Shelf => (536.0, 216.0, 26.0, 14.0),
-            PanelId::Controls => (536.0, 284.0, 26.0, 14.0),
-            PanelId::Memory => (536.0, 388.0, 26.0, 14.0),
-            PanelId::Ai => (536.0, 392.0, 26.0, 14.0),
-        },
+        IslandMode::Expanded => {
+            if settings_open {
+                (536.0, 416.0, 26.0, 14.0)
+            } else {
+                match active_tab {
+                    PanelId::Music => (536.0, 228.0, 26.0, 14.0),
+                    PanelId::Shelf => (536.0, 216.0, 26.0, 14.0),
+                    PanelId::Controls => (536.0, 284.0, 26.0, 14.0),
+                    PanelId::Memory => (536.0, 388.0, 26.0, 14.0),
+                    PanelId::Ai => (536.0, 392.0, 26.0, 14.0),
+                }
+            }
+        }
     };
     let x = ((canvas_w - w) * 0.5).round();
     IslandShape {
@@ -436,23 +443,30 @@ mod tests {
 
     #[test]
     fn target_shape_centers_horizontally() {
-        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PanelId::Music, CANVAS_W);
+        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PanelId::Music, false, CANVAS_W);
         assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
         assert_eq!(s.rect.y, 0.0);
-        assert_eq!(s.rect.w, 208.0);
-        assert_eq!(s.rect.h, 38.0);
-        assert_eq!(s.ear_radius, 12.0);
-        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PanelId::Music, CANVAS_W);
-        assert_eq!(eyes.rect.w, 188.0);
-        assert_eq!(eyes.rect.h, 38.0);
-        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, true, PanelId::Music, CANVAS_W);
-        assert!(live.rect.w > s.rect.w);
-        let exp_m = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Music, CANVAS_W);
-        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Ai, CANVAS_W);
+        assert_eq!(s.rect.w, 248.0);
+        assert_eq!(s.rect.h, 48.0);
+        assert_eq!(s.ear_radius, 14.0);
+        let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PanelId::Music, false, CANVAS_W);
+        assert_eq!(date.rect.w, 304.0);
+        assert_eq!(date.rect.h, 48.0);
+        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PanelId::Music, false, CANVAS_W);
+        assert_eq!(eyes.rect.w, 248.0);
+        assert_eq!(eyes.rect.h, 48.0);
+        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, true, PanelId::Music, false, CANVAS_W);
+        assert_eq!(live.rect.w, 396.0);
+        assert!(live.rect.w > date.rect.w);
+        let exp_m = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Music, false, CANVAS_W);
+        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Ai, false, CANVAS_W);
+        let exp_set = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Music, true, CANVAS_W);
         assert_eq!(exp_m.rect.w, 536.0);
         assert_eq!(exp_ai.rect.w, 536.0);
+        assert_eq!(exp_set.rect.w, 536.0);
         assert_eq!(exp_m.rect.h, 228.0);
         assert_eq!(exp_ai.rect.h, 392.0);
+        assert_eq!(exp_set.rect.h, 416.0);
         assert_eq!(exp_m.ear_radius, 14.0);
     }
 

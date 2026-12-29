@@ -47,7 +47,6 @@ pub enum AppCommand {
 pub enum AppEvent {
     Command(AppCommand),
     ThemeAccentUpdated { wallpaper: Option<(u8, u8, u8)>, windows: (u8, u8, u8) },
-    SettingsClosed,
     MusicUpdated(Box<MusicSnapshot>),
     LyricsLoaded { key: String, lines: Vec<LyricLine> },
     RhythmLevel(f32),
