@@ -23,10 +23,10 @@ use windows::core::PWSTR;
 use crate::config::IdleFace;
 use crate::ui::PanelId;
 
-/// Fixed overlay window logical size (DIPs). Includes headroom for the concave
-/// top ears and elastic spring overshoot so nothing clips at the HWND edge.
-pub const CANVAS_W: f32 = 620.0;
-pub const CANVAS_H: f32 = 440.0;
+/// Fixed overlay window logical size (DIPs). Multiples of 4 so canvas width/height
+/// and centered coordinates are exact integer physical pixels at 100%/125%/150%/175% DPI.
+pub const CANVAS_W: f32 = 640.0;
+pub const CANVAS_H: f32 = 448.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandMode {
@@ -73,21 +73,22 @@ pub fn target_shape(
     canvas_w: f32,
 ) -> IslandShape {
     let (w, h, r, ear) = match mode {
-        IslandMode::Hidden => (120.0, 2.0, 2.0, 0.0),
-        IslandMode::Slim => (108.0, 5.0, 3.0, 4.0),
-        IslandMode::Osd => (260.0, 42.0, 18.0, 10.0),
+        IslandMode::Hidden => (160.0, 2.0, 2.0, 0.0),
+        IslandMode::Slim => (144.0, 6.0, 3.0, 4.0),
+        IslandMode::Osd => (308.0, 48.0, 20.0, 12.0),
         IslandMode::Collapsed => match face {
-            IdleFace::Tool if has_live_media => (268.0, 32.0, 15.0, 10.0),
-            IdleFace::Tool if show_date => (192.0, 32.0, 15.0, 10.0),
-            IdleFace::Tool => (144.0, 32.0, 15.0, 10.0),
-            IdleFace::Eyes => (124.0, 32.0, 15.0, 10.0),
+            IdleFace::Tool if has_live_media => (344.0, 38.0, 18.0, 12.0),
+            IdleFace::Tool if show_date => (256.0, 38.0, 18.0, 12.0),
+            IdleFace::Tool => (208.0, 38.0, 18.0, 12.0),
+            IdleFace::Eyes => (188.0, 38.0, 18.0, 12.0),
         },
+        // Unified expanded width (536px) keeps header tabs anchored at exact pixel X = 52!
         IslandMode::Expanded => match active_tab {
-            PanelId::Music => (492.0, 222.0, 26.0, 14.0),
-            PanelId::Shelf => (492.0, 210.0, 26.0, 14.0),
-            PanelId::Controls => (492.0, 278.0, 26.0, 14.0),
-            PanelId::Memory => (532.0, 382.0, 26.0, 14.0),
-            PanelId::Ai => (532.0, 388.0, 26.0, 14.0),
+            PanelId::Music => (536.0, 228.0, 26.0, 14.0),
+            PanelId::Shelf => (536.0, 216.0, 26.0, 14.0),
+            PanelId::Controls => (536.0, 284.0, 26.0, 14.0),
+            PanelId::Memory => (536.0, 388.0, 26.0, 14.0),
+            PanelId::Ai => (536.0, 392.0, 26.0, 14.0),
         },
     };
     let x = ((canvas_w - w) * 0.5).round();
@@ -438,17 +439,20 @@ mod tests {
         let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PanelId::Music, CANVAS_W);
         assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
         assert_eq!(s.rect.y, 0.0);
-        assert_eq!(s.rect.w, 144.0);
-        assert_eq!(s.ear_radius, 10.0);
+        assert_eq!(s.rect.w, 208.0);
+        assert_eq!(s.rect.h, 38.0);
+        assert_eq!(s.ear_radius, 12.0);
         let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PanelId::Music, CANVAS_W);
-        assert_eq!(eyes.rect.w, 124.0);
-        assert_eq!(eyes.rect.h, 32.0);
+        assert_eq!(eyes.rect.w, 188.0);
+        assert_eq!(eyes.rect.h, 38.0);
         let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, true, PanelId::Music, CANVAS_W);
         assert!(live.rect.w > s.rect.w);
         let exp_m = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Music, CANVAS_W);
         let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PanelId::Ai, CANVAS_W);
-        assert_eq!(exp_m.rect.h, 222.0);
-        assert_eq!(exp_ai.rect.h, 388.0);
+        assert_eq!(exp_m.rect.w, 536.0);
+        assert_eq!(exp_ai.rect.w, 536.0);
+        assert_eq!(exp_m.rect.h, 228.0);
+        assert_eq!(exp_ai.rect.h, 392.0);
         assert_eq!(exp_m.ear_radius, 14.0);
     }
 

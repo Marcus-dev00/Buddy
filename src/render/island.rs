@@ -42,9 +42,10 @@ use crate::render::device::{to_winrt_color, RenderDevice};
 
 const EYE_TEX_W: u32 = 48;
 const EYE_TEX_H: u32 = 68;
-const EYE_BASE_W_DIP: f32 = 7.6;
-const EYE_BASE_H_DIP: f32 = 12.2;
-const EYE_GAP_DIP: f32 = 12.5;
+const EYE_BASE_W_DIP: f32 = 9.6;
+const EYE_BASE_H_DIP: f32 = 15.2;
+const EYE_GAP_DIP: f32 = 18.0;
+const EYE_NOTCH_H_DIP: f32 = 38.0;
 const BEZIER_K: f32 = 0.552_284_8;
 
 fn ts_ms(ms: u32) -> TimeSpan {
@@ -240,8 +241,8 @@ impl IslandVisual {
 
         let root = c.CreateContainerVisual()?;
         let root_sz = Vector2 {
-            X: canvas_w_dip * scale,
-            Y: canvas_h_dip * scale,
+            X: (canvas_w_dip * scale).round(),
+            Y: (canvas_h_dip * scale).round(),
         };
         root.SetSize(root_sz)?;
         target.SetRoot(&root)?;
@@ -278,11 +279,11 @@ impl IslandVisual {
         tab_pill_visual.SetBrush(&tab_pill_brush)?;
         tab_pill_visual.SetIsVisible(false)?;
 
-        // Direct2D content surface (always stays at canvas Offset = (0,0)!)
-        let surface = device.create_surface(canvas_w_dip * scale, canvas_h_dip * scale)?;
+        // Direct2D content surface (always stays at canvas Offset = (0,0), exact 1:1 pixels!)
+        let surface = device.create_surface(root_sz.X, root_sz.Y)?;
         let content_brush = c.CreateSurfaceBrushWithSurface(&surface)?;
-        content_brush.SetStretch(CompositionStretch::Fill)?;
-        content_brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+        content_brush.SetStretch(CompositionStretch::None)?;
+        content_brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::NearestNeighbor)?;
         let content_visual = c.CreateSpriteVisual()?;
         content_visual.SetSize(root_sz)?;
         content_visual.SetBrush(&content_brush)?;
@@ -290,8 +291,8 @@ impl IslandVisual {
         // Pure-white GPU Buddy Eyes rig (no neon cyan aura!)
         let eyes_layer = c.CreateContainerVisual()?;
         eyes_layer.SetSize(Vector2 {
-            X: canvas_w_dip * scale,
-            Y: 32.0 * scale,
+            X: root_sz.X,
+            Y: (EYE_NOTCH_H_DIP * scale).round(),
         })?;
         eyes_layer.SetIsVisible(false)?;
 
@@ -318,7 +319,7 @@ impl IslandVisual {
             })?;
             v.SetOffset(Vector3 {
                 X: x_center_dip * scale - w * 0.5,
-                Y: 16.0 * scale - h * 0.5,
+                Y: (EYE_NOTCH_H_DIP * 0.5) * scale - h * 0.5,
                 Z: 0.0,
             })?;
             v.SetBrush(&eye_brush)?;
@@ -400,7 +401,7 @@ impl IslandVisual {
         self.content_visual.SetSize(sz)?;
         self.eyes_layer.SetSize(Vector2 {
             X: w_px,
-            Y: 32.0 * scale,
+            Y: (EYE_NOTCH_H_DIP * scale).round(),
         })?;
         let _ = device.upload_bgra_surface(
             &self.eye_surface,
@@ -423,7 +424,7 @@ impl IslandVisual {
             });
             let _ = v.SetOffset(Vector3 {
                 X: x_dip * scale - w * 0.5,
-                Y: 16.0 * scale - h * 0.5,
+                Y: (EYE_NOTCH_H_DIP * 0.5) * scale - h * 0.5,
                 Z: 0.0,
             });
         }
@@ -761,9 +762,9 @@ impl IslandVisual {
         if !self.last_eyes_visible {
             return;
         }
-        // Subtle curved arc within the 124×32 pitch-black notch
-        let tx = dx.clamp(-1.0, 1.0) * 10.5 * scale;
-        let ty = (dy.clamp(-1.0, 1.0) * 2.8 + dx * dx * 1.4) * scale;
+        // Subtle curved arc within the 188×38 pitch-black notch
+        let tx = dx.clamp(-1.0, 1.0) * 13.5 * scale;
+        let ty = (dy.clamp(-1.0, 1.0) * 3.0 + dx * dx * 1.5) * scale;
         self.spring_eyes_offset(device, tx, ty, profile);
 
         if hovered != self.eye_hovered {

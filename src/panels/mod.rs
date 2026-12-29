@@ -25,21 +25,23 @@ use crate::ui::{icons, Action, Painter, PanelId, ScrollView, TextAlign, TextFiel
 pub use controls::ControlsHitRects;
 pub use music::MusicHitRects;
 
-const HEADER_PAD_X: f32 = 18.0;
-const HEADER_TOP: f32 = 8.0;
+// All header constants are multiples of 4 DIPs -> exact integer physical pixels at 125% DPI!
+const HEADER_PAD_X: f32 = 20.0;
+const HEADER_TOP: f32 = 12.0;
 const HEADER_H: f32 = 28.0;
-const TAB_W: f32 = 54.0;
-const TAB_GAP: f32 = 2.0;
+const TAB_SLOT_W: f32 = 60.0;
+const TAB_PILL_W: f32 = 52.0;
 
 /// Returns the active tab highlight pill rectangle in **canvas DIP coordinates**
-/// (shared verbatim between D2D text hitboxes and GPU `IslandVisual::set_tab_pill`).
+/// (shared verbatim between D2D text placement and GPU `IslandVisual::set_tab_pill`).
 pub fn tab_pill_canvas_rect(expanded_shape: IslandShape, tab_idx: usize) -> RectF {
     let idx = tab_idx.min(PanelId::ALL.len() - 1) as f32;
+    let slot_x = expanded_shape.rect.x + HEADER_PAD_X + idx * TAB_SLOT_W;
     RectF::new(
-        expanded_shape.rect.x + HEADER_PAD_X + idx * (TAB_W + TAB_GAP),
-        expanded_shape.rect.y + HEADER_TOP + 2.0,
-        TAB_W,
-        HEADER_H - 4.0,
+        slot_x + (TAB_SLOT_W - TAB_PILL_W) * 0.5,
+        expanded_shape.rect.y + HEADER_TOP,
+        TAB_PILL_W,
+        HEADER_H,
     )
 }
 
@@ -325,18 +327,18 @@ fn draw_tool_pill(
 
     if cfg.closed_lyrics && data.music.playing && data.music.has_track() {
         let wave_col = data.album_color.unwrap_or(pure_white);
-        // Left: 20×20 rounded album cover
-        let cov = RectF::new(r.x + 9.0, cy - 10.0, 20.0, 20.0);
+        // Left: 24×24 rounded album cover
+        let cov = RectF::new(r.x + 12.0, cy - 12.0, 24.0, 24.0);
         if let Some(bm) = &data.music.cover {
-            p.draw_rounded_bgra_bitmap(cov, 5.5, bm.width, bm.height, &bm.bgra);
+            p.draw_rounded_bgra_bitmap(cov, 6.5, bm.width, bm.height, &bm.bgra);
         } else {
-            p.fill_round_rect(cov, 5.5, Rgba::rgba8(255, 255, 255, 0.12));
-            p.fluent_icon(cov, icons::MUSIC, 10.5, pure_white);
+            p.fill_round_rect(cov, 6.5, Rgba::rgba8(255, 255, 255, 0.12));
+            p.fluent_icon(cov, icons::MUSIC, 12.0, pure_white);
         }
 
         // Right: album-tinted thin 4-bar waveform
         p.equalizer_bars(
-            RectF::new(r.x + r.w - 25.0, cy - 5.5, 14.0, 11.0),
+            RectF::new(r.x + r.w - 30.0, cy - 6.5, 16.0, 13.0),
             ui.ambient_phase,
             0.55 + ui.rhythm_level * 0.45,
             wave_col,
@@ -346,24 +348,24 @@ fn draw_tool_pill(
             .and_then(|i| data.lyrics.get(i))
             .map(|l| l.text.as_str());
         let main_txt = lyric.unwrap_or(data.music.title.as_str());
-        let text_r = RectF::new(r.x + 36.0, r.y, r.w - 68.0, r.h);
+        let text_r = RectF::new(r.x + 44.0, r.y, r.w - 82.0, r.h);
         p.push_clip(text_r);
-        p.text(text_r, main_txt, 11.5, 500, pure_white, TextAlign::Center);
+        p.text(text_r, main_txt, 12.5, 500, pure_white, TextAlign::Center);
         p.pop_clip();
         return;
     }
 
     // Ultra-clean pitch-black hardware notch clock — zero stray cyan dots!
     let time_text = if cfg.clock_show_date {
-        now.format("%m/%d  %H:%M").to_string()
+        now.format("%m/%d   %H:%M").to_string()
     } else {
         now.format("%H:%M").to_string()
     };
-    let right_pad = if data.pilot_status.is_watching() { 20.0 } else { 0.0 };
+    let right_pad = if data.pilot_status.is_watching() { 24.0 } else { 0.0 };
     p.text(
-        RectF::new(r.x + 6.0, r.y, r.w - 12.0 - right_pad, r.h),
+        RectF::new(r.x + 8.0, r.y, r.w - 16.0 - right_pad, r.h),
         &time_text,
-        13.0,
+        14.5,
         550,
         pure_white,
         TextAlign::Center,
@@ -391,8 +393,8 @@ fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiS
 
     let cx = r.x + r.w * 0.5;
     let cy = r.y + r.h * 0.5;
-    p.sleep_eye_arc(cx - 12.5, cy - 0.5, 10.5, Rgba::rgba8(235, 235, 245, 0.72));
-    p.sleep_eye_arc(cx + 12.5, cy - 0.5, 10.5, Rgba::rgba8(235, 235, 245, 0.72));
+    p.sleep_eye_arc(cx - 16.0, cy - 0.5, 13.0, Rgba::rgba8(235, 235, 245, 0.72));
+    p.sleep_eye_arc(cx + 16.0, cy - 0.5, 13.0, Rgba::rgba8(235, 235, 245, 0.72));
 
     let z1_t = (ui.ambient_phase * 0.85) % 1.0;
     let z2_t = ((ui.ambient_phase * 0.85) + 0.5) % 1.0;
@@ -437,35 +439,42 @@ fn draw_expanded(
     let s = i18n::strings(cfg.language);
     let r = shape.rect;
 
-    // Frameless 28px top bar — ZERO bordered pill cage, ZERO horizontal divider!
+    // Frameless 28px top bar — contiguous whole-pixel slots eliminate hover flicker & text jitter!
     for (idx, tab) in PanelId::ALL.iter().enumerate() {
-        let tr = tab_pill_canvas_rect(shape, idx);
+        let slot_r = RectF::new(
+            r.x + HEADER_PAD_X + idx as f32 * TAB_SLOT_W,
+            r.y + HEADER_TOP,
+            TAB_SLOT_W,
+            HEADER_H,
+        );
+        let pill_r = tab_pill_canvas_rect(shape, idx);
         let active = ui.active_tab == *tab;
         let act = Action::SwitchTab(*tab);
         let hov = p.is_hovered(act);
         if hov && !active {
-            p.fill_round_rect(tr, tr.h * 0.5, Rgba::rgba8(255, 255, 255, 0.06));
+            p.fill_round_rect(pill_r, pill_r.h * 0.5, Rgba::rgba8(255, 255, 255, 0.06));
         }
+        // Keep font weight consistent across hover states so glyph metrics never shift!
         p.text(
-            tr,
+            pill_r,
             tab.label(s),
             12.0,
             if active { 600 } else { 500 },
             if active {
                 theme.text_primary
             } else if hov {
-                Rgba::rgba8(245, 245, 247, 0.80)
+                Rgba::rgba8(245, 245, 247, 0.84)
             } else {
-                Rgba::rgba8(235, 235, 245, 0.44)
+                Rgba::rgba8(235, 235, 245, 0.46)
             },
             TextAlign::Center,
         );
-        p.hit(tr, act);
+        p.hit(slot_r, act);
     }
 
     // 3 borderless ghost Fluent icon buttons on right (subtle hover circle ONLY)
-    let by = r.y + HEADER_TOP + 1.0;
-    let bsz = 26.0;
+    let by = r.y + HEADER_TOP;
+    let bsz = 28.0;
     let close_r = RectF::new(r.x + r.w - HEADER_PAD_X - bsz, by, bsz, bsz);
     let set_r = RectF::new(close_r.x - 4.0 - bsz, by, bsz, bsz);
     let face_r = RectF::new(set_r.x - 4.0 - bsz, by, bsz, bsz);
