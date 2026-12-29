@@ -360,8 +360,8 @@ impl SettingsCtx {
         let mut slider_r = RectF::new(0.0, 0.0, 0.0, 0.0);
         let mut caret_rect = None;
 
-        let _ = self.device.draw_surface(&self.surface, dpi, |dc, dwrite| {
-            let mut p = Painter::new(dc, dwrite, self.scale);
+        let _ = self.device.draw_surface(&self.surface, dpi, |dc, _dwrite| {
+            let mut p = Painter::new(dc, &self.device, self.scale, None);
             let s = i18n::strings(cfg.language);
             let x = 22.0;
             let w = WIN_W_DIP - 44.0;
@@ -495,7 +495,7 @@ impl SettingsCtx {
                     let bar = RectF::new(x + w - 276.0, y + 11.0, 276.0, 6.0);
                     slider_r = RectF::new(bar.x, y, bar.w, 28.0);
                     p.fill_round_rect(bar, 3.0, Rgba::rgba8(255, 255, 255, 0.14));
-                    let frac = ((cfg.opacity.clamp(40, 100) as f32) - 40.0) / 60.0;
+                    let frac = (cfg.opacity.clamp(0, 100) as f32) / 100.0;
                     let fill_w = (bar.w * frac).max(6.0);
                     p.fill_round_rect(RectF::new(bar.x, bar.y, fill_w, bar.h), 3.0, theme.accent);
                     p.fill_ellipse(bar.x + fill_w, bar.y + 3.0, 6.5, 6.5, Rgba::rgba8(255, 255, 255, 0.98));
@@ -848,7 +848,7 @@ unsafe extern "system" fn settings_wnd_proc(
                         SetCapture(hwnd);
                     }
                     let frac = ((x - ctx.slider_rect.x) / ctx.slider_rect.w).clamp(0.0, 1.0);
-                    let opacity = (40.0 + frac * 60.0).round() as u8;
+                    let opacity = (frac * 100.0).round() as u8;
                     if opacity != ctx.cfg.opacity {
                         let mut next = ctx.cfg.clone();
                         next.opacity = opacity;
@@ -909,7 +909,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 if ctx.dragging_opacity && ctx.slider_rect.w > 1.0 {
                     let x = (lparam.0 & 0xFFFF) as i16 as f32 / ctx.scale;
                     let frac = ((x - ctx.slider_rect.x) / ctx.slider_rect.w).clamp(0.0, 1.0);
-                    let opacity = (40.0 + frac * 60.0).round() as u8;
+                    let opacity = (frac * 100.0).round() as u8;
                     if opacity != ctx.cfg.opacity {
                         let mut next = ctx.cfg.clone();
                         next.opacity = opacity;

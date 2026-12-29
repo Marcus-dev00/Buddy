@@ -459,8 +459,8 @@ impl QuickLookCtx {
         let theme = self.theme;
         let mut hits = Vec::new();
 
-        let _ = self.device.draw_surface(&self.surface, dpi, |dc, dw| {
-            let mut p = Painter::new(dc, dw, self.scale);
+        let _ = self.device.draw_surface(&self.surface, dpi, |dc, _dw| {
+            let mut p = Painter::new(dc, &self.device, self.scale, None);
 
             p.fill_round_rect(
                 RectF::new(0.0, 0.0, WIN_W_DIP, HEADER_H_DIP),

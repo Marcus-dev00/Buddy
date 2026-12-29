@@ -373,7 +373,8 @@ impl QuickSearchWindow {
         let backdrop = c.CreateSpriteVisual()?;
         backdrop.SetRelativeSizeAdjustment(full)?;
         if theme.use_host_blur {
-            let host_brush: CompositionBrush = c.CreateHostBackdropBrush()?.cast()?;
+            let host_brush: CompositionBrush =
+                crate::render::create_frosted_backdrop_brush(c, 26.0)?;
             backdrop.SetBrush(&host_brush)?;
         }
 
@@ -555,8 +556,8 @@ impl SearchCtx {
         let mut row_rects = Vec::with_capacity(self.rows.len());
         let mut caret_rect = None;
 
-        let _ = self.device.draw_surface(&self.surface, dpi, |dc, dw| {
-            let mut p = Painter::new(dc, dw, self.scale);
+        let _ = self.device.draw_surface(&self.surface, dpi, |dc, _dw| {
+            let mut p = Painter::new(dc, &self.device, self.scale, None);
             let outer = RectF::new(0.0, 0.0, WIN_W_DIP, WIN_H_DIP);
             p.stroke_round_rect(outer, 20.0, 1.0, theme.border);
 

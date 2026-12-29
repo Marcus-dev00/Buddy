@@ -19,7 +19,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, PCWSTR};
 
 use crate::ai::{extract_first_code_block, stream_chat_turn, test_connection, ChatMessage};
-use crate::anim::{AnimCadence, IslandAnimator};
 use crate::config::{self, AccentMode, Config, IdleFace, OpenTrigger, Theme};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
@@ -38,7 +37,7 @@ use crate::music::{
     MusicSnapshot,
 };
 use crate::osd::{start_osd_watcher, OsdKind};
-use crate::panels::{draw_island, IslandRenderData, IslandUiState};
+use crate::panels::{draw_island, tab_pill_local_rect, IslandRenderData, IslandUiState};
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
 use crate::presence::{
@@ -73,7 +72,7 @@ const TIMER_BLINK: usize = 5;
 const TIMER_CARET: usize = 6;
 const TIMER_OSD: usize = 7;
 const TIMER_LYRICS: usize = 8;
-const TIMER_ANIM: usize = 9;
+const TIMER_AMBIENT: usize = 9;
 
 const SLEEP_AFTER_MS: u32 = 10 * 60 * 1000;
 const OSD_DURATION_MS: u32 = 1800;
@@ -151,10 +150,10 @@ pub struct App {
     pilot_ctrl: PilotController,
     pilot_status: PilotStatus,
 
-    // M5 Disney 12-Principles motion engine
-    anim: IslandAnimator,
-    anim_cadence: AnimCadence,
-    last_anim_tick: Instant,
+    // Ambient D2D timer (12Hz only when equalizer / sleep zZ / watching pulse is visible)
+    ambient_timer_on: bool,
+    last_ambient_tick: Instant,
+    blink_tick: u32,
 
     mode: IslandMode,
     ui: IslandUiState,
@@ -176,13 +175,14 @@ impl App {
         let data_dir = config::data_dir();
         let cfg = Config::load_from(&data_dir);
         let motion = cfg.motion;
+        let _ = motion;
         let accent_rgb = resolve_accent(&cfg);
         let theme = Theme::resolve(&cfg, winver::blur_behind(), accent_rgb);
         let metrics = primary_monitor_metrics();
         let device = RenderDevice::new()?;
         let mode = IslandMode::Collapsed;
         let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, CANVAS_W);
-        let visual = IslandVisual::attach(
+        let mut visual = IslandVisual::attach(
             &device,
             hwnd,
             CANVAS_W,
@@ -191,6 +191,7 @@ impl App {
             shape,
             &theme,
         )?;
+        visual.set_eyes_visible(cfg.idle_face == IdleFace::Eyes, shape, metrics.scale());
         let tray = TrayIcon::add(hwnd);
         let _ = register_drop_target(hwnd, bus.clone());
 
@@ -269,9 +270,9 @@ impl App {
             ai_attachment: None,
             pilot_ctrl: PilotController::default(),
             pilot_status: PilotStatus::Idle,
-            anim: IslandAnimator::new(shape, motion),
-            anim_cadence: AnimCadence::Idle,
-            last_anim_tick: Instant::now(),
+            ambient_timer_on: false,
+            last_ambient_tick: Instant::now(),
+            blink_tick: 0,
             mode,
             ui: IslandUiState::default(),
             hits: Vec::new(),
@@ -290,7 +291,7 @@ impl App {
         app.refresh_memory_thumbs();
         app.redraw();
         unsafe {
-            let _ = SetTimer(Some(hwnd), TIMER_CURSOR, 50, None);
+            let _ = SetTimer(Some(hwnd), TIMER_CURSOR, 33, None);
             let _ = SetTimer(Some(hwnd), TIMER_PRESENCE, 1000, None);
             let _ = SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
             let _ = SetTimer(Some(hwnd), TIMER_BLINK, 3800, None);
@@ -337,86 +338,66 @@ impl App {
         }
     }
 
-    fn sync_anim_timer(&mut self) {
-        let show_eq = self.music.playing
+    fn sync_ambient_timer(&mut self) {
+        let eq_visible = self.music.playing
             && self.music.has_track()
             && ((self.mode == IslandMode::Collapsed
                 && self.cfg.idle_face == IdleFace::Tool
                 && self.cfg.closed_lyrics)
                 || (self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music));
-        let want = self.anim.desired_cadence(
-            self.music.playing,
-            show_eq,
-            self.pilot_status.is_watching(),
-            self.ui.is_sleeping,
-        );
-        if want == self.anim_cadence {
-            return;
-        }
-        self.anim_cadence = want;
-        unsafe {
-            match want {
-                AnimCadence::Idle => {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
-                }
-                AnimCadence::Ambient8Hz => {
-                    self.last_anim_tick = Instant::now();
-                    let _ = SetTimer(Some(self.hwnd), TIMER_ANIM, 120, None);
-                }
-                AnimCadence::Fast60Hz => {
-                    self.last_anim_tick = Instant::now();
-                    let _ = SetTimer(Some(self.hwnd), TIMER_ANIM, 16, None);
-                }
+        let sleep_visible = self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Eyes
+            && self.ui.is_sleeping;
+        let watch_visible = self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Tool
+            && self.pilot_status.is_watching();
+        let want = eq_visible || sleep_visible || watch_visible;
+        if want && !self.ambient_timer_on {
+            self.ambient_timer_on = true;
+            self.last_ambient_tick = Instant::now();
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_AMBIENT, 85, None);
+            }
+        } else if !want && self.ambient_timer_on {
+            self.ambient_timer_on = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_AMBIENT);
             }
         }
     }
 
-    fn step_animation(&mut self) {
+    fn step_ambient(&mut self) {
         let now = Instant::now();
         let dt = now
-            .duration_since(self.last_anim_tick)
+            .duration_since(self.last_ambient_tick)
             .as_secs_f32()
-            .clamp(0.001, 0.033);
-        self.last_anim_tick = now;
-
-        let show_eq = self.music.playing
-            && self.music.has_track()
-            && ((self.mode == IslandMode::Collapsed
-                && self.cfg.idle_face == IdleFace::Tool
-                && self.cfg.closed_lyrics)
-                || (self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music));
-        let rhythm_target = if self.music.playing {
-            self.ui.rhythm_level
-        } else {
-            0.0
-        };
-        self.anim.tick(
-            dt,
-            rhythm_target,
-            self.music.playing,
-            self.pilot_status.is_watching(),
-            self.ui.is_sleeping,
-        );
-        let cur_shape = self.anim.current_shape();
-        let _ = self
-            .visual
-            .set_shape_immediate(cur_shape, self.metrics.scale());
-        self.redraw();
-
-        let next = self.anim.desired_cadence(
-            self.music.playing,
-            show_eq,
-            self.pilot_status.is_watching(),
-            self.ui.is_sleeping,
-        );
-        if next != self.anim_cadence {
-            self.sync_anim_timer();
+            .clamp(0.01, 0.25);
+        self.last_ambient_tick = now;
+        self.ui.ambient_phase += dt;
+        if self.ui.ambient_phase > 1000.0 {
+            self.ui.ambient_phase -= 1000.0;
         }
+        self.redraw();
+    }
+
+    fn active_tab_index(&self) -> usize {
+        PanelId::ALL
+            .iter()
+            .position(|t| *t == self.ui.active_tab)
+            .unwrap_or(0)
+    }
+
+    fn sync_eyes_visibility(&mut self) {
+        let show = self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Eyes
+            && !self.ui.is_sleeping;
+        self.visual
+            .set_eyes_visible(show, self.current_shape(), self.metrics.scale());
     }
 
     pub fn on_timer(&mut self, id: usize) {
         match id {
-            TIMER_ANIM => self.step_animation(),
+            TIMER_AMBIENT => self.step_ambient(),
             TIMER_CURSOR => self.poll_cursor(),
             TIMER_PRESENCE => self.poll_presence(),
             TIMER_CLOCK => self.poll_clock(),
@@ -494,6 +475,11 @@ impl App {
         let prev_hover = self.ui.is_hovered;
         self.ui.is_hovered = inside;
 
+        if self.mode == IslandMode::Expanded && !inside && self.ui.hovered_action.is_some() {
+            self.ui.hovered_action = None;
+            self.redraw();
+        }
+
         if self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Eyes
             && !self.ui.is_sleeping
@@ -502,14 +488,22 @@ impl App {
             let cy = shape.rect.y + shape.rect.h * 0.5;
             let dx = ((lx - cx) / 220.0).clamp(-1.0, 1.0);
             let dy = ((ly - cy) / 140.0).clamp(-1.0, 1.0);
-            if (dx - self.ui.hover_dx).abs() > 0.04
-                || (dy - self.ui.hover_dy).abs() > 0.04
+            if (dx - self.ui.hover_dx).abs() > 0.035
+                || (dy - self.ui.hover_dy).abs() > 0.035
                 || prev_hover != inside
             {
                 self.ui.hover_dx = dx;
                 self.ui.hover_dy = dy;
-                self.anim.set_eye_target(dx, dy);
-                self.sync_anim_timer();
+                self.visual.animate_eyes_look(
+                    &self.device,
+                    dx,
+                    dy,
+                    inside,
+                    false,
+                    shape,
+                    scale,
+                    self.cfg.motion,
+                );
             }
         }
 
@@ -517,7 +511,7 @@ impl App {
             if matches!(self.mode, IslandMode::Collapsed | IslandMode::Slim | IslandMode::Osd) {
                 if inside {
                     self.hover_open_ticks = self.hover_open_ticks.saturating_add(1);
-                    if self.hover_open_ticks >= 4 {
+                    if self.hover_open_ticks >= 5 {
                         self.hover_open_ticks = 0;
                         self.set_mode(IslandMode::Expanded, true);
                     }
@@ -527,7 +521,7 @@ impl App {
             } else if self.mode == IslandMode::Expanded {
                 if !inside && !self.ui.ai_input.focused && !self.ui.memory_search.focused {
                     self.hover_leave_ticks = self.hover_leave_ticks.saturating_add(1);
-                    if self.hover_leave_ticks >= 10 {
+                    if self.hover_leave_ticks >= 14 {
                         self.hover_leave_ticks = 0;
                         self.set_mode(IslandMode::Collapsed, true);
                     }
@@ -550,7 +544,8 @@ impl App {
         if sleeping != self.ui.is_sleeping {
             self.ui.is_sleeping = sleeping;
             self.sync_rhythm_flag();
-            self.sync_anim_timer();
+            self.sync_eyes_visibility();
+            self.sync_ambient_timer();
             if self.mode == IslandMode::Collapsed && self.cfg.idle_face == IdleFace::Eyes {
                 self.redraw();
             }
@@ -580,10 +575,11 @@ impl App {
         {
             return;
         }
-        self.anim.trigger_blink();
-        self.sync_anim_timer();
+        self.visual.animate_eyes_blink(&self.device, self.cfg.motion);
+        self.blink_tick = self.blink_tick.wrapping_add(731);
+        let next_ms = 3200 + (self.blink_tick % 2400);
         unsafe {
-            let _ = SetTimer(Some(self.hwnd), TIMER_BLINK, 3800, None);
+            let _ = SetTimer(Some(self.hwnd), TIMER_BLINK, next_ms, None);
         }
     }
 
@@ -602,7 +598,9 @@ impl App {
     }
 
     pub fn set_mode(&mut self, next: IslandMode, animate: bool) {
+        let prev_mode = self.mode;
         self.mode = next;
+        self.ui.hovered_action = None;
         self.hover_open_ticks = 0;
         self.hover_leave_ticks = 0;
         if self.active_slider.is_some() {
@@ -632,16 +630,31 @@ impl App {
         }
         self.sync_rhythm_flag();
         self.sync_lyrics_timer();
+        self.sync_eyes_visibility();
         let shape = self.current_shape();
-        self.anim.set_drag_excited(false);
-        self.anim
-            .transition_to(shape, animate, next == IslandMode::Osd);
-        let cur_shape = self.anim.current_shape();
-        let _ = self
-            .visual
-            .set_shape_immediate(cur_shape, self.metrics.scale());
-        self.sync_anim_timer();
+        let scale = self.metrics.scale();
+        let pill_r = tab_pill_local_rect(self.active_tab_index());
+        let _ = self.visual.set_tab_pill(
+            &self.device,
+            next == IslandMode::Expanded,
+            pill_r,
+            scale,
+            self.cfg.motion,
+            false,
+        );
         self.redraw();
+        let _ = self.visual.animate_to_shape(
+            &self.device,
+            shape,
+            next,
+            scale,
+            self.cfg.motion,
+            animate,
+            next == IslandMode::Osd,
+            next == IslandMode::Expanded && prev_mode != IslandMode::Expanded,
+            prev_mode == IslandMode::Expanded && next != IslandMode::Expanded,
+        );
+        self.sync_ambient_timer();
     }
 
     fn show_osd(&mut self, kind: OsdKind) {
@@ -655,8 +668,12 @@ impl App {
         self.ui.active_osd = Some(kind);
         self.set_mode(IslandMode::Osd, true);
         if should_shake {
-            self.anim.trigger_shake();
-            self.sync_anim_timer();
+            self.visual.trigger_shake(
+                &self.device,
+                self.current_shape(),
+                self.metrics.scale(),
+                self.cfg.motion,
+            );
         }
         unsafe {
             let _ = SetTimer(Some(self.hwnd), TIMER_OSD, OSD_DURATION_MS, None);
@@ -712,6 +729,20 @@ impl App {
                     self.shelf.prune_missing();
                     self.redraw();
                 }
+            }
+            return;
+        }
+
+        if self.mode == IslandMode::Expanded {
+            let new_hover = self
+                .hits
+                .iter()
+                .rev()
+                .find(|h| h.rect.contains(x, y))
+                .map(|h| h.action);
+            if new_hover != self.ui.hovered_action {
+                self.ui.hovered_action = new_hover;
+                self.redraw();
             }
         }
     }
@@ -801,16 +832,26 @@ impl App {
             Action::OpenIsland => self.set_mode(IslandMode::Expanded, true),
             Action::CollapseIsland => self.set_mode(IslandMode::Collapsed, true),
             Action::SwitchTab(tab) => {
-                self.ui.active_tab = tab;
-                if let Some(idx) = PanelId::ALL.iter().position(|t| *t == tab) {
-                    self.anim.select_tab(idx);
-                    self.sync_anim_timer();
+                if self.ui.active_tab == tab {
+                    return;
                 }
+                self.ui.active_tab = tab;
+                self.ui.hovered_action = None;
+                let pill_r = tab_pill_local_rect(self.active_tab_index());
+                let _ = self.visual.set_tab_pill(
+                    &self.device,
+                    self.mode == IslandMode::Expanded,
+                    pill_r,
+                    self.metrics.scale(),
+                    self.cfg.motion,
+                    true,
+                );
                 if tab == PanelId::Controls {
                     self.controls_svc.send(ControlsAction::Refresh);
                 } else if tab == PanelId::Memory {
                     self.reload_memories();
                 }
+                self.sync_ambient_timer();
                 self.redraw();
             }
             Action::FocusAiInput => {
@@ -888,7 +929,7 @@ impl App {
                 if let Some(txt) = read_clipboard_text() {
                     let preview: String = txt.replace('\n', " ").chars().take(24).collect();
                     self.ai_attachment = Some(AiAttachment::Text {
-                        label: format!("📋 {preview}"),
+                        label: preview,
                         content: txt,
                     });
                     self.redraw();
@@ -899,9 +940,12 @@ impl App {
                     if let Some(it) = imgs.into_iter().next() {
                         if let Some(fp) = it.file_path {
                             let p = PathBuf::from(&fp);
-                            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "screenshot.png".into());
+                            let name = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "screenshot.png".into());
                             self.ai_attachment = Some(AiAttachment::Image {
-                                label: format!("🖼 {name}"),
+                                label: name,
                                 path: p,
                             });
                             self.redraw();
@@ -1122,16 +1166,25 @@ impl App {
                     let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp");
                     self.ai_attachment = Some(if is_img {
                         AiAttachment::Image {
-                            label: format!("🖼 {name}"),
+                            label: name,
                             path: it.path.clone(),
                         }
                     } else {
                         AiAttachment::File {
-                            label: format!("📄 {name}"),
+                            label: name,
                             path: it.path.clone(),
                         }
                     });
                     self.ui.active_tab = PanelId::Ai;
+                    let pill_r = tab_pill_local_rect(self.active_tab_index());
+                    let _ = self.visual.set_tab_pill(
+                        &self.device,
+                        self.mode == IslandMode::Expanded,
+                        pill_r,
+                        self.metrics.scale(),
+                        self.cfg.motion,
+                        true,
+                    );
                     self.redraw();
                 }
             }
@@ -1332,13 +1385,20 @@ impl App {
                     if self.mode == IslandMode::Collapsed && self.has_live_media_pill() != prev_live
                     {
                         let shape = self.current_shape();
-                        self.anim.transition_to(shape, true, false);
-                        let _ = self
-                            .visual
-                            .set_shape_immediate(self.anim.current_shape(), self.metrics.scale());
+                        let _ = self.visual.animate_to_shape(
+                            &self.device,
+                            shape,
+                            self.mode,
+                            self.metrics.scale(),
+                            self.cfg.motion,
+                            true,
+                            false,
+                            false,
+                            false,
+                        );
                     }
-                    self.sync_anim_timer();
-                    if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music
+                    self.sync_ambient_timer();
+                    if (self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Music)
                         || self.mode == IslandMode::Collapsed
                     {
                         self.redraw();
@@ -1353,8 +1413,11 @@ impl App {
                 }
                 AppEvent::RhythmLevel(lvl) => {
                     self.ui.rhythm_level = lvl;
-                    if self.mode == IslandMode::Collapsed && self.cfg.idle_face == IdleFace::Eyes {
-                        self.sync_anim_timer();
+                    if self.mode == IslandMode::Collapsed
+                        && self.cfg.idle_face == IdleFace::Eyes
+                        && !self.ui.is_sleeping
+                    {
+                        self.visual.animate_eyes_rhythm(&self.device, lvl);
                     }
                 }
                 AppEvent::ControlsUpdated(mut snap) => {
@@ -1403,15 +1466,19 @@ impl App {
                     self.show_osd(kind);
                 }
                 AppEvent::DragHoverStart => {
-                    self.anim.set_drag_excited(true);
                     self.ui.active_tab = PanelId::Shelf;
-                    if let Some(idx) = PanelId::ALL.iter().position(|t| *t == PanelId::Shelf) {
-                        self.anim.select_tab(idx);
-                    }
+                    let pill_r = tab_pill_local_rect(self.active_tab_index());
                     if self.mode != IslandMode::Expanded {
                         self.set_mode(IslandMode::Expanded, true);
                     } else {
-                        self.sync_anim_timer();
+                        let _ = self.visual.set_tab_pill(
+                            &self.device,
+                            true,
+                            pill_r,
+                            self.metrics.scale(),
+                            self.cfg.motion,
+                            true,
+                        );
                         self.redraw();
                     }
                 }
@@ -1536,7 +1603,7 @@ impl App {
                 }
                 AppEvent::PilotStatusChanged(status) => {
                     self.pilot_status = status;
-                    self.sync_anim_timer();
+                    self.sync_ambient_timer();
                     self.redraw();
                 }
             }
@@ -1596,6 +1663,7 @@ impl App {
     }
 
     fn apply_config(&mut self, next: Config) {
+        let old_shape = self.current_shape();
         let next = next.clamped();
         let autostart_changed = next.autostart != self.cfg.autostart;
         let accent_changed = next.accent_mode != self.cfg.accent_mode;
@@ -1622,13 +1690,22 @@ impl App {
         self.sync_rhythm_flag();
         self.sync_lyrics_timer();
         self.refresh_theme();
-        self.anim.set_profile(self.cfg.motion);
-        let shape = self.current_shape();
-        self.anim.transition_to(shape, true, false);
-        let _ = self
-            .visual
-            .set_shape_immediate(self.anim.current_shape(), self.metrics.scale());
-        self.sync_anim_timer();
+        self.sync_eyes_visibility();
+        let new_shape = self.current_shape();
+        if new_shape != old_shape {
+            let _ = self.visual.animate_to_shape(
+                &self.device,
+                new_shape,
+                self.mode,
+                self.metrics.scale(),
+                self.cfg.motion,
+                true,
+                false,
+                false,
+                false,
+            );
+        }
+        self.sync_ambient_timer();
         self.redraw();
         if let Some(sw) = &mut self.settings_win {
             sw.sync_config(&self.device, &self.cfg, &self.theme);
@@ -1832,7 +1909,7 @@ impl App {
                 let p = PathBuf::from(&fp);
                 let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "image.png".into());
                 self.ai_attachment = Some(AiAttachment::Image {
-                    label: format!("🖼 {name}"),
+                    label: name,
                     path: p,
                 });
             }
@@ -1950,7 +2027,7 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        let shape = self.anim.current_shape();
+        let shape = self.current_shape();
         let scale = self.metrics.scale();
         let dpi = scale * 96.0;
         let music_pos_ms = self.music.interpolated_pos_ms(now_epoch_ms());
@@ -1971,11 +2048,11 @@ impl App {
             ai_streaming: self.ai_streaming,
             ai_attachment_label: self.ai_attachment.as_ref().map(|a| a.label()),
             pilot_status: &self.pilot_status,
-            anim: &self.anim,
         };
 
-        let draw_res = self.device.draw_surface(&self.visual.surface, dpi, |dc, dw| {
-            let mut p = Painter::new(dc, dw, scale);
+        let hovered = self.ui.hovered_action;
+        let draw_res = self.device.draw_surface(&self.visual.surface, dpi, |dc, _dw| {
+            let mut p = Painter::new(dc, &self.device, scale, hovered);
             draw_island(&mut p, self.mode, shape, &self.cfg, &self.theme, &mut self.ui, &data);
             let (h, c) = p.take_hits();
             recorded_hits = h;

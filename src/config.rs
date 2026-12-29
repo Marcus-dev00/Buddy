@@ -196,7 +196,7 @@ impl Default for Config {
 
 impl Config {
     pub fn clamped(mut self) -> Self {
-        self.opacity = self.opacity.clamp(40, 100);
+        self.opacity = self.opacity.clamp(0, 100);
         self
     }
 
@@ -259,42 +259,60 @@ pub struct Theme {
     pub use_host_blur: bool,
     pub tint: Rgba,
     pub border: Rgba,
+    pub border_top: Rgba,
+    pub border_bottom: Rgba,
     pub card: Rgba,
-    #[allow(dead_code)]
     pub card_hover: Rgba,
+    pub surface_elevated: Rgba,
     pub pill_active: Rgba,
     pub text_primary: Rgba,
     pub text_secondary: Rgba,
     pub text_muted: Rgba,
     pub accent: Rgba,
     pub accent_soft: Rgba,
+    pub shadow_opacity: f32,
 }
 
 impl Theme {
     pub fn resolve(cfg: &Config, blur_available: bool, accent_rgb: (u8, u8, u8)) -> Self {
-        let opacity = (cfg.opacity.clamp(40, 100) as f32) / 100.0;
+        let t = (cfg.opacity.clamp(0, 100) as f32) / 100.0;
         let use_host_blur = cfg.backdrop == Backdrop::Glass && blur_available;
         let tint_alpha = match cfg.backdrop {
-            Backdrop::Solid => (opacity.max(0.94)).min(1.0),
-            Backdrop::Glass if use_host_blur => (opacity * 0.72).clamp(0.32, 0.88),
-            // Graceful fallback on Windows 10 or when transparency effects are off:
-            Backdrop::Glass => (opacity.max(0.86)).min(0.96),
+            Backdrop::Glass if use_host_blur => 0.06 + t * 0.90,
+            Backdrop::Solid => 0.14 + t * 0.86,
+            // Graceful fallback when transparency effects are disabled:
+            Backdrop::Glass => 0.14 + t * 0.86,
         };
         let (ar, ag, ab) = accent_rgb;
         let accent = Rgba::rgba8(ar, ag, ab, 1.0);
+        let legibility_boost = (1.0 - t).clamp(0.0, 1.0);
+        let card = if t < 0.35 {
+            Rgba::rgba8(14, 18, 28, 0.24 + legibility_boost * 0.16)
+        } else {
+            Rgba::rgba8(255, 255, 255, 0.06)
+        };
+        let card_hover = if t < 0.35 {
+            Rgba::rgba8(24, 30, 44, 0.34 + legibility_boost * 0.14)
+        } else {
+            Rgba::rgba8(255, 255, 255, 0.115)
+        };
 
         Self {
             use_host_blur,
-            tint: Rgba::rgba8(10, 12, 16, tint_alpha),
-            border: Rgba::rgba8(255, 255, 255, if use_host_blur { 0.14 } else { 0.11 }),
-            card: Rgba::rgba8(255, 255, 255, 0.065),
-            card_hover: Rgba::rgba8(255, 255, 255, 0.12),
-            pill_active: Rgba::rgba8(255, 255, 255, 0.16),
+            tint: Rgba::rgba8(12, 15, 22, tint_alpha),
+            border: Rgba::rgba8(255, 255, 255, if use_host_blur { 0.12 } else { 0.10 }),
+            border_top: Rgba::rgba8(255, 255, 255, if use_host_blur { 0.24 } else { 0.16 }),
+            border_bottom: Rgba::rgba8(255, 255, 255, 0.05),
+            card,
+            card_hover,
+            surface_elevated: Rgba::rgba8(255, 255, 255, 0.085),
+            pill_active: Rgba::rgba8(255, 255, 255, 0.15),
             text_primary: Rgba::rgba8(248, 250, 252, 0.96),
-            text_secondary: Rgba::rgba8(203, 213, 225, 0.78),
-            text_muted: Rgba::rgba8(148, 163, 184, 0.58),
+            text_secondary: Rgba::rgba8(203, 213, 225, 0.80),
+            text_muted: Rgba::rgba8(148, 163, 184, 0.62),
             accent,
             accent_soft: accent.with_alpha(0.20),
+            shadow_opacity: 0.45 + t * 0.45,
         }
     }
 }
@@ -425,10 +443,10 @@ mod tests {
         assert_eq!(loaded.idle_face, IdleFace::Eyes);
         assert_eq!(loaded.open_trigger, OpenTrigger::Click);
 
-        // Partial TOML tolerates missing fields cleanly
+        // Partial TOML tolerates missing fields cleanly and preserves 0..=100 opacity
         fs::write(dir.join("config.toml"), "opacity = 12\nidle_face = \"tool\"\n").unwrap();
         let partial = Config::load_from(&dir);
-        assert_eq!(partial.opacity, 40);
+        assert_eq!(partial.opacity, 12);
         assert_eq!(partial.idle_face, IdleFace::Tool);
 
         let _ = fs::remove_dir_all(&dir);
@@ -436,20 +454,43 @@ mod tests {
 
     #[test]
     fn theme_falls_back_cleanly_without_blur() {
-        let cfg = Config {
+        let cfg_low = Config {
             backdrop: Backdrop::Glass,
-            opacity: 70,
+            opacity: 0,
             ..Config::default()
         };
-        let glass = Theme::resolve(&cfg, true, (56, 189, 248));
-        assert!(glass.use_host_blur);
-        assert!(glass.tint.a < 0.70);
+        let cfg_high = Config {
+            backdrop: Backdrop::Glass,
+            opacity: 100,
+            ..Config::default()
+        };
+        let glass_low = Theme::resolve(&cfg_low, true, (56, 189, 248));
+        let glass_high = Theme::resolve(&cfg_high, true, (56, 189, 248));
+        assert!(glass_low.use_host_blur);
+        assert!(glass_high.tint.a - glass_low.tint.a > 0.80);
 
-        let fallback = Theme::resolve(&cfg, false, (56, 189, 248));
-        assert!(!fallback.use_host_blur);
-        assert!(fallback.tint.a >= 0.85);
-        assert!(fallback.border.a >= 0.10);
-        assert_eq!(fallback.text_primary.a, 0.96);
+        let solid_low = Theme::resolve(
+            &Config {
+                backdrop: Backdrop::Solid,
+                opacity: 0,
+                ..Config::default()
+            },
+            false,
+            (56, 189, 248),
+        );
+        let solid_high = Theme::resolve(
+            &Config {
+                backdrop: Backdrop::Solid,
+                opacity: 100,
+                ..Config::default()
+            },
+            false,
+            (56, 189, 248),
+        );
+        assert!(!solid_low.use_host_blur);
+        assert!(solid_high.tint.a - solid_low.tint.a > 0.80);
+        assert!(solid_low.border.a >= 0.09);
+        assert_eq!(solid_high.text_primary.a, 0.96);
 
         let motion_toml = "motion = \"smooth\"\n";
         let dir = temp_dir("motion");

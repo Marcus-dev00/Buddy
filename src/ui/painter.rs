@@ -1,34 +1,26 @@
-//! Direct2D + DirectWrite immediate-mode painter with hit-region recording.
-//!
-//! All coordinates are in DIPs; text and 1px borders snap cleanly to physical
-//! pixels so nothing shimmers at 125% / 150% / 175% DPI scaling.
+//! Direct2D + DirectWrite immediate-mode painter with zero per-call brush/format
+//! allocations, rounded bitmap brushes, dashed strokes, and hover-aware hit regions.
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
-    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U,
 };
-use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES1,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT,
 };
+use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::DirectWrite::{
-    IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP,
-};
-use windows_core::{w, PCWSTR};
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::config::{AccentMode, Backdrop, IdleFace, Lang, MotionProfile, OpenTrigger, Rgba};
 use crate::presence::RectF;
-use crate::render::device::to_d2d_color;
+use crate::render::device::{to_d2d_color, RenderDevice};
 use crate::ui::PanelId;
-use crate::winver;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -130,73 +122,72 @@ pub enum TextAlign {
     Right,
 }
 
+impl TextAlign {
+    fn code(self) -> u8 {
+        match self {
+            TextAlign::Left => 0,
+            TextAlign::Center => 1,
+            TextAlign::Right => 2,
+        }
+    }
+}
+
 pub struct Painter<'a> {
     dc: &'a ID2D1DeviceContext,
-    dwrite: &'a IDWriteFactory,
+    device: &'a RenderDevice,
+    solid_brush: Option<ID2D1SolidColorBrush>,
     scale: f32,
     alpha_mul: f32,
-    base_transform: Matrix3x2,
+    hovered_action: Option<Action>,
     hits: Vec<HitRegion>,
     caret_rect: Option<RectF>,
-    font_family: PCWSTR,
 }
 
 impl<'a> Painter<'a> {
-    pub fn new(dc: &'a ID2D1DeviceContext, dwrite: &'a IDWriteFactory, scale: f32) -> Self {
-        let font_family = if winver::is_win11() {
-            w!("Segoe UI Variable Text")
-        } else {
-            w!("Segoe UI")
+    pub fn new(
+        dc: &'a ID2D1DeviceContext,
+        device: &'a RenderDevice,
+        scale: f32,
+        hovered_action: Option<Action>,
+    ) -> Self {
+        let init_color = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
         };
-        let mut base_transform = Matrix3x2::identity();
-        unsafe {
-            dc.GetTransform(&mut base_transform);
-        }
+        let solid_brush = unsafe { dc.CreateSolidColorBrush(&init_color, None).ok() };
         Self {
             dc,
-            dwrite,
+            device,
+            solid_brush,
             scale: scale.max(1.0),
             alpha_mul: 1.0,
-            base_transform,
-            hits: Vec::with_capacity(48),
+            hovered_action,
+            hits: Vec::with_capacity(56),
             caret_rect: None,
-            font_family,
         }
     }
 
+    pub fn d2d_factory(&self) -> &ID2D1Factory1 {
+        self.device.d2d_factory()
+    }
+
+    pub fn round_stroke(&self) -> &ID2D1StrokeStyle {
+        self.device.round_stroke()
+    }
+
+    pub fn dc(&self) -> &ID2D1DeviceContext {
+        self.dc
+    }
+
+    #[allow(dead_code)]
     pub fn set_alpha(&mut self, a: f32) {
         self.alpha_mul = a.clamp(0.0, 1.0);
     }
 
-    /// Composes a local pivot-scaled translate transform onto `BeginDraw`'s base transform.
-    pub fn push_content_transform(
-        &self,
-        dx: f32,
-        dy: f32,
-        sx: f32,
-        sy: f32,
-        pivot_x: f32,
-        pivot_y: f32,
-    ) {
-        let tx = pivot_x * (1.0 - sx) + dx;
-        let ty = pivot_y * (1.0 - sy) + dy;
-        let m = Matrix3x2 {
-            M11: sx * self.base_transform.M11,
-            M12: sx * self.base_transform.M12,
-            M21: sy * self.base_transform.M21,
-            M22: sy * self.base_transform.M22,
-            M31: tx * self.base_transform.M11 + ty * self.base_transform.M21 + self.base_transform.M31,
-            M32: tx * self.base_transform.M12 + ty * self.base_transform.M22 + self.base_transform.M32,
-        };
-        unsafe {
-            self.dc.SetTransform(&m);
-        }
-    }
-
-    pub fn reset_transform(&self) {
-        unsafe {
-            self.dc.SetTransform(&self.base_transform);
-        }
+    pub fn is_hovered(&self, action: Action) -> bool {
+        action != Action::None && self.hovered_action == Some(action)
     }
 
     pub fn take_hits(self) -> (Vec<HitRegion>, Option<RectF>) {
@@ -212,14 +203,24 @@ impl<'a> Painter<'a> {
         (v * self.scale).round() / self.scale
     }
 
-    fn brush(&self, color: Rgba) -> Option<ID2D1SolidColorBrush> {
+    /// Reuses the single `ID2D1SolidColorBrush` with zero COM allocations.
+    pub fn set_brush(&self, color: Rgba) -> Option<&ID2D1SolidColorBrush> {
+        let b = self.solid_brush.as_ref()?;
         let mut c: D2D1_COLOR_F = to_d2d_color(color);
         c.a *= self.alpha_mul;
-        unsafe { self.dc.CreateSolidColorBrush(&c, None).ok() }
+        unsafe {
+            b.SetColor(&c);
+        }
+        Some(b)
     }
 
     pub fn fill_round_rect(&self, r: RectF, radius: f32, color: Rgba) {
-        let Some(b) = self.brush(color) else { return };
+        if color.a <= 0.001 || r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: r.x,
@@ -231,12 +232,17 @@ impl<'a> Painter<'a> {
             radiusY: radius,
         };
         unsafe {
-            self.dc.FillRoundedRectangle(&rr, &b);
+            self.dc.FillRoundedRectangle(&rr, b);
         }
     }
 
     pub fn stroke_round_rect(&self, r: RectF, radius: f32, width: f32, color: Rgba) {
-        let Some(b) = self.brush(color) else { return };
+        if color.a <= 0.001 || r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
         let half = width * 0.5;
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -249,106 +255,150 @@ impl<'a> Painter<'a> {
             radiusY: (radius - half).max(0.0),
         };
         unsafe {
-            self.dc.DrawRoundedRectangle(&rr, &b, width, None);
+            self.dc.DrawRoundedRectangle(&rr, b, width, None);
+        }
+    }
+
+    pub fn stroke_round_rect_dashed(&self, r: RectF, radius: f32, width: f32, color: Rgba) {
+        if color.a <= 0.001 || r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        let half = width * 0.5;
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: self.snap(r.x) + half,
+                top: self.snap(r.y) + half,
+                right: self.snap(r.x + r.w) - half,
+                bottom: self.snap(r.y + r.h) - half,
+            },
+            radiusX: (radius - half).max(0.0),
+            radiusY: (radius - half).max(0.0),
+        };
+        unsafe {
+            self.dc
+                .DrawRoundedRectangle(&rr, b, width, Some(self.device.dashed_stroke()));
         }
     }
 
     pub fn fill_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba) {
-        let Some(b) = self.brush(color) else { return };
+        if color.a <= 0.001 || rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
         let e = D2D1_ELLIPSE {
             point: Vector2 { X: cx, Y: cy },
             radiusX: rx,
             radiusY: ry,
         };
         unsafe {
-            self.dc.FillEllipse(&e, &b);
+            self.dc.FillEllipse(&e, b);
         }
     }
 
-    /// Draws Buddy's signature 3-layer parallax glowing eye capsule
-    /// (lagging aura = Follow Through, core = Squash & Stretch, leading specular = Solid Drawing).
-    #[allow(clippy::too_many_arguments)]
-    pub fn glow_eye_parallax(
-        &self,
-        cx: f32,
-        cy: f32,
-        aura_cx: f32,
-        aura_cy: f32,
-        w: f32,
-        h: f32,
-        spec_dx: f32,
-        spec_dy: f32,
-        glow: Rgba,
-        lit: bool,
-    ) {
-        let aura = if lit { 0.28 } else { 0.16 };
-        self.fill_round_rect(
-            RectF::new(aura_cx - w * 0.94, aura_cy - h * 0.84, w * 1.88, h * 1.68),
-            w * 0.94,
-            glow.with_alpha(aura * 0.42),
-        );
-        self.fill_round_rect(
-            RectF::new(aura_cx - w * 0.70, aura_cy - h * 0.66, w * 1.40, h * 1.32),
-            w * 0.70,
-            glow.with_alpha(aura),
-        );
-        let core_alpha = if lit { 1.0 } else { 0.94 };
-        self.fill_round_rect(
-            RectF::new(cx - w * 0.5, cy - h * 0.5, w, h),
-            (w * 0.5).min(h * 0.5),
-            Rgba::rgba8(255, 255, 255, core_alpha),
-        );
-        if h >= 7.0 {
-            self.fill_ellipse(
-                cx - w * 0.16 + spec_dx,
-                cy - h * 0.24 + spec_dy,
-                (w * 0.19).max(0.8),
-                (h * 0.12).max(0.8),
-                Rgba::rgba8(224, 242, 254, 0.82),
+    pub fn stroke_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, width: f32, color: Rgba) {
+        if color.a <= 0.001 || rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        let e = D2D1_ELLIPSE {
+            point: Vector2 { X: cx, Y: cy },
+            radiusX: rx,
+            radiusY: ry,
+        };
+        unsafe {
+            self.dc.DrawEllipse(&e, b, width, None);
+        }
+    }
+
+    pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgba) {
+        if color.a <= 0.001 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        unsafe {
+            self.dc.DrawLine(
+                Vector2 { X: x1, Y: y1 },
+                Vector2 { X: x2, Y: y2 },
+                b,
+                width,
+                Some(self.device.round_stroke()),
             );
         }
     }
 
-    /// Solid Drawing glass specular rim & ambient inner glow for tactile physical depth.
-    pub fn glass_rim(&self, r: RectF, radius: f32, accent: Rgba, intensity: f32) {
-        let k = intensity.clamp(0.0, 1.5);
-        // Outer soft crisp rim
-        self.stroke_round_rect(r, radius, 1.0, Rgba::rgba8(255, 255, 255, 0.14 * k));
-        // Inner top specular edge highlight
-        let pad_x = (radius * 0.75).min(r.w * 0.25);
-        if r.w > pad_x * 2.0 + 10.0 {
-            self.line(
-                r.x + pad_x,
-                r.y + 1.0,
-                r.x + r.w - pad_x,
-                r.y + 1.0,
-                1.0,
-                Rgba::rgba8(255, 255, 255, 0.28 * k),
-            );
-            // Subtle top ambient accent reflection
-            self.line(
-                r.x + pad_x * 1.4,
-                r.y + 2.5,
-                r.x + r.w - pad_x * 1.4,
-                r.y + 2.5,
-                1.5,
-                accent.with_alpha(0.14 * k),
-            );
+    /// Draws a closed filled polygon (used for crisp vector play/skip triangles & stars).
+    pub fn fill_polygon(&self, pts: &[(f32, f32)], color: Rgba) {
+        if pts.len() < 3 || color.a <= 0.001 {
+            return;
         }
-        // Subtle bottom inner shadow rim for thickness
-        if r.h >= 24.0 && r.w > pad_x * 2.0 + 10.0 {
-            self.line(
-                r.x + pad_x,
-                r.y + r.h - 1.5,
-                r.x + r.w - pad_x,
-                r.y + r.h - 1.5,
-                1.0,
-                Rgba::rgba8(0, 0, 0, 0.28 * k),
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        unsafe {
+            let Ok(path) = self.device.d2d_factory().CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = path.Open() else { return };
+            sink.BeginFigure(
+                Vector2 {
+                    X: pts[0].0,
+                    Y: pts[0].1,
+                },
+                D2D1_FIGURE_BEGIN_FILLED,
             );
+            for &(px, py) in &pts[1..] {
+                sink.AddLine(Vector2 { X: px, Y: py });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            let _ = sink.Close();
+            self.dc.FillGeometry(&path, b, None);
         }
     }
 
-    /// Draws 4 animated rounded equalizer bars (Secondary Action while music plays).
+    /// Draws an open or closed rounded-cap polyline (used for crisp geometric icons).
+    pub fn stroke_polyline(&self, pts: &[(f32, f32)], width: f32, color: Rgba, closed: bool) {
+        if pts.len() < 2 || color.a <= 0.001 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        unsafe {
+            let Ok(path) = self.device.d2d_factory().CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = path.Open() else { return };
+            sink.BeginFigure(
+                Vector2 {
+                    X: pts[0].0,
+                    Y: pts[0].1,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            for &(px, py) in &pts[1..] {
+                sink.AddLine(Vector2 { X: px, Y: py });
+            }
+            sink.EndFigure(if closed {
+                D2D1_FIGURE_END_CLOSED
+            } else {
+                D2D1_FIGURE_END_OPEN
+            });
+            let _ = sink.Close();
+            self.dc
+                .DrawGeometry(&path, b, width, Some(self.device.round_stroke()));
+        }
+    }
+
+    /// Draws 4 animated rounded equalizer bars.
     pub fn equalizer_bars(&self, r: RectF, phase: f32, level: f32, color: Rgba) {
         let bar_w = ((r.w - 6.0) / 4.0).max(2.0);
         let gap = 2.0;
@@ -363,22 +413,22 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws a cute curved sleeping eye (`◡`).
+    /// Draws a smooth curved sleeping eye arc with rounded caps.
     pub fn sleep_eye_arc(&self, cx: f32, cy: f32, w: f32, color: Rgba) {
-        let Some(b) = self.brush(color) else { return };
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
         unsafe {
-            let Ok(factory): windows_core::Result<ID2D1Factory> = self.dc.GetFactory() else {
+            let Ok(path) = self.device.d2d_factory().CreatePathGeometry() else {
                 return;
             };
-            let Ok(path) = factory.CreatePathGeometry() else {
-                return;
-            };
-            let Ok(sink) = path.Open() else {
-                return;
-            };
+            let Ok(sink) = path.Open() else { return };
             let half = w * 0.5;
             sink.BeginFigure(
-                Vector2 { X: cx - half, Y: cy },
+                Vector2 {
+                    X: cx - half,
+                    Y: cy,
+                },
                 D2D1_FIGURE_BEGIN_HOLLOW,
             );
             sink.AddBezier(&D2D1_BEZIER_SEGMENT {
@@ -390,24 +440,15 @@ impl<'a> Painter<'a> {
                     X: cx + half * 0.4,
                     Y: cy + w * 0.42,
                 },
-                point3: Vector2 { X: cx + half, Y: cy },
+                point3: Vector2 {
+                    X: cx + half,
+                    Y: cy,
+                },
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             let _ = sink.Close();
-            self.dc.DrawGeometry(&path, &b, 1.8, None);
-        }
-    }
-
-    pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgba) {
-        let Some(b) = self.brush(color) else { return };
-        unsafe {
-            self.dc.DrawLine(
-                Vector2 { X: x1, Y: y1 },
-                Vector2 { X: x2, Y: y2 },
-                &b,
-                width,
-                None,
-            );
+            self.dc
+                .DrawGeometry(&path, b, 1.8, Some(self.device.round_stroke()));
         }
     }
 
@@ -420,7 +461,7 @@ impl<'a> Painter<'a> {
         color: Rgba,
         align: TextAlign,
     ) {
-        self.text_inner(rect, value, size, weight, color, align, false);
+        self.text_inner(rect, value, size, weight, color, align, false, false);
     }
 
     pub fn text_wrap(
@@ -432,50 +473,12 @@ impl<'a> Painter<'a> {
         color: Rgba,
         align: TextAlign,
     ) {
-        self.text_inner(rect, value, size, weight, color, align, true);
+        self.text_inner(rect, value, size, weight, color, align, true, false);
     }
 
+    #[allow(dead_code)]
     pub fn text_mono(&self, rect: RectF, value: &str, size: f32, color: Rgba) {
-        if value.is_empty() {
-            return;
-        }
-        let Some(b) = self.brush(color) else { return };
-        let Ok(fmt): windows_core::Result<IDWriteTextFormat> = (unsafe {
-            self.dwrite.CreateTextFormat(
-                w!("Consolas"),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                w!(""),
-            )
-        }) else {
-            return;
-        };
-        unsafe {
-            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
-            let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-        }
-        let utf16: Vec<u16> = value.encode_utf16().collect();
-        let d2d_rect = D2D_RECT_F {
-            left: self.snap(rect.x),
-            top: self.snap(rect.y),
-            right: self.snap(rect.x + rect.w),
-            bottom: self.snap(rect.y + rect.h),
-        };
-        unsafe {
-            self.dc.DrawText(
-                &utf16,
-                &fmt,
-                &d2d_rect,
-                &b,
-                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
+        self.text_inner(rect, value, size, 400, color, TextAlign::Left, true, true);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -488,43 +491,20 @@ impl<'a> Painter<'a> {
         color: Rgba,
         align: TextAlign,
         wrap: bool,
+        mono: bool,
     ) {
-        if value.is_empty() {
+        if value.is_empty() || color.a <= 0.001 {
             return;
         }
-        let Some(b) = self.brush(color) else { return };
-        let w_enum = match weight {
-            650.. => DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            500..=649 => DWRITE_FONT_WEIGHT_MEDIUM,
-            _ => DWRITE_FONT_WEIGHT_NORMAL,
-        };
-        let Ok(fmt): windows_core::Result<IDWriteTextFormat> = (unsafe {
-            self.dwrite.CreateTextFormat(
-                self.font_family,
-                None,
-                w_enum,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                w!(""),
-            )
-        }) else {
+        let Some(b) = self.set_brush(color) else {
             return;
         };
-        unsafe {
-            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
-            let _ = fmt.SetTextAlignment(match align {
-                TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-            });
-            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = fmt.SetWordWrapping(if wrap {
-                DWRITE_WORD_WRAPPING_WRAP
-            } else {
-                DWRITE_WORD_WRAPPING_NO_WRAP
-            });
-        }
+        let Some(fmt) = self
+            .device
+            .get_text_format(size, weight, align.code(), wrap, mono)
+        else {
+            return;
+        };
         let utf16: Vec<u16> = value.encode_utf16().collect();
         let d2d_rect = D2D_RECT_F {
             left: self.snap(rect.x),
@@ -537,14 +517,13 @@ impl<'a> Painter<'a> {
                 &utf16,
                 &fmt,
                 &d2d_rect,
-                &b,
-                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
             );
         }
     }
 
-    /// Draws a blinking text caret and records its rect so IME candidate windows align cleanly.
     pub fn text_cursor(&mut self, x: f32, y: f32, h: f32, color: Rgba) {
         let sx = self.snap(x);
         let sy = self.snap(y);
@@ -556,27 +535,15 @@ impl<'a> Painter<'a> {
         if value.is_empty() {
             return 0.0;
         }
-        let w_enum = match weight {
-            650.. => DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            500..=649 => DWRITE_FONT_WEIGHT_MEDIUM,
-            _ => DWRITE_FONT_WEIGHT_NORMAL,
-        };
-        let Ok(fmt) = (unsafe {
-            self.dwrite.CreateTextFormat(
-                self.font_family,
-                None,
-                w_enum,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                w!(""),
-            )
-        }) else {
+        let Some(fmt) = self.device.get_text_format(size, weight, 0, false, false) else {
             return 0.0;
         };
         let utf16: Vec<u16> = value.encode_utf16().collect();
-        let Ok(layout) = (unsafe { self.dwrite.CreateTextLayout(&utf16, &fmt, 2000.0, 100.0) })
-        else {
+        let Ok(layout) = (unsafe {
+            self.device
+                .dwrite
+                .CreateTextLayout(&utf16, &fmt, 2000.0, 100.0)
+        }) else {
             return 0.0;
         };
         let mut metrics = Default::default();
@@ -587,13 +554,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    pub fn draw_bgra_bitmap(
-        &self,
-        r: RectF,
-        width: u32,
-        height: u32,
-        bgra: &[u8],
-    ) {
+    pub fn draw_bgra_bitmap(&self, r: RectF, width: u32, height: u32, bgra: &[u8]) {
         if width == 0 || height == 0 || bgra.len() < (width * height * 4) as usize {
             return;
         }
@@ -609,7 +570,7 @@ impl<'a> Painter<'a> {
         let pitch = width * 4;
         let Ok(bmp) = (unsafe {
             ID2D1RenderTarget::CreateBitmap(
-                &self.dc,
+                self.dc,
                 size,
                 Some(bgra.as_ptr() as *const _),
                 pitch,
@@ -626,13 +587,94 @@ impl<'a> Painter<'a> {
         };
         unsafe {
             ID2D1RenderTarget::DrawBitmap(
-                &self.dc,
+                self.dc,
                 &bmp,
                 Some(&dst),
                 1.0,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
             );
+        }
+    }
+
+    /// Draws a premultiplied BGRA image clipped to crisp hardware-antialiased rounded corners.
+    pub fn draw_rounded_bgra_bitmap(
+        &self,
+        r: RectF,
+        radius: f32,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+    ) {
+        if width == 0 || height == 0 || bgra.len() < (width * height * 4) as usize {
+            return;
+        }
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let Ok(bmp) = (unsafe {
+            ID2D1RenderTarget::CreateBitmap(
+                self.dc,
+                D2D_SIZE_U { width, height },
+                Some(bgra.as_ptr() as *const _),
+                width * 4,
+                &props,
+            )
+        }) else {
+            return;
+        };
+
+        // Cover-fit crop/scale so non-square thumbnails fill cleanly without distortion
+        let src_aspect = width as f32 / height as f32;
+        let dst_aspect = (r.w / r.h.max(1.0)).max(0.01);
+        let (sx, sy, tx, ty) = if src_aspect > dst_aspect {
+            let s = r.h / height as f32;
+            let scaled_w = width as f32 * s;
+            (s, s, r.x + (r.w - scaled_w) * 0.5, r.y)
+        } else {
+            let s = r.w / width as f32;
+            let scaled_h = height as f32 * s;
+            (s, s, r.x, r.y + (r.h - scaled_h) * 0.5)
+        };
+
+        let bmp_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let brush_props = D2D1_BRUSH_PROPERTIES {
+            opacity: self.alpha_mul,
+            transform: Matrix3x2 {
+                M11: sx,
+                M12: 0.0,
+                M21: 0.0,
+                M22: sy,
+                M31: tx,
+                M32: ty,
+            },
+        };
+        if let Ok(brush) = unsafe {
+            self.dc
+                .CreateBitmapBrush(&bmp, Some(&bmp_props), Some(&brush_props))
+        } {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: r.x,
+                    top: r.y,
+                    right: r.x + r.w,
+                    bottom: r.y + r.h,
+                },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            unsafe {
+                self.dc.FillRoundedRectangle(&rr, &brush);
+            }
         }
     }
 
@@ -656,8 +698,8 @@ impl<'a> Painter<'a> {
             self.fill_ellipse(
                 tx,
                 bar.y + bar.h * 0.5,
-                5.5,
-                5.5,
+                5.0,
+                5.0,
                 Rgba::rgba8(255, 255, 255, 0.96),
             );
         }
@@ -671,10 +713,8 @@ impl<'a> Painter<'a> {
             bottom: r.y + r.h,
         };
         unsafe {
-            self.dc.PushAxisAlignedClip(
-                &rc,
-                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            );
+            self.dc
+                .PushAxisAlignedClip(&rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
     }
 
@@ -693,12 +733,61 @@ impl<'a> Painter<'a> {
         border: Option<Rgba>,
         action: Action,
     ) {
+        let hov = self.is_hovered(action);
         let radius = r.h * 0.5;
-        self.fill_round_rect(r, radius, bg);
+        let fill = if hov {
+            Rgba {
+                r: (bg.r + 0.08).min(1.0),
+                g: (bg.g + 0.08).min(1.0),
+                b: (bg.b + 0.08).min(1.0),
+                a: (bg.a + 0.08).min(1.0),
+            }
+        } else {
+            bg
+        };
+        self.fill_round_rect(r, radius, fill);
         if let Some(bc) = border {
-            self.stroke_round_rect(r, radius, 1.0, bc);
+            self.stroke_round_rect(
+                r,
+                radius,
+                1.0,
+                if hov {
+                    bc.with_alpha((bc.a + 0.14).min(1.0))
+                } else {
+                    bc
+                },
+            );
         }
-        self.text(r, label, 12.0, 500, fg, TextAlign::Center);
+        self.text(r, label, 11.5, 550, fg, TextAlign::Center);
+        self.hit(r, action);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn icon_button(
+        &mut self,
+        r: RectF,
+        radius: f32,
+        bg: Rgba,
+        hover_bg: Rgba,
+        border: Option<Rgba>,
+        action: Action,
+        draw_icon: impl FnOnce(&Painter, RectF, bool),
+    ) {
+        let hov = self.is_hovered(action);
+        self.fill_round_rect(r, radius, if hov { hover_bg } else { bg });
+        if let Some(bc) = border {
+            self.stroke_round_rect(
+                r,
+                radius,
+                1.0,
+                if hov {
+                    bc.with_alpha((bc.a + 0.14).min(1.0))
+                } else {
+                    bc
+                },
+            );
+        }
+        draw_icon(self, r, hov);
         self.hit(r, action);
     }
 
@@ -716,7 +805,15 @@ impl<'a> Painter<'a> {
         self.text(label_r, label, 12.5, 450, fg, TextAlign::Left);
 
         let sw = RectF::new(r.x + r.w - 38.0, r.y + (r.h - 20.0) * 0.5, 38.0, 20.0);
-        self.fill_round_rect(sw, 10.0, if on { accent } else { Rgba::rgba8(255, 255, 255, 0.16) });
+        self.fill_round_rect(
+            sw,
+            10.0,
+            if on {
+                accent
+            } else {
+                Rgba::rgba8(255, 255, 255, 0.16)
+            },
+        );
         let knob_x = if on { sw.x + 20.0 } else { sw.x + 2.0 };
         self.fill_ellipse(
             knob_x + 8.0,

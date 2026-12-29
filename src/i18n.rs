@@ -3,6 +3,7 @@
 use crate::config::Lang;
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct Strings {
     // Tabs
     pub tab_music: &'static str,

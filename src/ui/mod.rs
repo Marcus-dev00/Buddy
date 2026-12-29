@@ -1,5 +1,6 @@
-//! Lightweight Direct2D UI primitives: `PanelId`, `Action`, `Painter`, `TextField`, `ScrollView`.
+//! Lightweight Direct2D UI primitives: `PanelId`, `Action`, `Painter`, `icons`, `TextField`, `ScrollView`.
 
+pub mod icons;
 pub mod painter;
 pub mod widgets;
 

@@ -22,10 +22,10 @@ use windows::core::PWSTR;
 
 use crate::config::IdleFace;
 
-/// Fixed overlay window logical size (DIPs). Includes extra margin so elastic
-/// spring overshoot never clips against the HWND boundary.
-pub const CANVAS_W: f32 = 624.0;
-pub const CANVAS_H: f32 = 444.0;
+/// Fixed overlay window logical size (DIPs). Includes headroom for the 22px GPU
+/// drop shadow and elastic spring overshoot so nothing clips at the HWND edge.
+pub const CANVAS_W: f32 = 640.0;
+pub const CANVAS_H: f32 = 468.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandMode {
@@ -69,16 +69,16 @@ pub fn target_shape(
     canvas_w: f32,
 ) -> IslandShape {
     let (w, h, y, r) = match mode {
-        IslandMode::Hidden => (148.0, 2.0, -6.0, 2.0),
-        IslandMode::Slim => (116.0, 6.0, 4.0, 3.0),
-        IslandMode::Osd => (264.0, 44.0, 8.0, 22.0),
+        IslandMode::Hidden => (116.0, 2.0, -8.0, 2.0),
+        IslandMode::Slim => (112.0, 6.0, 4.0, 3.0),
+        IslandMode::Osd => (268.0, 44.0, 8.0, 22.0),
         IslandMode::Collapsed => match face {
-            IdleFace::Tool if has_live_media => (284.0, 34.0, 8.0, 17.0),
-            IdleFace::Tool if show_date => (236.0, 34.0, 8.0, 17.0),
-            IdleFace::Tool => (178.0, 34.0, 8.0, 17.0),
-            IdleFace::Eyes => (148.0, 36.0, 8.0, 18.0),
+            IdleFace::Tool if has_live_media => (276.0, 34.0, 8.0, 17.0),
+            IdleFace::Tool if show_date => (198.0, 32.0, 8.0, 16.0),
+            IdleFace::Tool => (148.0, 32.0, 8.0, 16.0),
+            IdleFace::Eyes => (116.0, 34.0, 8.0, 17.0),
         },
-        IslandMode::Expanded => (560.0, 380.0, 8.0, 24.0),
+        IslandMode::Expanded => (564.0, 392.0, 10.0, 26.0),
     };
     let x = ((canvas_w - w) * 0.5).round();
     IslandShape {
@@ -426,14 +426,18 @@ mod tests {
     fn target_shape_centers_horizontally() {
         let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, CANVAS_W);
         assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
+        assert_eq!(s.rect.w, 148.0);
+        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, CANVAS_W);
+        assert_eq!(eyes.rect.w, 116.0);
+        assert_eq!(eyes.rect.h, 34.0);
         let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, true, CANVAS_W);
         assert!(live.rect.w > s.rect.w);
         let osd = target_shape(IslandMode::Osd, IdleFace::Tool, false, false, CANVAS_W);
-        assert_eq!(osd.rect.w, 264.0);
+        assert_eq!(osd.rect.w, 268.0);
         assert_eq!(osd.rect.h, 44.0);
         let exp = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, CANVAS_W);
-        assert_eq!(exp.rect.w, 560.0);
-        assert_eq!(exp.rect.h, 380.0);
+        assert_eq!(exp.rect.w, 564.0);
+        assert_eq!(exp.rect.h, 392.0);
     }
 
     #[test]

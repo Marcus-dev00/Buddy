@@ -1,8 +1,13 @@
 //! Shared Direct3D11, Direct2D, DirectWrite, and Windows.UI.Composition device.
 //!
-//! Creates a single GPU device (with WARP fallback), renders crisp DIP-scaled
-//! content onto `CompositionDrawingSurface`s, and trims idle driver memory via
-//! `IDXGIDevice3::Trim()` when the island rests.
+//! Creates a single GPU device (with WARP fallback), caches `IDWriteTextFormat`s
+//! and rounded/dashed `ID2D1StrokeStyle`s to eliminate per-draw-call COM churn,
+//! renders crisp DIP-scaled content onto `CompositionDrawingSurface`s with
+//! grayscale antialiasing, and trims idle driver memory via `IDXGIDevice3::Trim()`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -10,11 +15,13 @@ use windows::UI::Composition::{
     CompositionDrawingSurface, CompositionGraphicsDevice, Compositor,
 };
 use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED,
-};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
+    ID2D1StrokeStyle, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DASH_STYLE_SOLID,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
     D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -23,7 +30,12 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIDevice3, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
@@ -31,10 +43,13 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::WinRT::Composition::{
     ICompositionDrawingSurfaceInterop, ICompositorInterop,
 };
-use windows_core::{Interface, Result};
+use windows_core::{w, Interface, Result};
 use windows_numerics::Matrix3x2;
 
 use crate::config::Rgba;
+use crate::winver;
+
+type TextFormatKey = (u16, u16, u8, bool, bool);
 
 pub fn to_d2d_color(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -61,8 +76,12 @@ pub struct RenderDevice {
     pub graphics: CompositionGraphicsDevice,
     dxgi_device: IDXGIDevice,
     _d3d_device: ID3D11Device,
-    _d2d_factory: ID2D1Factory1,
+    d2d_factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
+    round_stroke: ID2D1StrokeStyle,
+    dashed_stroke: ID2D1StrokeStyle,
+    text_formats: Rc<RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>>,
+    font_family_is_win11: bool,
 }
 
 impl RenderDevice {
@@ -74,8 +93,31 @@ impl RenderDevice {
         let d2d_factory: ID2D1Factory1 =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device)? };
-        let dwrite: IDWriteFactory =
-            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+
+        let round_props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 4.0,
+            dashStyle: D2D1_DASH_STYLE_SOLID,
+            dashOffset: 0.0,
+        };
+        let round_stroke =
+            unsafe { ID2D1Factory::CreateStrokeStyle(&d2d_factory, &round_props, None)? };
+
+        let dashed_props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 4.0,
+            dashStyle: D2D1_DASH_STYLE_DASH,
+            dashOffset: 0.0,
+        };
+        let dashed_stroke =
+            unsafe { ID2D1Factory::CreateStrokeStyle(&d2d_factory, &dashed_props, None)? };
 
         let interop: ICompositorInterop = compositor.cast()?;
         let graphics = unsafe { interop.CreateGraphicsDevice(&d2d_device)? };
@@ -86,9 +128,93 @@ impl RenderDevice {
             graphics,
             dxgi_device,
             _d3d_device: d3d_device,
-            _d2d_factory: d2d_factory,
+            d2d_factory,
             _d2d_device: d2d_device,
+            round_stroke,
+            dashed_stroke,
+            text_formats: Rc::new(RefCell::new(HashMap::with_capacity(32))),
+            font_family_is_win11: winver::is_win11(),
         })
+    }
+
+    pub fn d2d_factory(&self) -> &ID2D1Factory1 {
+        &self.d2d_factory
+    }
+
+    pub fn round_stroke(&self) -> &ID2D1StrokeStyle {
+        &self.round_stroke
+    }
+
+    pub fn dashed_stroke(&self) -> &ID2D1StrokeStyle {
+        &self.dashed_stroke
+    }
+
+    /// Returns a cached `IDWriteTextFormat` keyed by `(size*10, weight_bucket, align, wrap, mono)`.
+    pub fn get_text_format(
+        &self,
+        size: f32,
+        weight: u16,
+        align: u8,
+        wrap: bool,
+        mono: bool,
+    ) -> Option<IDWriteTextFormat> {
+        let size_key = (size.max(6.0) * 10.0).round() as u16;
+        let w_bucket = match weight {
+            650.. => 600,
+            500..=649 => 500,
+            _ => 400,
+        };
+        let key: TextFormatKey = (size_key, w_bucket, align, wrap, mono);
+        if let Some(cached) = self.text_formats.borrow().get(&key) {
+            return Some(cached.clone());
+        }
+
+        let family = if mono {
+            w!("Consolas")
+        } else if self.font_family_is_win11 {
+            w!("Segoe UI Variable Text")
+        } else {
+            w!("Segoe UI")
+        };
+        let w_enum = match w_bucket {
+            600 => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            500 => DWRITE_FONT_WEIGHT_MEDIUM,
+            _ => DWRITE_FONT_WEIGHT_NORMAL,
+        };
+
+        let fmt: IDWriteTextFormat = unsafe {
+            self.dwrite
+                .CreateTextFormat(
+                    family,
+                    None,
+                    w_enum,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size_key as f32 / 10.0,
+                    w!(""),
+                )
+                .ok()?
+        };
+        unsafe {
+            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+            let _ = fmt.SetTextAlignment(match align {
+                1 => DWRITE_TEXT_ALIGNMENT_CENTER,
+                2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                _ => DWRITE_TEXT_ALIGNMENT_LEADING,
+            });
+            let _ = fmt.SetParagraphAlignment(if mono {
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+            } else {
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+            });
+            let _ = fmt.SetWordWrapping(if wrap {
+                DWRITE_WORD_WRAPPING_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            });
+        }
+        self.text_formats.borrow_mut().insert(key, fmt.clone());
+        Some(fmt)
     }
 
     pub fn create_surface(&self, width_px: f32, height_px: f32) -> Result<CompositionDrawingSurface> {
@@ -120,6 +246,7 @@ impl RenderDevice {
         let scale = (dpi / 96.0).max(1.0);
         unsafe {
             dc.SetDpi(dpi, dpi);
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             dc.SetTransform(&Matrix3x2 {
                 M11: 1.0,
                 M12: 0.0,
@@ -138,11 +265,63 @@ impl RenderDevice {
 
         draw(&dc, &self.dwrite);
 
-        let end_res = unsafe { interop.EndDraw() };
-        if let Err(err) = end_res {
-            return Err(err);
-        }
-        Ok(())
+        unsafe { interop.EndDraw() }
+    }
+
+    /// Uploads a raw premultiplied BGRA pixel buffer directly to a Composition surface at 96 DPI.
+    pub fn upload_bgra_surface(
+        &self,
+        surface: &CompositionDrawingSurface,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+    ) -> Result<()> {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            ID2D1RenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        self.draw_surface(surface, 96.0, |dc, _| {
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let size = D2D_SIZE_U { width, height };
+            let pitch = width * 4;
+            if let Ok(bmp) = unsafe {
+                ID2D1RenderTarget::CreateBitmap(
+                    dc,
+                    size,
+                    Some(bgra.as_ptr() as *const _),
+                    pitch,
+                    &props,
+                )
+            } {
+                let dst = D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: width as f32,
+                    bottom: height as f32,
+                };
+                unsafe {
+                    ID2D1RenderTarget::DrawBitmap(
+                        dc,
+                        &bmp,
+                        Some(&dst),
+                        1.0,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                }
+            }
+        })
     }
 
     /// Hands back temporary GPU/driver memory when the island has been idle.
