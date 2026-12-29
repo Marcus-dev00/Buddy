@@ -1,14 +1,17 @@
 //! Real GPU-accelerated frosted Acrylic blur via `CLSID_D2D1GaussianBlur`
 //! and `Windows.UI.Composition` `CompositionEffectFactory`.
 //!
-//! Pure `CreateHostBackdropBrush()` only gives an unblurred desktop copy; wrapping
-//! it in a Direct2D GaussianBlur effect graph inside `dwm.exe` produces genuine
+//! Pure `CreateHostBackdropBrush()` only gives an unblurred desktop copy (and renders
+//! solid black unless the HWND sets `DWMWA_USE_HOSTBACKDROPBRUSH = 1`); wrapping it
+//! in a Direct2D GaussianBlur effect graph inside `dwm.exe` produces genuine
 //! Windows 11 frosted glass with zero per-frame CPU cost.
 
 use std::cell::RefCell;
 
 use windows::Foundation::{IPropertyValue, PropertyValue};
-use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl};
+use windows::Graphics::Effects::{
+    IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
+};
 use windows::UI::Composition::{
     CompositionBrush, CompositionEffectSourceParameter, Compositor,
 };
@@ -98,30 +101,69 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
     }
 }
 
+/// Strictly attempts to build the `CLSID_D2D1GaussianBlur` Composition effect brush
+/// without swallowing errors.
+pub fn try_create_gaussian_backdrop_brush(
+    compositor: &Compositor,
+    blur_amount: f32,
+) -> Result<CompositionBrush> {
+    let host = compositor.CreateHostBackdropBrush()?;
+    let src: IGraphicsEffectSource =
+        CompositionEffectSourceParameter::Create(h!("Backdrop"))?.cast()?;
+    let effect: IGraphicsEffect = GaussianBlurEffect {
+        name: RefCell::new(HSTRING::from("AcrylicBlur")),
+        blur_amount: blur_amount.clamp(0.0, 64.0),
+        source: src,
+    }
+    .into();
+    let factory = compositor.CreateEffectFactory(&effect)?;
+    let brush = factory.CreateBrush()?;
+    brush.SetSourceParameter(h!("Backdrop"), &host)?;
+    brush.cast()
+}
+
 /// Creates a frosted Gaussian-blurred `HostBackdropBrush` for `Windows.UI.Composition`.
 /// Falls back cleanly to a plain `HostBackdropBrush` if the OS rejects the effect graph.
 pub fn create_frosted_backdrop_brush(
     compositor: &Compositor,
     blur_amount: f32,
 ) -> Result<CompositionBrush> {
-    let host = compositor.CreateHostBackdropBrush()?;
-    let built: Result<CompositionBrush> = (|| {
-        let src: IGraphicsEffectSource =
-            CompositionEffectSourceParameter::Create(h!("Backdrop"))?.cast()?;
-        let effect: IGraphicsEffect = GaussianBlurEffect {
-            name: RefCell::new(HSTRING::from("AcrylicBlur")),
-            blur_amount: blur_amount.clamp(0.0, 64.0),
-            source: src,
-        }
-        .into();
-        let factory = compositor.CreateEffectFactory(&effect)?;
-        let brush = factory.CreateBrush()?;
-        brush.SetSourceParameter(h!("Backdrop"), &host)?;
-        brush.cast()
-    })();
-
-    match built {
+    match try_create_gaussian_backdrop_brush(compositor, blur_amount) {
         Ok(b) => Ok(b),
-        Err(_) => host.cast(),
+        Err(_) => compositor.CreateHostBackdropBrush()?.cast(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DispatcherQueueOptions, RoInitialize,
+        DQTAT_COM_ASTA, DQTYPE_THREAD_CURRENT, RO_INIT_MULTITHREADED,
+    };
+
+    #[test]
+    fn gaussian_blur_effect_factory_builds_on_windows() {
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let opts = DispatcherQueueOptions {
+            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_ASTA,
+        };
+        let dq = unsafe { CreateDispatcherQueueController(opts) };
+        if dq.is_err() {
+            // Skip only if a thread already owns an incompatible dispatcher queue
+            eprintln!("skipping test: CreateDispatcherQueueController failed: {:?}", dq.err());
+            return;
+        }
+        let _dq = dq.unwrap();
+        let compositor = Compositor::new().expect("Compositor::new failed");
+        match try_create_gaussian_backdrop_brush(&compositor, 28.0) {
+            Ok(_) => {}
+            Err(e) => panic!(
+                "CLSID_D2D1GaussianBlur CreateEffectFactory failed with HRESULT 0x{:08X}: {e}",
+                e.code().0 as u32
+            ),
+        }
     }
 }

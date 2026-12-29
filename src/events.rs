@@ -30,6 +30,7 @@ pub enum AppCommand {
     ToggleIdleFace,
     OpenSettings,
     OpenSettingsAi,
+    PreviewConfig(Config),
     ApplyConfig(Config),
     TestAiConnection(AiConfig),
     ExportBackup,

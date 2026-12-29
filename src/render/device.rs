@@ -81,6 +81,7 @@ pub struct RenderDevice {
     round_stroke: ID2D1StrokeStyle,
     dashed_stroke: ID2D1StrokeStyle,
     text_formats: Rc<RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>>,
+    icon_formats: Rc<RefCell<HashMap<u16, IDWriteTextFormat>>>,
     font_family_is_win11: bool,
 }
 
@@ -133,6 +134,7 @@ impl RenderDevice {
             round_stroke,
             dashed_stroke,
             text_formats: Rc::new(RefCell::new(HashMap::with_capacity(32))),
+            icon_formats: Rc::new(RefCell::new(HashMap::with_capacity(16))),
             font_family_is_win11: winver::is_win11(),
         })
     }
@@ -214,6 +216,39 @@ impl RenderDevice {
             });
         }
         self.text_formats.borrow_mut().insert(key, fmt.clone());
+        Some(fmt)
+    }
+
+    /// Returns a cached native icon font (`Segoe Fluent Icons` on Win11, `Segoe MDL2 Assets` on Win10).
+    pub fn get_icon_format(&self, size: f32) -> Option<IDWriteTextFormat> {
+        let size_key = (size.max(8.0) * 10.0).round() as u16;
+        if let Some(cached) = self.icon_formats.borrow().get(&size_key) {
+            return Some(cached.clone());
+        }
+        let family = if self.font_family_is_win11 {
+            w!("Segoe Fluent Icons")
+        } else {
+            w!("Segoe MDL2 Assets")
+        };
+        let fmt: IDWriteTextFormat = unsafe {
+            self.dwrite
+                .CreateTextFormat(
+                    family,
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size_key as f32 / 10.0,
+                    w!(""),
+                )
+                .ok()?
+        };
+        unsafe {
+            let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        self.icon_formats.borrow_mut().insert(size_key, fmt.clone());
         Some(fmt)
     }
 

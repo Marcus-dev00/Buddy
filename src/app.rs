@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, PCWSTR};
 
 use crate::ai::{extract_first_code_block, stream_chat_turn, test_connection, ChatMessage};
-use crate::config::{self, AccentMode, Config, IdleFace, OpenTrigger, Theme};
+use crate::config::{self, AccentMode, Config, IdleFace, OpenTrigger, Rgba, Theme};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
 use crate::i18n;
@@ -37,7 +37,7 @@ use crate::music::{
     MusicSnapshot,
 };
 use crate::osd::{start_osd_watcher, OsdKind};
-use crate::panels::{draw_island, tab_pill_local_rect, IslandRenderData, IslandUiState};
+use crate::panels::{draw_island, tab_pill_canvas_rect, IslandRenderData, IslandUiState};
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
 use crate::presence::{
@@ -115,6 +115,7 @@ pub struct App {
     // M2 services
     music_ctrl: MusicController,
     music: MusicSnapshot,
+    album_color: Option<Rgba>,
     lyrics_key: String,
     lyrics: Vec<LyricLine>,
     lyrics_loading: bool,
@@ -181,7 +182,7 @@ impl App {
         let metrics = primary_monitor_metrics();
         let device = RenderDevice::new()?;
         let mode = IslandMode::Collapsed;
-        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, CANVAS_W);
+        let shape = target_shape(mode, cfg.idle_face, cfg.clock_show_date, false, PanelId::Music, CANVAS_W);
         let mut visual = IslandVisual::attach(
             &device,
             hwnd,
@@ -191,7 +192,7 @@ impl App {
             shape,
             &theme,
         )?;
-        visual.set_eyes_visible(cfg.idle_face == IdleFace::Eyes, shape, metrics.scale());
+        visual.set_eyes_visible(&device, cfg.idle_face == IdleFace::Eyes);
         let tray = TrayIcon::add(hwnd);
         let _ = register_drop_target(hwnd, bus.clone());
 
@@ -242,6 +243,7 @@ impl App {
             settings_win: None,
             music_ctrl,
             music: MusicSnapshot::default(),
+            album_color: None,
             lyrics_key: String::new(),
             lyrics: Vec::new(),
             lyrics_loading: false,
@@ -309,6 +311,7 @@ impl App {
             self.cfg.idle_face,
             self.cfg.clock_show_date,
             self.has_live_media_pill(),
+            self.ui.active_tab,
             CANVAS_W,
         )
     }
@@ -391,8 +394,7 @@ impl App {
         let show = self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Eyes
             && !self.ui.is_sleeping;
-        self.visual
-            .set_eyes_visible(show, self.current_shape(), self.metrics.scale());
+        self.visual.set_eyes_visible(&self.device, show);
     }
 
     pub fn on_timer(&mut self, id: usize) {
@@ -475,8 +477,15 @@ impl App {
         let prev_hover = self.ui.is_hovered;
         self.ui.is_hovered = inside;
 
-        if self.mode == IslandMode::Expanded && !inside && self.ui.hovered_action.is_some() {
+        if self.mode == IslandMode::Expanded
+            && !inside
+            && (self.ui.hovered_action.is_some()
+                || self.ui.hovered_memory_id.is_some()
+                || self.ui.hovered_shelf_idx.is_some())
+        {
             self.ui.hovered_action = None;
+            self.ui.hovered_memory_id = None;
+            self.ui.hovered_shelf_idx = None;
             self.redraw();
         }
 
@@ -494,20 +503,15 @@ impl App {
             {
                 self.ui.hover_dx = dx;
                 self.ui.hover_dy = dy;
-                self.visual.animate_eyes_look(
-                    &self.device,
-                    dx,
-                    dy,
-                    inside,
-                    false,
-                    shape,
-                    scale,
-                    self.cfg.motion,
-                );
+                self.visual
+                    .animate_eyes_look(&self.device, dx, dy, inside, scale, self.cfg.motion);
             }
         }
 
-        if self.cfg.open_trigger == OpenTrigger::Hover && self.active_slider.is_none() {
+        if self.cfg.open_trigger == OpenTrigger::Hover
+            && self.active_slider.is_none()
+            && self.settings_win.is_none()
+        {
             if matches!(self.mode, IslandMode::Collapsed | IslandMode::Slim | IslandMode::Osd) {
                 if inside {
                     self.hover_open_ticks = self.hover_open_ticks.saturating_add(1);
@@ -633,7 +637,7 @@ impl App {
         self.sync_eyes_visibility();
         let shape = self.current_shape();
         let scale = self.metrics.scale();
-        let pill_r = tab_pill_local_rect(self.active_tab_index());
+        let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
         let _ = self.visual.set_tab_pill(
             &self.device,
             next == IslandMode::Expanded,
@@ -647,6 +651,7 @@ impl App {
             &self.device,
             shape,
             next,
+            &self.theme,
             scale,
             self.cfg.motion,
             animate,
@@ -668,12 +673,8 @@ impl App {
         self.ui.active_osd = Some(kind);
         self.set_mode(IslandMode::Osd, true);
         if should_shake {
-            self.visual.trigger_shake(
-                &self.device,
-                self.current_shape(),
-                self.metrics.scale(),
-                self.cfg.motion,
-            );
+            self.visual
+                .trigger_shake(&self.device, self.metrics.scale(), self.cfg.motion);
         }
         unsafe {
             let _ = SetTimer(Some(self.hwnd), TIMER_OSD, OSD_DURATION_MS, None);
@@ -740,8 +741,31 @@ impl App {
                 .rev()
                 .find(|h| h.rect.contains(x, y))
                 .map(|h| h.action);
-            if new_hover != self.ui.hovered_action {
+            let new_mem_hov = if self.ui.active_tab == PanelId::Memory {
+                self.ui
+                    .memory_row_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(id, _)| *id)
+            } else {
+                None
+            };
+            let new_shelf_hov = if self.ui.active_tab == PanelId::Shelf {
+                self.ui
+                    .shelf_tile_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(idx, _)| *idx)
+            } else {
+                None
+            };
+            if new_hover != self.ui.hovered_action
+                || new_mem_hov != self.ui.hovered_memory_id
+                || new_shelf_hov != self.ui.hovered_shelf_idx
+            {
                 self.ui.hovered_action = new_hover;
+                self.ui.hovered_memory_id = new_mem_hov;
+                self.ui.hovered_shelf_idx = new_shelf_hov;
                 self.redraw();
             }
         }
@@ -837,7 +861,10 @@ impl App {
                 }
                 self.ui.active_tab = tab;
                 self.ui.hovered_action = None;
-                let pill_r = tab_pill_local_rect(self.active_tab_index());
+                self.ui.hovered_memory_id = None;
+                self.ui.hovered_shelf_idx = None;
+                let shape = self.current_shape();
+                let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
                 let _ = self.visual.set_tab_pill(
                     &self.device,
                     self.mode == IslandMode::Expanded,
@@ -853,6 +880,18 @@ impl App {
                 }
                 self.sync_ambient_timer();
                 self.redraw();
+                let _ = self.visual.animate_to_shape(
+                    &self.device,
+                    shape,
+                    self.mode,
+                    &self.theme,
+                    self.metrics.scale(),
+                    self.cfg.motion,
+                    true,
+                    false,
+                    false,
+                    false,
+                );
             }
             Action::FocusAiInput => {
                 self.ui.ai_input.focused = true;
@@ -1176,7 +1215,8 @@ impl App {
                         }
                     });
                     self.ui.active_tab = PanelId::Ai;
-                    let pill_r = tab_pill_local_rect(self.active_tab_index());
+                    let shape = self.current_shape();
+                    let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
                     let _ = self.visual.set_tab_pill(
                         &self.device,
                         self.mode == IslandMode::Expanded,
@@ -1184,6 +1224,18 @@ impl App {
                         self.metrics.scale(),
                         self.cfg.motion,
                         true,
+                    );
+                    let _ = self.visual.animate_to_shape(
+                        &self.device,
+                        shape,
+                        self.mode,
+                        &self.theme,
+                        self.metrics.scale(),
+                        self.cfg.motion,
+                        true,
+                        false,
+                        false,
+                        false,
                     );
                     self.redraw();
                 }
@@ -1376,9 +1428,18 @@ impl App {
                         self.lyrics_key = new_key;
                         self.lyrics.clear();
                         self.lyrics_loading = false;
+                        self.album_color = self.music.cover.as_ref().map(|c| {
+                            let (r, g, b) = winver::pick_accent_from_bgra(&c.bgra);
+                            Rgba::rgba8(r, g, b, 1.0)
+                        });
                         if self.cfg.synced_lyrics && self.music.has_track() {
                             self.trigger_lyrics_fetch();
                         }
+                    } else if self.album_color.is_none() {
+                        self.album_color = self.music.cover.as_ref().map(|c| {
+                            let (r, g, b) = winver::pick_accent_from_bgra(&c.bgra);
+                            Rgba::rgba8(r, g, b, 1.0)
+                        });
                     }
                     self.sync_rhythm_flag();
                     self.sync_lyrics_timer();
@@ -1389,6 +1450,7 @@ impl App {
                             &self.device,
                             shape,
                             self.mode,
+                            &self.theme,
                             self.metrics.scale(),
                             self.cfg.motion,
                             true,
@@ -1467,7 +1529,8 @@ impl App {
                 }
                 AppEvent::DragHoverStart => {
                     self.ui.active_tab = PanelId::Shelf;
-                    let pill_r = tab_pill_local_rect(self.active_tab_index());
+                    let shape = self.current_shape();
+                    let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
                     if self.mode != IslandMode::Expanded {
                         self.set_mode(IslandMode::Expanded, true);
                     } else {
@@ -1478,6 +1541,18 @@ impl App {
                             self.metrics.scale(),
                             self.cfg.motion,
                             true,
+                        );
+                        let _ = self.visual.animate_to_shape(
+                            &self.device,
+                            shape,
+                            self.mode,
+                            &self.theme,
+                            self.metrics.scale(),
+                            self.cfg.motion,
+                            true,
+                            false,
+                            false,
+                            false,
                         );
                         self.redraw();
                     }
@@ -1645,6 +1720,7 @@ impl App {
             AppCommand::ToggleIdleFace => self.handle_action(Action::ToggleIdleFace, 0.0, 0.0),
             AppCommand::OpenSettings => self.open_settings(SettingsTab::General),
             AppCommand::OpenSettingsAi => self.open_settings(SettingsTab::Ai),
+            AppCommand::PreviewConfig(next) => self.preview_config(next),
             AppCommand::ApplyConfig(next) => self.apply_config(next),
             AppCommand::TestAiConnection(ai_cfg) => {
                 let bus = self.bus.clone();
@@ -1660,6 +1736,13 @@ impl App {
             AppCommand::CloseQuickLook => self.quicklook = None,
             AppCommand::Quit => unsafe { PostQuitMessage(0) },
         }
+    }
+
+    /// Live in-memory preview during opacity slider drag (zero disk writes!).
+    fn preview_config(&mut self, next: Config) {
+        self.cfg = next.clamped();
+        self.refresh_theme();
+        self.redraw();
     }
 
     fn apply_config(&mut self, next: Config) {
@@ -1697,6 +1780,7 @@ impl App {
                 &self.device,
                 new_shape,
                 self.mode,
+                &self.theme,
                 self.metrics.scale(),
                 self.cfg.motion,
                 true,
@@ -1714,12 +1798,13 @@ impl App {
 
     fn refresh_theme(&mut self) {
         self.theme = Theme::resolve(&self.cfg, winver::blur_behind(), self.accent_rgb);
-        let _ = self.visual.apply_theme(&self.device, &self.theme);
+        let _ = self.visual.apply_theme(&self.device, &self.theme, self.mode);
     }
 
     fn open_settings(&mut self, tab: SettingsTab) {
-        if self.mode == IslandMode::Expanded {
-            self.set_mode(IslandMode::Collapsed, true);
+        // Keep the island expanded so opacity/backdrop changes preview live!
+        if self.mode != IslandMode::Expanded {
+            self.set_mode(IslandMode::Expanded, true);
         }
         if let Some(sw) = &mut self.settings_win {
             sw.switch_tab(tab);
@@ -2037,6 +2122,7 @@ impl App {
         let data = IslandRenderData {
             music: &self.music,
             music_pos_ms,
+            album_color: self.album_color,
             lyrics: &self.lyrics,
             lyrics_loading: self.lyrics_loading,
             controls: &self.controls,
@@ -2083,7 +2169,7 @@ impl Drop for App {
 
 fn resolve_accent(cfg: &Config) -> (u8, u8, u8) {
     match cfg.accent_mode {
-        AccentMode::Cyan => (56, 189, 248),
+        AccentMode::Cyan => (245, 245, 247),
         AccentMode::Windows => winver::windows_accent_rgb(),
         AccentMode::Wallpaper => {
             winver::wallpaper_accent_rgb().unwrap_or_else(winver::windows_accent_rgb)

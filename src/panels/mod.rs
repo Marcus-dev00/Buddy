@@ -1,8 +1,5 @@
-//! Dynamic Island renderer orchestrating Collapsed dual faces, OSD popups, and the 5 tabs.
-//!
-//! Shell rounded borders, floating shadows, Buddy Eyes (awake), and the gliding
-//! active tab highlight pill are rendered by GPU-native `Windows.UI.Composition`
-//! visuals (`src/render/island.rs`) at 180Hz with zero per-frame D2D redraws.
+//! Apple/macOS Dynamic Island renderer orchestrating the pitch-black collapsed notch,
+//! OSD popups, frameless monochrome top bar, and 5 adaptive-height borderless panels.
 
 mod ai;
 mod controls;
@@ -28,28 +25,29 @@ use crate::ui::{icons, Action, Painter, PanelId, ScrollView, TextAlign, TextFiel
 pub use controls::ControlsHitRects;
 pub use music::MusicHitRects;
 
-const HEADER_PAD: f32 = 16.0;
-const HEADER_TOP: f32 = 14.0;
-const HEADER_H: f32 = 34.0;
-const TAB_BAR_W: f32 = 362.0;
+const HEADER_PAD_X: f32 = 18.0;
+const HEADER_TOP: f32 = 8.0;
+const HEADER_H: f32 = 28.0;
+const TAB_W: f32 = 54.0;
+const TAB_GAP: f32 = 2.0;
 
-/// Returns the active tab highlight pill rectangle in **shell-local DIP coordinates**
-/// (shared verbatim between D2D label hitboxes and GPU `IslandVisual::set_tab_pill`).
-pub fn tab_pill_local_rect(tab_idx: usize) -> RectF {
-    let count = PanelId::ALL.len() as f32;
-    let seg_w = TAB_BAR_W / count;
-    let idx = (tab_idx.min(PanelId::ALL.len() - 1)) as f32;
+/// Returns the active tab highlight pill rectangle in **canvas DIP coordinates**
+/// (shared verbatim between D2D text hitboxes and GPU `IslandVisual::set_tab_pill`).
+pub fn tab_pill_canvas_rect(expanded_shape: IslandShape, tab_idx: usize) -> RectF {
+    let idx = tab_idx.min(PanelId::ALL.len() - 1) as f32;
     RectF::new(
-        HEADER_PAD + idx * seg_w + 3.0,
-        HEADER_TOP + 3.0,
-        seg_w - 6.0,
-        HEADER_H - 6.0,
+        expanded_shape.rect.x + HEADER_PAD_X + idx * (TAB_W + TAB_GAP),
+        expanded_shape.rect.y + HEADER_TOP + 2.0,
+        TAB_W,
+        HEADER_H - 4.0,
     )
 }
 
 pub struct IslandUiState {
     pub active_tab: PanelId,
     pub hovered_action: Option<Action>,
+    pub hovered_memory_id: Option<i64>,
+    pub hovered_shelf_idx: Option<usize>,
     pub ai_input: TextField,
     pub ai_scroll: ScrollView,
     pub ai_pilot_mode: bool,
@@ -66,6 +64,8 @@ pub struct IslandUiState {
     pub active_osd: Option<OsdKind>,
     pub music_rects: MusicHitRects,
     pub controls_rects: ControlsHitRects,
+    pub memory_row_rects: Vec<(i64, RectF)>,
+    pub shelf_tile_rects: Vec<(usize, RectF)>,
 }
 
 impl Default for IslandUiState {
@@ -73,6 +73,8 @@ impl Default for IslandUiState {
         Self {
             active_tab: PanelId::Music,
             hovered_action: None,
+            hovered_memory_id: None,
+            hovered_shelf_idx: None,
             ai_input: TextField::default(),
             ai_scroll: ScrollView::default(),
             ai_pilot_mode: false,
@@ -89,6 +91,8 @@ impl Default for IslandUiState {
             active_osd: None,
             music_rects: MusicHitRects::default(),
             controls_rects: ControlsHitRects::default(),
+            memory_row_rects: Vec::new(),
+            shelf_tile_rects: Vec::new(),
         }
     }
 }
@@ -96,6 +100,7 @@ impl Default for IslandUiState {
 pub struct IslandRenderData<'a> {
     pub music: &'a MusicSnapshot,
     pub music_pos_ms: u64,
+    pub album_color: Option<Rgba>,
     pub lyrics: &'a [LyricLine],
     pub lyrics_loading: bool,
     pub controls: &'a ControlsSnapshot,
@@ -118,11 +123,13 @@ pub fn draw_island(
     ui: &mut IslandUiState,
     data: &IslandRenderData<'_>,
 ) {
+    ui.memory_row_rects.clear();
+    ui.shelf_tile_rects.clear();
     let r = shape.rect;
     match mode {
         IslandMode::Hidden => {}
         IslandMode::Slim => {
-            p.fill_round_rect(r, shape.radius, Rgba::rgba8(255, 255, 255, 0.38));
+            p.fill_round_rect(r, shape.radius, Rgba::rgba8(245, 245, 247, 0.28));
             p.hit(
                 RectF::new(r.x - 16.0, 0.0, r.w + 32.0, 22.0),
                 Action::OpenIsland,
@@ -142,7 +149,7 @@ pub fn draw_island(
             p.hit(r, Action::OpenIsland);
         }
         IslandMode::Expanded => {
-            draw_expanded(p, r, cfg, theme, ui, data);
+            draw_expanded(p, shape, cfg, theme, ui, data);
         }
     }
 }
@@ -150,115 +157,104 @@ pub fn draw_island(
 fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &OsdKind) {
     let s = i18n::strings(cfg.language);
     let cy = r.y + r.h * 0.5;
+    let white = Rgba::rgba8(245, 245, 247, 0.96);
     match osd {
         OsdKind::Volume { percent, muted } => {
-            icons::volume(
-                p,
-                r.x + 22.0,
-                cy,
-                16.0,
-                *muted,
-                *percent as f32 / 100.0,
-                if *muted {
-                    theme.text_muted
-                } else {
-                    theme.accent
-                },
+            p.fluent_icon(
+                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                if *muted { icons::MUTE } else { icons::VOLUME },
+                14.5,
+                if *muted { theme.text_muted } else { white },
             );
             let label = if *muted {
                 s.osd_muted.to_string()
             } else {
                 format!("{percent}%")
             };
-            let bar = RectF::new(r.x + 42.0, cy - 3.0, r.w - 100.0, 6.0);
+            let bar = RectF::new(r.x + 42.0, cy - 2.5, r.w - 98.0, 5.0);
             p.progress_bar(
                 bar,
                 if *muted { 0.0 } else { *percent as f32 / 100.0 },
                 Rgba::rgba8(255, 255, 255, 0.16),
-                if *muted { theme.text_muted } else { theme.accent },
+                if *muted { theme.text_muted } else { white },
                 false,
             );
             p.text(
-                RectF::new(r.x + r.w - 52.0, r.y, 38.0, r.h),
+                RectF::new(r.x + r.w - 50.0, r.y, 36.0, r.h),
                 &label,
-                12.0,
+                11.5,
                 600,
-                if *muted {
-                    theme.text_secondary
-                } else {
-                    theme.text_primary
-                },
+                if *muted { theme.text_secondary } else { white },
                 TextAlign::Right,
             );
         }
         OsdKind::Brightness { percent } => {
-            icons::sun(p, r.x + 22.0, cy, 16.0, Rgba::rgba8(251, 191, 36, 0.96));
-            let bar = RectF::new(r.x + 42.0, cy - 3.0, r.w - 100.0, 6.0);
+            let warm = Rgba::rgba8(255, 244, 214, 0.96);
+            p.fluent_icon(
+                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                icons::BRIGHTNESS,
+                14.5,
+                warm,
+            );
+            let bar = RectF::new(r.x + 42.0, cy - 2.5, r.w - 98.0, 5.0);
             p.progress_bar(
                 bar,
                 *percent as f32 / 100.0,
                 Rgba::rgba8(255, 255, 255, 0.16),
-                Rgba::rgba8(251, 191, 36, 0.96),
+                warm,
                 false,
             );
             p.text(
-                RectF::new(r.x + r.w - 52.0, r.y, 38.0, r.h),
+                RectF::new(r.x + r.w - 50.0, r.y, 36.0, r.h),
                 &format!("{percent}%"),
-                12.0,
+                11.5,
                 600,
-                theme.text_primary,
+                white,
                 TextAlign::Right,
             );
         }
         OsdKind::Mic { muted } => {
-            icons::bell_off(
-                p,
-                r.x + 22.0,
-                cy,
-                15.0,
+            p.fluent_icon(
+                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                icons::MIC_OFF,
+                14.0,
                 if *muted {
-                    Rgba::rgba8(244, 63, 94, 0.95)
+                    Rgba::rgba8(251, 113, 133, 0.96)
                 } else {
-                    theme.accent
+                    white
                 },
             );
             p.text(
-                RectF::new(r.x + 40.0, r.y, r.w - 56.0, r.h),
+                RectF::new(r.x + 40.0, r.y, r.w - 54.0, r.h),
                 if *muted { s.osd_mic_muted } else { s.osd_mic_on },
-                12.5,
-                600,
-                theme.text_primary,
+                12.0,
+                550,
+                white,
                 TextAlign::Left,
             );
         }
         OsdKind::CapsLock { on } => {
-            icons::bolt(
-                p,
-                r.x + 22.0,
-                cy,
-                15.0,
-                if *on { theme.accent } else { theme.text_muted },
+            p.fluent_icon(
+                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                icons::KEEP_AWAKE,
+                13.5,
+                if *on { white } else { theme.text_muted },
             );
             p.text(
-                RectF::new(r.x + 40.0, r.y, r.w - 56.0, r.h),
+                RectF::new(r.x + 40.0, r.y, r.w - 54.0, r.h),
                 if *on { s.osd_caps_on } else { s.osd_caps_off },
-                12.5,
-                600,
-                theme.text_primary,
+                12.0,
+                550,
+                white,
                 TextAlign::Left,
             );
         }
         OsdKind::Bluetooth { name, connected } => {
-            icons::bluetooth(
-                p,
-                r.x + 22.0,
-                cy,
-                15.0,
-                if *connected {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                },
+            p.fluent_icon(
+                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                icons::BLUETOOTH,
+                14.0,
+                if *connected { white } else { theme.text_muted },
             );
             let txt = format!(
                 "{name} · {}",
@@ -269,36 +265,41 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
                 }
             );
             p.text(
-                RectF::new(r.x + 40.0, r.y, r.w - 56.0, r.h),
+                RectF::new(r.x + 40.0, r.y, r.w - 54.0, r.h),
                 &txt,
                 12.0,
                 550,
-                theme.text_primary,
+                white,
                 TextAlign::Left,
             );
         }
         OsdKind::Toast { title, subtitle } => {
-            icons::sparkle_ai(p, r.x + 22.0, cy, 14.0, theme.accent);
+            p.fluent_icon(
+                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                icons::SPARKLE,
+                13.5,
+                white,
+            );
             if subtitle.is_empty() {
                 p.text(
                     RectF::new(r.x + 38.0, r.y, r.w - 52.0, r.h),
                     title,
                     12.0,
-                    600,
-                    theme.text_primary,
+                    550,
+                    white,
                     TextAlign::Left,
                 );
             } else {
                 p.text(
-                    RectF::new(r.x + 38.0, r.y + 4.0, r.w - 52.0, 18.0),
+                    RectF::new(r.x + 38.0, r.y + 4.0, r.w - 52.0, 17.0),
                     title,
                     11.5,
                     600,
-                    theme.text_primary,
+                    white,
                     TextAlign::Left,
                 );
                 p.text(
-                    RectF::new(r.x + 38.0, r.y + 21.0, r.w - 52.0, 16.0),
+                    RectF::new(r.x + 38.0, r.y + 20.0, r.w - 52.0, 16.0),
                     subtitle,
                     10.5,
                     450,
@@ -314,264 +315,224 @@ fn draw_tool_pill(
     p: &mut Painter,
     r: RectF,
     cfg: &Config,
-    theme: &Theme,
+    _theme: &Theme,
     ui: &IslandUiState,
     data: &IslandRenderData<'_>,
 ) {
     let now = Local::now();
     let cy = r.y + r.h * 0.5;
+    let pure_white = Rgba::rgba8(245, 245, 247, 0.92);
 
     if cfg.closed_lyrics && data.music.playing && data.music.has_track() {
-        // Left: 20×20 rounded album cover (or accent note circle)
-        let cov = RectF::new(r.x + 8.0, cy - 10.0, 20.0, 20.0);
+        let wave_col = data.album_color.unwrap_or(pure_white);
+        // Left: 20×20 rounded album cover
+        let cov = RectF::new(r.x + 9.0, cy - 10.0, 20.0, 20.0);
         if let Some(bm) = &data.music.cover {
-            p.draw_rounded_bgra_bitmap(cov, 6.0, bm.width, bm.height, &bm.bgra);
+            p.draw_rounded_bgra_bitmap(cov, 5.5, bm.width, bm.height, &bm.bgra);
         } else {
-            p.fill_round_rect(cov, 6.0, theme.accent_soft);
-            icons::music_note(p, cov.x + 10.0, cov.y + 10.0, 11.0, theme.accent);
+            p.fill_round_rect(cov, 5.5, Rgba::rgba8(255, 255, 255, 0.12));
+            p.fluent_icon(cov, icons::MUSIC, 10.5, pure_white);
         }
 
-        // Animated 4-bar equalizer
+        // Right: album-tinted thin 4-bar waveform
         p.equalizer_bars(
-            RectF::new(r.x + 34.0, cy - 6.0, 15.0, 12.0),
+            RectF::new(r.x + r.w - 25.0, cy - 5.5, 14.0, 11.0),
             ui.ambient_phase,
             0.55 + ui.rhythm_level * 0.45,
-            theme.accent,
+            wave_col,
         );
 
         let lyric = active_lyric_index(data.lyrics, data.music_pos_ms)
             .and_then(|i| data.lyrics.get(i))
             .map(|l| l.text.as_str());
         let main_txt = lyric.unwrap_or(data.music.title.as_str());
-        let text_r = RectF::new(r.x + 55.0, r.y, r.w - 109.0, r.h);
+        let text_r = RectF::new(r.x + 36.0, r.y, r.w - 68.0, r.h);
         p.push_clip(text_r);
-        p.text(
-            text_r,
-            main_txt,
-            11.5,
-            550,
-            theme.text_primary,
-            TextAlign::Left,
-        );
+        p.text(text_r, main_txt, 11.5, 500, pure_white, TextAlign::Center);
         p.pop_clip();
-
-        p.text(
-            RectF::new(r.x + r.w - 50.0, r.y, 38.0, r.h),
-            &now.format("%H:%M").to_string(),
-            11.5,
-            600,
-            theme.text_secondary,
-            TextAlign::Right,
-        );
         return;
     }
 
-    // Idle clock pill — minimal, balanced, calm
-    p.fill_ellipse(r.x + 16.0, cy, 3.5, 3.5, theme.accent);
+    // Ultra-clean pitch-black hardware notch clock — zero stray cyan dots!
     let time_text = if cfg.clock_show_date {
-        now.format("%m/%d · %H:%M").to_string()
+        now.format("%m/%d  %H:%M").to_string()
     } else {
         now.format("%H:%M").to_string()
     };
-    let right_pad = if data.pilot_status.is_watching() { 26.0 } else { 14.0 };
+    let right_pad = if data.pilot_status.is_watching() { 20.0 } else { 0.0 };
     p.text(
-        RectF::new(r.x + 24.0, r.y, r.w - 24.0 - right_pad, r.h),
+        RectF::new(r.x + 6.0, r.y, r.w - 12.0 - right_pad, r.h),
         &time_text,
-        13.5,
-        600,
-        theme.text_primary,
+        13.0,
+        550,
+        pure_white,
         TextAlign::Center,
     );
     if data.pilot_status.is_watching() {
-        let pulse = (ui.ambient_phase * 3.4).sin() * 0.5 + 0.5;
+        let pulse = (ui.ambient_phase * 3.2).sin() * 0.5 + 0.5;
         let em = Rgba::rgba8(52, 211, 153, 1.0);
         p.fill_ellipse(
-            r.x + r.w - 15.0,
+            r.x + r.w - 14.0,
             cy,
-            4.2 + pulse * 2.8,
-            4.2 + pulse * 2.8,
-            em.with_alpha(0.32 * (1.0 - pulse * 0.55)),
+            4.0 + pulse * 2.5,
+            4.0 + pulse * 2.5,
+            em.with_alpha(0.28 * (1.0 - pulse * 0.55)),
         );
-        p.fill_ellipse(r.x + r.w - 15.0, cy, 3.0, 3.0, em);
+        p.fill_ellipse(r.x + r.w - 14.0, cy, 2.8, 2.8, em);
     }
 }
 
 fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiState) {
-    // When awake, GPU-native `IslandVisual` renders Buddy's smooth Gaussian-glow
-    // SDF capsule eyes at 180Hz with zero Direct2D redraws!
+    // When awake, pure luminous white SDF capsule eyes are rendered at 180Hz on GPU
+    // inside `IslandVisual` with native spring velocity tracking.
     if !ui.is_sleeping {
         return;
     }
 
     let cx = r.x + r.w * 0.5;
     let cy = r.y + r.h * 0.5;
-    p.sleep_eye_arc(cx - 13.0, cy - 0.5, 11.0, theme.text_secondary);
-    p.sleep_eye_arc(cx + 13.0, cy - 0.5, 11.0, theme.text_secondary);
+    p.sleep_eye_arc(cx - 12.5, cy - 0.5, 10.5, Rgba::rgba8(235, 235, 245, 0.72));
+    p.sleep_eye_arc(cx + 12.5, cy - 0.5, 10.5, Rgba::rgba8(235, 235, 245, 0.72));
 
     let z1_t = (ui.ambient_phase * 0.85) % 1.0;
     let z2_t = ((ui.ambient_phase * 0.85) + 0.5) % 1.0;
-    let z1_a = (1.0 - (z1_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.85;
-    let z2_a = (1.0 - (z2_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.85;
+    let z1_a = (1.0 - (z1_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.65;
+    let z2_a = (1.0 - (z2_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.65;
     p.text(
         RectF::new(
-            cx + 22.0 + (z1_t * 4.5).sin() * 2.0,
-            r.y + 10.0 - z1_t * 8.0,
+            cx + 22.0 + (z1_t * 4.2).sin() * 1.8,
+            r.y + 9.0 - z1_t * 7.5,
             12.0,
             12.0,
         ),
         "z",
         8.5,
-        550,
-        theme.accent.with_alpha(z1_a),
+        500,
+        theme.text_secondary.with_alpha(z1_a),
         TextAlign::Left,
     );
     p.text(
         RectF::new(
-            cx + 29.0 + (z2_t * 4.5).cos() * 2.0,
-            r.y + 8.0 - z2_t * 9.0,
+            cx + 28.0 + (z2_t * 4.2).cos() * 1.8,
+            r.y + 7.0 - z2_t * 8.5,
             14.0,
             14.0,
         ),
         "Z",
         10.0,
-        600,
-        theme.accent.with_alpha(z2_a),
+        550,
+        theme.text_secondary.with_alpha(z2_a),
         TextAlign::Left,
     );
 }
 
 fn draw_expanded(
     p: &mut Painter,
-    r: RectF,
+    shape: IslandShape,
     cfg: &Config,
     theme: &Theme,
     ui: &mut IslandUiState,
     data: &IslandRenderData<'_>,
 ) {
     let s = i18n::strings(cfg.language);
-    let header_y = r.y + HEADER_TOP;
+    let r = shape.rect;
 
-    // Recessed segmented tab bar (active pill itself is rendered by GPU `IslandVisual`!)
-    let tab_bar = RectF::new(r.x + HEADER_PAD, header_y, TAB_BAR_W, HEADER_H);
-    p.fill_round_rect(tab_bar, HEADER_H * 0.5, Rgba::rgba8(255, 255, 255, 0.055));
-    p.stroke_round_rect(tab_bar, HEADER_H * 0.5, 1.0, Rgba::rgba8(255, 255, 255, 0.07));
-
-    let seg_w = TAB_BAR_W / (PanelId::ALL.len() as f32);
+    // Frameless 28px top bar — ZERO bordered pill cage, ZERO horizontal divider!
     for (idx, tab) in PanelId::ALL.iter().enumerate() {
-        let tx = tab_bar.x + idx as f32 * seg_w;
-        let tr = RectF::new(tx + 3.0, header_y + 3.0, seg_w - 6.0, HEADER_H - 6.0);
+        let tr = tab_pill_canvas_rect(shape, idx);
         let active = ui.active_tab == *tab;
         let act = Action::SwitchTab(*tab);
         let hov = p.is_hovered(act);
         if hov && !active {
-            p.fill_round_rect(tr, tr.h * 0.5, Rgba::rgba8(255, 255, 255, 0.05));
+            p.fill_round_rect(tr, tr.h * 0.5, Rgba::rgba8(255, 255, 255, 0.06));
         }
         p.text(
             tr,
             tab.label(s),
             12.0,
-            if active { 600 } else { 450 },
+            if active { 600 } else { 500 },
             if active {
                 theme.text_primary
             } else if hov {
-                theme.text_primary.with_alpha(0.88)
+                Rgba::rgba8(245, 245, 247, 0.80)
             } else {
-                theme.text_secondary
+                Rgba::rgba8(235, 235, 245, 0.44)
             },
             TextAlign::Center,
         );
         p.hit(tr, act);
     }
 
-    // 3 sleek 30×30 vector icon buttons on right
-    let btn_y = header_y + 2.0;
-    let btn_sz = 30.0;
-    let close_r = RectF::new(r.x + r.w - HEADER_PAD - btn_sz, btn_y, btn_sz, btn_sz);
-    let set_r = RectF::new(close_r.x - 6.0 - btn_sz, btn_y, btn_sz, btn_sz);
-    let face_r = RectF::new(set_r.x - 6.0 - btn_sz, btn_y, btn_sz, btn_sz);
+    // 3 borderless ghost Fluent icon buttons on right (subtle hover circle ONLY)
+    let by = r.y + HEADER_TOP + 1.0;
+    let bsz = 26.0;
+    let close_r = RectF::new(r.x + r.w - HEADER_PAD_X - bsz, by, bsz, bsz);
+    let set_r = RectF::new(close_r.x - 4.0 - bsz, by, bsz, bsz);
+    let face_r = RectF::new(set_r.x - 4.0 - bsz, by, bsz, bsz);
+
+    let transparent = Rgba::rgba8(0, 0, 0, 0.0);
+    let ghost_hov = Rgba::rgba8(255, 255, 255, 0.11);
 
     let face_is_eyes = cfg.idle_face == IdleFace::Eyes;
     p.icon_button(
         face_r,
-        10.0,
-        if face_is_eyes { theme.accent_soft } else { theme.card },
-        theme.card_hover,
-        Some(if face_is_eyes {
-            theme.accent.with_alpha(0.38)
-        } else {
-            theme.border
-        }),
+        13.0,
+        transparent,
+        ghost_hov,
+        None,
         Action::ToggleIdleFace,
         |p, br, hov| {
-            let fg = if face_is_eyes {
-                theme.accent
-            } else if hov {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            };
-            if face_is_eyes {
-                icons::eyes(p, br.x + 15.0, br.y + 15.0, 15.0, fg);
-            } else {
-                icons::clock(p, br.x + 15.0, br.y + 15.0, 15.0, fg);
-            }
-        },
-    );
-
-    p.icon_button(
-        set_r,
-        10.0,
-        theme.card,
-        theme.card_hover,
-        Some(theme.border),
-        Action::OpenSettings,
-        |p, br, hov| {
-            icons::settings_gear(
-                p,
-                br.x + 15.0,
-                br.y + 15.0,
-                15.0,
-                if hov { theme.text_primary } else { theme.text_secondary },
-            );
-        },
-    );
-
-    p.icon_button(
-        close_r,
-        10.0,
-        theme.card,
-        Rgba::rgba8(244, 63, 94, 0.22),
-        Some(theme.border),
-        Action::CollapseIsland,
-        |p, br, hov| {
-            icons::close_x(
-                p,
-                br.x + 15.0,
-                br.y + 15.0,
-                14.0,
-                if hov {
-                    Rgba::rgba8(254, 205, 211, 1.0)
+            p.fluent_icon(
+                br,
+                if face_is_eyes { icons::EYES } else { icons::CLOCK },
+                12.5,
+                if hov || face_is_eyes {
+                    theme.text_primary
                 } else {
-                    theme.text_secondary
+                    theme.text_muted
                 },
             );
         },
     );
-
-    p.line(
-        r.x + HEADER_PAD,
-        header_y + HEADER_H + 10.0,
-        r.x + r.w - HEADER_PAD,
-        header_y + HEADER_H + 10.0,
-        1.0,
-        Rgba::rgba8(255, 255, 255, 0.06),
+    p.icon_button(
+        set_r,
+        13.0,
+        transparent,
+        ghost_hov,
+        None,
+        Action::OpenSettings,
+        |p, br, hov| {
+            p.fluent_icon(
+                br,
+                icons::SETTINGS,
+                12.5,
+                if hov { theme.text_primary } else { theme.text_muted },
+            );
+        },
+    );
+    p.icon_button(
+        close_r,
+        13.0,
+        transparent,
+        ghost_hov,
+        None,
+        Action::CollapseIsland,
+        |p, br, hov| {
+            p.fluent_icon(
+                br,
+                icons::CLOSE,
+                11.0,
+                if hov { theme.text_primary } else { theme.text_muted },
+            );
+        },
     );
 
+    let content_top = r.y + HEADER_TOP + HEADER_H + 8.0;
     let content = RectF::new(
-        r.x + HEADER_PAD,
-        header_y + HEADER_H + 20.0,
-        r.w - HEADER_PAD * 2.0,
-        r.h - (HEADER_TOP + HEADER_H + 34.0),
+        r.x + HEADER_PAD_X,
+        content_top,
+        r.w - HEADER_PAD_X * 2.0,
+        (r.y + r.h - 14.0 - content_top).max(40.0),
     );
 
     p.push_clip(content);
@@ -584,6 +545,7 @@ fn draw_expanded(
                 theme,
                 data.music,
                 data.music_pos_ms,
+                data.album_color,
                 data.lyrics,
                 data.lyrics_loading,
                 ui.ambient_phase,
@@ -591,7 +553,7 @@ fn draw_expanded(
             );
         }
         PanelId::Ai => {
-            ui.ai_scroll.view_h = (content.h - 110.0).max(40.0);
+            ui.ai_scroll.view_h = (content.h - 100.0).max(40.0);
             let total_h = ai::draw_ai_panel(
                 p,
                 content,
@@ -622,21 +584,25 @@ fn draw_expanded(
                 data.memory_items,
                 data.memory_thumbs,
                 ui.memory_scroll.offset,
+                ui.hovered_memory_id,
+                &mut ui.memory_row_rects,
             );
             ui.memory_scroll.content_h = total_h;
             ui.memory_scroll.offset = ui.memory_scroll.offset.min(ui.memory_scroll.max_offset());
         }
         PanelId::Shelf => {
-            ui.shelf_scroll.view_h = (content.h - 54.0).max(0.0);
-            let total_h = shelf::draw_shelf_panel(
+            let total_w = shelf::draw_shelf_panel(
                 p,
                 content,
                 cfg,
                 theme,
                 data.shelf_items,
                 ui.shelf_scroll.offset,
+                ui.hovered_shelf_idx,
+                &mut ui.shelf_tile_rects,
             );
-            ui.shelf_scroll.content_h = total_h;
+            ui.shelf_scroll.view_h = content.w;
+            ui.shelf_scroll.content_h = total_w;
             ui.shelf_scroll.offset = ui.shelf_scroll.offset.min(ui.shelf_scroll.max_offset());
         }
         PanelId::Controls => {

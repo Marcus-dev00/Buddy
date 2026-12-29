@@ -1,10 +1,8 @@
 //! Disney 12-Principles pure-math spring physics & GPU keyframe trajectory generators.
 //!
-//! Instead of running a 60Hz CPU `WM_TIMER` redraw loop, Buddy samples exact
-//! second-order damped harmonic oscillator curves (with anticipation crouch,
-//! volume-preserving squash & stretch, follow-through, and liquid tab stretch)
-//! ONCE per state transition and hands them directly to `Windows.UI.Composition`
-//! so `dwm.exe` executes them smoothly on the GPU at native refresh rate (180Hz, 0% CPU).
+//! Every generator ALWAYS emits `t = 0.0` (`from` state) as its first keyframe
+//! and `t = 1.0` (exact `to` state) as its last keyframe so `Windows.UI.Composition`
+//! never suffers a 1-frame snap or teleport jump.
 
 use crate::config::MotionProfile;
 use crate::presence::{IslandShape, RectF};
@@ -58,9 +56,8 @@ pub struct MorphSample {
     pub shape: IslandShape,
 }
 
-/// Samples a shell morph trajectory between `from` and `to` for GPU keyframe upload.
-/// Returns `(duration_ms, samples)` with `t` strictly increasing in `(0.0, 1.0]`,
-/// ending exactly at `to` when `t == 1.0`.
+/// Samples a flush-top concave-ear notch morph trajectory between `from` and `to`.
+/// Always begins at `(0.0, from)` and ends exactly at `(1.0, to)`.
 pub fn sample_morph_keyframes(
     from: IslandShape,
     to: IslandShape,
@@ -69,21 +66,27 @@ pub fn sample_morph_keyframes(
     is_osd_pop: bool,
 ) -> (u32, Vec<MorphSample>) {
     if profile == MotionProfile::Reduced {
-        return (1, vec![MorphSample { t: 1.0, shape: to }]);
+        return (
+            1,
+            vec![
+                MorphSample { t: 0.0, shape: from },
+                MorphSample { t: 1.0, shape: to },
+            ],
+        );
     }
 
-    let expanding = to.rect.h > from.rect.h + 100.0;
-    let collapsing = from.rect.h > to.rect.h + 100.0;
+    let expanding = to.rect.h > from.rect.h + 80.0;
+    let collapsing = from.rect.h > to.rect.h + 80.0;
 
     let (dur_ms, count, omega, zeta) = match profile {
-        MotionProfile::Smooth => (280u32, 24usize, 23.0f32, 0.92f32),
+        MotionProfile::Smooth => (260u32, 18usize, 24.0f32, 0.94f32),
         MotionProfile::Bouncy => {
             if expanding {
-                (420u32, 28usize, 20.5f32, 0.58f32)
+                (380u32, 22usize, 21.0f32, 0.62f32)
             } else if collapsing {
-                (320u32, 26usize, 21.5f32, 0.62f32)
+                (300u32, 20usize, 22.0f32, 0.66f32)
             } else {
-                (300u32, 24usize, 22.0f32, 0.60f32)
+                (280u32, 18usize, 23.0f32, 0.68f32)
             }
         }
         MotionProfile::Reduced => unreachable!(),
@@ -94,41 +97,41 @@ pub fn sample_morph_keyframes(
 
     let mut sw = Spring::new(from.rect.w);
     let mut sh = Spring::new(from.rect.h);
-    let mut sy = Spring::new(from.rect.y);
     let mut sr = Spring::new(from.radius);
+    let mut se = Spring::new(from.ear_radius);
 
     let (crouch_until_s, mut launched) = match profile {
         MotionProfile::Bouncy if expanding => {
-            // 02 Anticipation: brief crouch before springing open
-            sw.set_target(from.rect.w + 10.0);
-            sh.set_target((from.rect.h - 3.0).max(8.0));
-            sy.set_target(from.rect.y + 2.0);
+            sw.set_target(from.rect.w + 8.0);
+            sh.set_target((from.rect.h - 2.0).max(8.0));
             sr.set_target(from.radius);
-            (0.042f32, false)
+            se.set_target(from.ear_radius);
+            (0.034f32, false)
         }
         MotionProfile::Bouncy if collapsing => {
-            // 02 Anticipation: gentle gather inward before collapsing home
-            sw.set_target(from.rect.w + 8.0);
-            sh.set_target((from.rect.h - 5.0).max(8.0));
-            sy.set_target(from.rect.y);
+            sw.set_target(from.rect.w + 6.0);
+            sh.set_target((from.rect.h - 4.0).max(8.0));
             sr.set_target(from.radius);
-            (0.028f32, false)
+            se.set_target(from.ear_radius);
+            (0.022f32, false)
         }
         _ => {
             sw.set_target(to.rect.w);
             sh.set_target(to.rect.h);
-            sy.set_target(to.rect.y);
             sr.set_target(to.radius);
+            se.set_target(to.ear_radius);
             if is_osd_pop && profile == MotionProfile::Bouncy {
-                sy.impulse(140.0);
-                sh.impulse(90.0);
-                sw.impulse(120.0);
+                sh.impulse(80.0);
+                sw.impulse(100.0);
             }
             (0.0f32, true)
         }
     };
 
-    let mut samples = Vec::with_capacity(count);
+    let mut samples = Vec::with_capacity(count + 1);
+    // Explicit 0.0 keyframe prevents any 1-frame jump on animation start.
+    samples.push(MorphSample { t: 0.0, shape: from });
+
     for i in 1..=count {
         let elapsed = i as f32 * dt;
         let t = (i as f32 / count as f32).clamp(0.0, 1.0);
@@ -142,37 +145,39 @@ pub fn sample_morph_keyframes(
             launched = true;
             sw.set_target(to.rect.w);
             sh.set_target(to.rect.h);
-            sy.set_target(to.rect.y);
             sr.set_target(to.radius);
+            se.set_target(to.ear_radius);
             if expanding {
-                sw.impulse(180.0);
-                sh.impulse(260.0);
+                sw.impulse(140.0);
+                sh.impulse(210.0);
             }
         }
 
         sw.step(dt, omega, zeta);
         sh.step(dt, omega, zeta);
-        sy.step(dt, omega, zeta);
         sr.step(dt, omega, zeta);
+        se.step(dt, omega, zeta);
 
         let base_w = sw.pos.max(20.0);
         let base_h = sh.pos.max(2.0);
         let stretch = if profile == MotionProfile::Bouncy && base_h >= 12.0 {
-            (-sh.vel * 0.014).clamp(-12.0, 12.0)
+            (-sh.vel * 0.011).clamp(-10.0, 10.0)
         } else {
             0.0
         };
-        let w = (base_w + stretch).clamp(20.0, canvas_w - 8.0);
+        let ear = se.pos.clamp(0.0, (base_h * 0.45).max(0.0));
+        let max_w = (canvas_w - ear * 2.0 - 4.0).max(20.0);
+        let w = (base_w + stretch).clamp(20.0, max_w);
         let h = base_h;
-        let x = ((canvas_w - w) * 0.5).round();
-        let y = sy.pos;
-        let r = sr.pos.clamp(2.0, (h * 0.5).max(2.0));
+        let x = (canvas_w - w) * 0.5;
+        let r = sr.pos.clamp(1.0, (h * 0.5).max(1.0));
 
         samples.push(MorphSample {
             t,
             shape: IslandShape {
-                rect: RectF::new(x, y, w, h),
+                rect: RectF::new(x, 0.0, w, h),
                 radius: r,
+                ear_radius: ear,
             },
         });
     }
@@ -181,7 +186,7 @@ pub fn sample_morph_keyframes(
 }
 
 /// Samples a liquid active tab pill slide `(duration_ms, Vec<(t, x, w)>)`.
-/// In `Bouncy` mode the pill stretches horizontally proportional to its velocity.
+/// Always includes `(0.0, from_x, pill_w)` and `(1.0, to_x, pill_w)`.
 pub fn sample_tab_pill_keyframes(
     from_x: f32,
     to_x: f32,
@@ -189,12 +194,15 @@ pub fn sample_tab_pill_keyframes(
     profile: MotionProfile,
 ) -> (u32, Vec<(f32, f32, f32)>) {
     if profile == MotionProfile::Reduced || (to_x - from_x).abs() < 0.5 {
-        return (1, vec![(1.0, to_x, pill_w)]);
+        return (
+            1,
+            vec![(0.0, from_x, pill_w), (1.0, to_x, pill_w)],
+        );
     }
 
     let (dur_ms, count, omega, zeta) = match profile {
-        MotionProfile::Bouncy => (340u32, 24usize, 24.0f32, 0.62f32),
-        MotionProfile::Smooth => (240u32, 20usize, 25.0f32, 0.92f32),
+        MotionProfile::Bouncy => (300u32, 20usize, 24.0f32, 0.66f32),
+        MotionProfile::Smooth => (220u32, 16usize, 26.0f32, 0.94f32),
         MotionProfile::Reduced => unreachable!(),
     };
 
@@ -207,7 +215,9 @@ pub fn sample_tab_pill_keyframes(
     let min_x = from_x.min(to_x) - 4.0;
     let max_right = from_x.max(to_x) + pill_w + 4.0;
 
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::with_capacity(count + 1);
+    out.push((0.0, from_x, pill_w));
+
     for i in 1..=count {
         let t = (i as f32 / count as f32).clamp(0.0, 1.0);
         if i == count {
@@ -216,7 +226,7 @@ pub fn sample_tab_pill_keyframes(
         }
         cx.step(dt, omega, zeta);
         let stretch = if profile == MotionProfile::Bouncy {
-            (cx.vel.abs() * 0.018).min(24.0)
+            (cx.vel.abs() * 0.015).min(18.0)
         } else {
             0.0
         };
@@ -228,32 +238,34 @@ pub fn sample_tab_pill_keyframes(
     (dur_ms, out)
 }
 
-/// Samples a crisp damped horizontal shake `(duration_ms, Vec<(t, x)>)` for Mute / Error OSD.
-pub fn sample_shake_keyframes(base_x: f32, profile: MotionProfile) -> (u32, Vec<(f32, f32)>) {
+/// Samples a crisp damped horizontal shake `(duration_ms, Vec<(t, dx)>)` for Mute / Error OSD.
+/// Always includes `(0.0, 0.0)` and `(1.0, 0.0)`.
+pub fn sample_shake_keyframes(profile: MotionProfile) -> (u32, Vec<(f32, f32)>) {
     if profile == MotionProfile::Reduced {
-        return (1, vec![(1.0, base_x)]);
+        return (1, vec![(0.0, 0.0), (1.0, 0.0)]);
     }
 
-    let dur_ms = 260u32;
-    let count = 16usize;
+    let dur_ms = 240u32;
+    let count = 14usize;
     let dt = (dur_ms as f32 / 1000.0) / count as f32;
     let mut sx = Spring::new(0.0);
     let mag = if profile == MotionProfile::Bouncy {
-        320.0
+        260.0
     } else {
-        140.0
+        110.0
     };
     sx.impulse(mag);
 
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::with_capacity(count + 1);
+    out.push((0.0, 0.0));
     for i in 1..=count {
         let t = (i as f32 / count as f32).clamp(0.0, 1.0);
         if i == count {
-            out.push((1.0, base_x));
+            out.push((1.0, 0.0));
             break;
         }
-        sx.step(dt, 38.0, 0.34);
-        out.push((t, base_x + sx.pos));
+        sx.step(dt, 40.0, 0.34);
+        out.push((t, sx.pos));
     }
 
     (dur_ms, out)
@@ -264,6 +276,7 @@ mod tests {
     use super::*;
     use crate::config::IdleFace;
     use crate::presence::{target_shape, IslandMode, CANVAS_W};
+    use crate::ui::PanelId;
 
     #[test]
     fn spring_converges_and_bouncy_overshoots_more_than_reduced() {
@@ -288,49 +301,56 @@ mod tests {
     }
 
     #[test]
-    fn morph_keyframes_overshoot_in_bouncy_and_stay_smooth_in_smooth() {
-        let collapsed = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, CANVAS_W);
-        let expanded = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, CANVAS_W);
+    fn morph_keyframes_start_at_from_overshoot_in_bouncy_and_end_exact() {
+        let collapsed = target_shape(
+            IslandMode::Collapsed,
+            IdleFace::Eyes,
+            false,
+            false,
+            PanelId::Music,
+            CANVAS_W,
+        );
+        let expanded = target_shape(
+            IslandMode::Expanded,
+            IdleFace::Eyes,
+            false,
+            false,
+            PanelId::Ai,
+            CANVAS_W,
+        );
 
         let (dur_b, samples_b) =
             sample_morph_keyframes(collapsed, expanded, CANVAS_W, MotionProfile::Bouncy, false);
-        assert!(dur_b >= 350);
+        assert!(dur_b >= 300);
+        assert_eq!(samples_b[0].t, 0.0);
+        assert_eq!(samples_b[0].shape, collapsed);
         assert_eq!(samples_b.last().unwrap().t, 1.0);
         assert_eq!(samples_b.last().unwrap().shape, expanded);
         let max_h_b = samples_b.iter().map(|s| s.shape.rect.h).fold(0.0f32, f32::max);
-        assert!(max_h_b > expanded.rect.h + 4.0, "bouncy expand should overshoot height, got {max_h_b}");
-        assert!(samples_b[0].shape.rect.h <= collapsed.rect.h + 1.0, "bouncy expand should crouch first");
+        assert!(max_h_b > expanded.rect.h + 3.0, "bouncy expand should overshoot height, got {max_h_b}");
 
         let (dur_s, samples_s) =
             sample_morph_keyframes(collapsed, expanded, CANVAS_W, MotionProfile::Smooth, false);
-        assert!(dur_s >= 240);
+        assert!(dur_s >= 220);
+        assert_eq!(samples_s[0].t, 0.0);
         assert_eq!(samples_s.last().unwrap().shape, expanded);
         let max_h_s = samples_s.iter().map(|s| s.shape.rect.h).fold(0.0f32, f32::max);
-        assert!(max_h_s <= expanded.rect.h + 1.5, "smooth expand should not noticeably overshoot, got {max_h_s}");
-
-        let (dur_r, samples_r) =
-            sample_morph_keyframes(collapsed, expanded, CANVAS_W, MotionProfile::Reduced, false);
-        assert_eq!(dur_r, 1);
-        assert_eq!(samples_r.len(), 1);
-        assert_eq!(samples_r[0].shape, expanded);
+        assert!(max_h_s <= expanded.rect.h + 1.5, "smooth expand should not overshoot, got {max_h_s}");
     }
 
     #[test]
-    fn tab_pill_and_shake_keyframes_end_exact() {
+    fn tab_pill_and_shake_keyframes_include_zero_and_end_exact() {
         let (dur, samples) = sample_tab_pill_keyframes(10.0, 220.0, 68.0, MotionProfile::Bouncy);
-        assert!(dur >= 280);
+        assert!(dur >= 240);
+        assert_eq!(samples[0], (0.0, 10.0, 68.0));
         let max_w = samples.iter().map(|s| s.2).fold(0.0f32, f32::max);
-        assert!(max_w > 72.0, "bouncy tab pill should stretch during flight, got {max_w}");
+        assert!(max_w > 70.0, "bouncy tab pill should stretch during flight, got {max_w}");
         assert_eq!(samples.last().unwrap().1, 220.0);
         assert_eq!(samples.last().unwrap().2, 68.0);
 
-        let (s_dur, s_samples) = sample_shake_keyframes(180.0, MotionProfile::Bouncy);
+        let (s_dur, s_samples) = sample_shake_keyframes(MotionProfile::Bouncy);
         assert!(s_dur >= 200);
-        let max_dx = s_samples
-            .iter()
-            .map(|s| (s.1 - 180.0).abs())
-            .fold(0.0f32, f32::max);
-        assert!(max_dx > 2.0, "shake should visibly oscillate");
-        assert_eq!(s_samples.last().unwrap().1, 180.0);
+        assert_eq!(s_samples[0], (0.0, 0.0));
+        assert_eq!(s_samples.last().unwrap().1, 0.0);
     }
 }

@@ -1,5 +1,6 @@
-//! File Shelf tab: Copy/Move segmented toggle, dashed upload drop zone when empty,
-//! crisp vector file/folder icons, and hover-highlighted quick action buttons.
+//! File Shelf tab (`492×210`): Boring.Notch-inspired horizontal AirDrop file tray.
+//! Rounded minimal tiles arranged horizontally for instant drag-out; corner action
+//! buttons reveal quietly only on tile hover.
 
 use crate::config::{Config, Rgba, Theme};
 use crate::i18n;
@@ -17,6 +18,7 @@ fn is_image_name(name: &str) -> bool {
         || lower.ends_with(".gif")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_shelf_panel(
     p: &mut Painter,
     area: RectF,
@@ -24,37 +26,27 @@ pub fn draw_shelf_panel(
     theme: &Theme,
     items: &[ShelfItem],
     scroll_offset: f32,
+    hovered_idx: Option<usize>,
+    out_tile_rects: &mut Vec<(usize, RectF)>,
 ) -> f32 {
     let s = i18n::strings(cfg.language);
+    let white = Rgba::rgba8(245, 245, 247, 0.96);
+    let transparent = Rgba::rgba8(0, 0, 0, 0.0);
 
-    // Header + Copy/Move switch + Drag All + Clear
-    p.text(
-        RectF::new(area.x + 2.0, area.y, 160.0, 26.0),
-        s.shelf_title,
-        16.0,
-        650,
-        theme.text_primary,
-        TextAlign::Left,
-    );
-
-    let seg = RectF::new(area.x + area.w - 256.0, area.y + 1.0, 128.0, 26.0);
-    p.fill_round_rect(seg, 13.0, theme.card);
-    p.stroke_round_rect(seg, 13.0, 1.0, theme.border);
+    // Subtle inline toolbar
+    let seg = RectF::new(area.x, area.y + 2.0, 118.0, 24.0);
+    p.fill_round_rect(seg, 12.0, Rgba::rgba8(255, 255, 255, 0.06));
     let copy_r = RectF::new(seg.x + 2.0, seg.y + 2.0, seg.w * 0.5 - 3.0, seg.h - 4.0);
     let move_r = RectF::new(seg.x + seg.w * 0.5 + 1.0, seg.y + 2.0, seg.w * 0.5 - 3.0, seg.h - 4.0);
     p.pill_button(
         copy_r,
         s.shelf_copy,
         if !cfg.shelf_move_mode {
-            theme.accent_soft
+            Rgba::rgba8(255, 255, 255, 0.16)
         } else {
-            Rgba::rgba8(0, 0, 0, 0.0)
+            transparent
         },
-        if !cfg.shelf_move_mode {
-            theme.accent
-        } else {
-            theme.text_muted
-        },
+        if !cfg.shelf_move_mode { white } else { theme.text_muted },
         None,
         Action::SetShelfMoveMode(false),
     );
@@ -62,188 +54,156 @@ pub fn draw_shelf_panel(
         move_r,
         s.shelf_move,
         if cfg.shelf_move_mode {
-            Rgba::rgba8(251, 191, 36, 0.22)
+            Rgba::rgba8(255, 255, 255, 0.16)
         } else {
-            Rgba::rgba8(0, 0, 0, 0.0)
+            transparent
         },
-        if cfg.shelf_move_mode {
-            Rgba::rgba8(251, 191, 36, 0.96)
-        } else {
-            theme.text_muted
-        },
+        if cfg.shelf_move_mode { white } else { theme.text_muted },
         None,
         Action::SetShelfMoveMode(true),
     );
 
-    let drag_all_r = RectF::new(area.x + area.w - 120.0, area.y + 1.0, 66.0, 26.0);
-    let clear_r = RectF::new(area.x + area.w - 48.0, area.y + 1.0, 48.0, 26.0);
     if !items.is_empty() {
         p.pill_button(
-            drag_all_r,
+            RectF::new(area.x + area.w - 114.0, area.y + 2.0, 62.0, 24.0),
             s.shelf_drag_all,
-            theme.card,
-            theme.text_primary,
-            Some(theme.border),
+            transparent,
+            theme.text_secondary,
+            None,
             Action::ShelfDragAll,
         );
         p.pill_button(
-            clear_r,
+            RectF::new(area.x + area.w - 48.0, area.y + 2.0, 48.0, 24.0),
             s.shelf_clear,
-            theme.card,
-            theme.text_secondary,
-            Some(theme.border),
+            transparent,
+            theme.text_muted,
+            None,
             Action::ShelfClear,
         );
     }
 
-    p.text(
-        RectF::new(area.x + 2.0, area.y + 28.0, area.w, 16.0),
-        s.shelf_subtitle,
-        11.0,
-        450,
-        theme.text_muted,
-        TextAlign::Left,
-    );
-
-    let list_r = RectF::new(area.x, area.y + 52.0, area.w, area.h - 54.0);
+    let tray_r = RectF::new(area.x, area.y + 36.0, area.w, area.h - 40.0);
     if items.is_empty() {
-        p.fill_round_rect(list_r, 18.0, theme.card.with_alpha(0.04));
-        p.stroke_round_rect_dashed(list_r, 18.0, 1.4, theme.accent.with_alpha(0.38));
-        let cx = list_r.x + list_r.w * 0.5;
-        let cy = list_r.y + list_r.h * 0.37;
-        p.fill_ellipse(cx, cy, 26.0, 26.0, theme.accent_soft);
-        icons::tray_upload(p, cx, cy, 22.0, theme.accent);
-        p.text(
-            RectF::new(list_r.x + 24.0, cy + 34.0, list_r.w - 48.0, 24.0),
-            s.shelf_empty_title,
-            14.0,
-            600,
-            theme.text_primary,
-            TextAlign::Center,
+        p.fill_round_rect(tray_r, 16.0, Rgba::rgba8(255, 255, 255, 0.03));
+        p.stroke_round_rect_dashed(tray_r, 16.0, 1.2, Rgba::rgba8(255, 255, 255, 0.16));
+        let cx = tray_r.x + tray_r.w * 0.5;
+        let cy = tray_r.y + tray_r.h * 0.39;
+        p.fluent_icon(
+            RectF::new(cx - 18.0, cy - 18.0, 36.0, 36.0),
+            icons::UPLOAD,
+            22.0,
+            theme.text_secondary,
         );
-        p.text_wrap(
-            RectF::new(list_r.x + 32.0, cy + 58.0, list_r.w - 64.0, 40.0),
+        p.text(
+            RectF::new(tray_r.x + 20.0, cy + 20.0, tray_r.w - 40.0, 22.0),
             s.shelf_drop_hint,
             12.0,
             450,
-            theme.text_secondary,
+            theme.text_muted,
             TextAlign::Center,
         );
         return 0.0;
     }
 
-    let row_h = 48.0;
-    let gap = 7.0;
-    let total_h = items.len() as f32 * (row_h + gap);
+    // Horizontal AirDrop-style file tiles
+    let tile_w = 88.0;
+    let tile_h = (tray_r.h - 4.0).clamp(88.0, 114.0);
+    let gap = 10.0;
+    let total_w = items.len() as f32 * (tile_w + gap);
 
-    p.push_clip(list_r);
+    p.push_clip(tray_r);
     for (idx, it) in items.iter().enumerate() {
-        let ry = list_r.y + idx as f32 * (row_h + gap) - scroll_offset;
-        if ry + row_h < list_r.y || ry > list_r.y + list_r.h {
+        let tx = tray_r.x + idx as f32 * (tile_w + gap) - scroll_offset;
+        if tx + tile_w < tray_r.x || tx > tray_r.x + tray_r.w {
             continue;
         }
-        let row = RectF::new(list_r.x, ry, list_r.w, row_h);
-        let drag_act = Action::ShelfItemPress(idx);
+        let tile = RectF::new(tx, tray_r.y + 2.0, tile_w, tile_h);
+        let is_hov = hovered_idx == Some(idx);
+        out_tile_rects.push((idx, tile));
+
         p.fill_round_rect(
-            row,
-            13.0,
-            if p.is_hovered(drag_act) {
-                theme.card_hover
+            tile,
+            14.0,
+            if is_hov {
+                Rgba::rgba8(255, 255, 255, 0.11)
             } else {
-                theme.card
+                Rgba::rgba8(255, 255, 255, 0.055)
             },
         );
-        p.stroke_round_rect(row, 13.0, 1.0, theme.border);
+        // Entire tile body initiates drag-out
+        p.hit(tile, Action::ShelfItemPress(idx));
 
-        // Drag handle region (entire left portion of card)
-        p.hit(RectF::new(row.x, row.y, row.w - 102.0, row.h), drag_act);
-
-        let badge_r = RectF::new(row.x + 10.0, row.y + 8.0, 32.0, 32.0);
-        p.fill_round_rect(badge_r, 9.0, theme.accent_soft);
-        let bcx = badge_r.x + 16.0;
-        let bcy = badge_r.y + 16.0;
-        if it.is_dir {
-            icons::folder(p, bcx, bcy, 16.0, theme.accent);
+        // Large crisp Fluent icon centered
+        let icon_glyph = if it.is_dir {
+            icons::FOLDER
         } else if is_image_name(&it.name) {
-            icons::image_frame(p, bcx, bcy, 16.0, theme.accent);
+            icons::IMAGE
         } else {
-            icons::file_doc(p, bcx, bcy, 16.0, theme.accent);
-        }
+            icons::FILE
+        };
+        p.fluent_icon(
+            RectF::new(tile.x + 22.0, tile.y + 18.0, 44.0, 40.0),
+            icon_glyph,
+            28.0,
+            if is_hov { white } else { Rgba::rgba8(235, 235, 245, 0.80) },
+        );
 
-        let meta_txt = if it.is_dir {
-            format!("{} · {}", s.shelf_dir_label, it.parent_hint)
+        let short_name: String = it.name.chars().take(12).collect();
+        p.text(
+            RectF::new(tile.x + 6.0, tile.y + tile_h - 38.0, tile.w - 12.0, 17.0),
+            &short_name,
+            11.0,
+            550,
+            white,
+            TextAlign::Center,
+        );
+        let meta = if it.is_dir {
+            s.shelf_dir_label.to_string()
         } else {
-            format!("{} · {}", format_size(it.size_bytes), it.parent_hint)
+            format_size(it.size_bytes)
         };
         p.text(
-            RectF::new(row.x + 52.0, row.y + 7.0, row.w - 156.0, 18.0),
-            &it.name,
-            12.5,
-            600,
-            theme.text_primary,
-            TextAlign::Left,
-        );
-        p.text(
-            RectF::new(row.x + 52.0, row.y + 25.0, row.w - 156.0, 15.0),
-            &meta_txt,
-            10.5,
+            RectF::new(tile.x + 6.0, tile.y + tile_h - 21.0, tile.w - 12.0, 15.0),
+            &meta,
+            9.5,
             450,
             theme.text_muted,
-            TextAlign::Left,
+            TextAlign::Center,
         );
 
-        let by = row.y + 11.0;
-        let subtle_bg = Rgba::rgba8(255, 255, 255, 0.05);
-        let hover_bg = Rgba::rgba8(255, 255, 255, 0.14);
-
-        p.icon_button(
-            RectF::new(row.x + row.w - 94.0, by, 26.0, 26.0),
-            8.0,
-            theme.accent_soft.with_alpha(0.16),
-            theme.accent_soft.with_alpha(0.30),
-            None,
-            Action::ShelfSendToAi(idx),
-            |p, br, _| icons::sparkle_ai(p, br.x + 13.0, br.y + 13.0, 12.5, theme.accent),
-        );
-        p.icon_button(
-            RectF::new(row.x + row.w - 64.0, by, 26.0, 26.0),
-            8.0,
-            subtle_bg,
-            hover_bg,
-            None,
-            Action::ShelfOpenFolder(idx),
-            |p, br, hov| {
-                icons::external_arrow(
-                    p,
-                    br.x + 13.0,
-                    br.y + 13.0,
-                    12.5,
-                    if hov { theme.text_primary } else { theme.text_secondary },
-                );
-            },
-        );
-        p.icon_button(
-            RectF::new(row.x + row.w - 34.0, by, 26.0, 26.0),
-            8.0,
-            subtle_bg,
-            Rgba::rgba8(244, 63, 94, 0.24),
-            None,
-            Action::ShelfRemove(idx),
-            |p, br, hov| {
-                icons::close_x(
-                    p,
-                    br.x + 13.0,
-                    br.y + 13.0,
-                    11.5,
-                    if hov {
-                        Rgba::rgba8(254, 205, 211, 1.0)
-                    } else {
-                        theme.text_muted
-                    },
-                );
-            },
-        );
+        // Hover-only quiet corner actions
+        if is_hov {
+            let b_bg = Rgba::rgba8(0, 0, 0, 0.42);
+            let b_hov = Rgba::rgba8(255, 255, 255, 0.22);
+            p.icon_button(
+                RectF::new(tile.x + 5.0, tile.y + 5.0, 20.0, 20.0),
+                10.0,
+                b_bg,
+                b_hov,
+                None,
+                Action::ShelfSendToAi(idx),
+                |p, br, _| p.fluent_icon(br, icons::SPARKLE, 9.5, white),
+            );
+            p.icon_button(
+                RectF::new(tile.x + tile.w - 48.0, tile.y + 5.0, 20.0, 20.0),
+                10.0,
+                b_bg,
+                b_hov,
+                None,
+                Action::ShelfOpenFolder(idx),
+                |p, br, _| p.fluent_icon(br, icons::OPEN_EXT, 9.5, white),
+            );
+            p.icon_button(
+                RectF::new(tile.x + tile.w - 25.0, tile.y + 5.0, 20.0, 20.0),
+                10.0,
+                b_bg,
+                Rgba::rgba8(244, 63, 94, 0.72),
+                None,
+                Action::ShelfRemove(idx),
+                |p, br, _| p.fluent_icon(br, icons::CLOSE, 8.5, white),
+            );
+        }
     }
     p.pop_clip();
-    total_h
+    total_w
 }

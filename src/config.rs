@@ -258,11 +258,15 @@ impl Rgba {
 pub struct Theme {
     pub use_host_blur: bool,
     pub tint: Rgba,
+    pub collapsed_tint: Rgba,
     pub border: Rgba,
+    #[allow(dead_code)]
     pub border_top: Rgba,
     pub border_bottom: Rgba,
     pub card: Rgba,
+    #[allow(dead_code)]
     pub card_hover: Rgba,
+    #[allow(dead_code)]
     pub surface_elevated: Rgba,
     pub pill_active: Rgba,
     pub text_primary: Rgba,
@@ -270,7 +274,6 @@ pub struct Theme {
     pub text_muted: Rgba,
     pub accent: Rgba,
     pub accent_soft: Rgba,
-    pub shadow_opacity: f32,
 }
 
 impl Theme {
@@ -278,41 +281,40 @@ impl Theme {
         let t = (cfg.opacity.clamp(0, 100) as f32) / 100.0;
         let use_host_blur = cfg.backdrop == Backdrop::Glass && blur_available;
         let tint_alpha = match cfg.backdrop {
-            Backdrop::Glass if use_host_blur => 0.06 + t * 0.90,
-            Backdrop::Solid => 0.14 + t * 0.86,
+            Backdrop::Glass if use_host_blur => 0.08 + t * 0.88,
+            Backdrop::Solid => 0.15 + t * 0.85,
             // Graceful fallback when transparency effects are disabled:
-            Backdrop::Glass => 0.14 + t * 0.86,
+            Backdrop::Glass => 0.15 + t * 0.85,
         };
         let (ar, ag, ab) = accent_rgb;
         let accent = Rgba::rgba8(ar, ag, ab, 1.0);
-        let legibility_boost = (1.0 - t).clamp(0.0, 1.0);
         let card = if t < 0.35 {
-            Rgba::rgba8(14, 18, 28, 0.24 + legibility_boost * 0.16)
+            Rgba::rgba8(10, 11, 15, 0.34)
         } else {
-            Rgba::rgba8(255, 255, 255, 0.06)
+            Rgba::rgba8(255, 255, 255, 0.055)
         };
         let card_hover = if t < 0.35 {
-            Rgba::rgba8(24, 30, 44, 0.34 + legibility_boost * 0.14)
+            Rgba::rgba8(18, 20, 26, 0.44)
         } else {
-            Rgba::rgba8(255, 255, 255, 0.115)
+            Rgba::rgba8(255, 255, 255, 0.105)
         };
 
         Self {
             use_host_blur,
-            tint: Rgba::rgba8(12, 15, 22, tint_alpha),
-            border: Rgba::rgba8(255, 255, 255, if use_host_blur { 0.12 } else { 0.10 }),
-            border_top: Rgba::rgba8(255, 255, 255, if use_host_blur { 0.24 } else { 0.16 }),
-            border_bottom: Rgba::rgba8(255, 255, 255, 0.05),
+            tint: Rgba::rgba8(8, 9, 12, tint_alpha),
+            collapsed_tint: Rgba::rgba8(4, 5, 7, 0.985),
+            border: Rgba::rgba8(255, 255, 255, 0.085),
+            border_top: Rgba::rgba8(255, 255, 255, 0.06),
+            border_bottom: Rgba::rgba8(255, 255, 255, 0.11),
             card,
             card_hover,
-            surface_elevated: Rgba::rgba8(255, 255, 255, 0.085),
-            pill_active: Rgba::rgba8(255, 255, 255, 0.15),
-            text_primary: Rgba::rgba8(248, 250, 252, 0.96),
-            text_secondary: Rgba::rgba8(203, 213, 225, 0.80),
-            text_muted: Rgba::rgba8(148, 163, 184, 0.62),
+            surface_elevated: Rgba::rgba8(255, 255, 255, 0.06),
+            pill_active: Rgba::rgba8(255, 255, 255, 0.13),
+            text_primary: Rgba::rgba8(248, 248, 250, 0.96),
+            text_secondary: Rgba::rgba8(235, 235, 245, 0.62),
+            text_muted: Rgba::rgba8(235, 235, 245, 0.38),
             accent,
-            accent_soft: accent.with_alpha(0.20),
-            shadow_opacity: 0.45 + t * 0.45,
+            accent_soft: accent.with_alpha(0.14),
         }
     }
 }
@@ -489,7 +491,7 @@ mod tests {
         );
         assert!(!solid_low.use_host_blur);
         assert!(solid_high.tint.a - solid_low.tint.a > 0.80);
-        assert!(solid_low.border.a >= 0.09);
+        assert!(solid_low.border.a >= 0.08);
         assert_eq!(solid_high.text_primary.a, 0.96);
 
         let motion_toml = "motion = \"smooth\"\n";

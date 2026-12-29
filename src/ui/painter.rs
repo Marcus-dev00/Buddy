@@ -169,14 +169,17 @@ impl<'a> Painter<'a> {
         }
     }
 
+    #[allow(dead_code)]
     pub fn d2d_factory(&self) -> &ID2D1Factory1 {
         self.device.d2d_factory()
     }
 
+    #[allow(dead_code)]
     pub fn round_stroke(&self) -> &ID2D1StrokeStyle {
         self.device.round_stroke()
     }
 
+    #[allow(dead_code)]
     pub fn dc(&self) -> &ID2D1DeviceContext {
         self.dc
     }
@@ -300,6 +303,7 @@ impl<'a> Painter<'a> {
         }
     }
 
+    #[allow(dead_code)]
     pub fn stroke_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, width: f32, color: Rgba) {
         if color.a <= 0.001 || rx <= 0.0 || ry <= 0.0 {
             return;
@@ -335,7 +339,8 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws a closed filled polygon (used for crisp vector play/skip triangles & stars).
+    /// Draws a closed filled polygon.
+    #[allow(dead_code)]
     pub fn fill_polygon(&self, pts: &[(f32, f32)], color: Rgba) {
         if pts.len() < 3 || color.a <= 0.001 {
             return;
@@ -364,7 +369,8 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws an open or closed rounded-cap polyline (used for crisp geometric icons).
+    /// Draws an open or closed rounded-cap polyline.
+    #[allow(dead_code)]
     pub fn stroke_polyline(&self, pts: &[(f32, f32)], width: f32, color: Rgba, closed: bool) {
         if pts.len() < 2 || color.a <= 0.001 {
             return;
@@ -479,6 +485,46 @@ impl<'a> Painter<'a> {
     #[allow(dead_code)]
     pub fn text_mono(&self, rect: RectF, value: &str, size: f32, color: Rgba) {
         self.text_inner(rect, value, size, 400, color, TextAlign::Left, true, true);
+    }
+
+    /// Draws a pixel-sharp native `Segoe Fluent Icons` (Win11) / `Segoe MDL2 Assets` (Win10) glyph.
+    pub fn fluent_icon(&self, rect: RectF, glyph: &str, size: f32, color: Rgba) {
+        if glyph.is_empty() || color.a <= 0.001 {
+            return;
+        }
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        let Some(fmt) = self.device.get_icon_format(size) else {
+            return;
+        };
+        let utf16: Vec<u16> = glyph.encode_utf16().collect();
+        let d2d_rect = D2D_RECT_F {
+            left: self.snap(rect.x),
+            top: self.snap(rect.y),
+            right: self.snap(rect.x + rect.w),
+            bottom: self.snap(rect.y + rect.h),
+        };
+        unsafe {
+            self.dc.DrawText(
+                &utf16,
+                &fmt,
+                &d2d_rect,
+                b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    /// Draws a soft ambient radial wash (used exclusively for subtle album-cover glow).
+    pub fn radial_soft_glow(&self, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba) {
+        if color.a <= 0.001 {
+            return;
+        }
+        self.fill_ellipse(cx, cy, rx * 1.15, ry * 1.15, color.with_alpha(color.a * 0.25));
+        self.fill_ellipse(cx, cy, rx * 0.82, ry * 0.82, color.with_alpha(color.a * 0.36));
+        self.fill_ellipse(cx, cy, rx * 0.52, ry * 0.52, color.with_alpha(color.a * 0.45));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -805,6 +851,7 @@ impl<'a> Painter<'a> {
         self.text(label_r, label, 12.5, 450, fg, TextAlign::Left);
 
         let sw = RectF::new(r.x + r.w - 38.0, r.y + (r.h - 20.0) * 0.5, 38.0, 20.0);
+        let is_light_accent = (accent.r + accent.g + accent.b) > 2.3;
         self.fill_round_rect(
             sw,
             10.0,
@@ -820,7 +867,9 @@ impl<'a> Painter<'a> {
             sw.y + 10.0,
             7.5,
             7.5,
-            if on {
+            if on && is_light_accent {
+                Rgba::rgba8(12, 13, 16, 0.96)
+            } else if on {
                 Rgba::rgba8(255, 255, 255, 0.98)
             } else {
                 muted.with_alpha(0.95)

@@ -1,5 +1,5 @@
-//! AI Assistant + App Pilot tab: clean toolbar with status dot & vector icons,
-//! modern chat bubbles, collapsible thinking trace, App Pilot banners, and pill composer.
+//! AI Assistant + App Pilot tab (`532×388`): Apple minimalist borderless bubbles,
+//! ghost Fluent toolbar, restrained App Pilot banners, and floating pill composer.
 
 use crate::ai::{extract_first_code_block, ChatMessage};
 use crate::config::{Config, Rgba, Theme};
@@ -41,178 +41,136 @@ pub fn draw_ai_panel(
     scroll_y: f32,
 ) -> f32 {
     let s = i18n::strings(cfg.language);
+    let white = Rgba::rgba8(245, 245, 247, 0.96);
+    let obsidian = Rgba::rgba8(10, 11, 14, 0.96);
+    let transparent = Rgba::rgba8(0, 0, 0, 0.0);
+    let ghost_hov = Rgba::rgba8(255, 255, 255, 0.11);
 
-    // 1. Top toolbar
-    let top_y = area.y;
+    // 1. Minimal frameless toolbar
+    let top_y = area.y + 2.0;
     let model_label = if cfg.ai.is_ready() {
         cfg.ai.model.clone()
     } else {
         s.ai_config_btn.to_string()
     };
-    let mw = (p.measure_text_width(&model_label, 11.0, 550) + 36.0).clamp(84.0, 174.0);
-    let mr = RectF::new(area.x, top_y, mw, 26.0);
+    let mw = (p.measure_text_width(&model_label, 11.0, 550) + 32.0).clamp(80.0, 174.0);
+    let mr = RectF::new(area.x, top_y, mw, 24.0);
     let model_ready = cfg.ai.is_ready();
     let dot_c = if model_ready {
-        Rgba::rgba8(52, 211, 153, 0.96)
+        Rgba::rgba8(52, 211, 153, 0.92)
     } else {
-        Rgba::rgba8(244, 63, 94, 0.96)
+        Rgba::rgba8(251, 113, 133, 0.92)
     };
     p.fill_round_rect(
         mr,
-        13.0,
+        12.0,
         if p.is_hovered(Action::AiOpenConfig) {
-            theme.card_hover
-        } else if model_ready {
-            theme.card
+            Rgba::rgba8(255, 255, 255, 0.12)
         } else {
-            Rgba::rgba8(244, 63, 94, 0.18)
+            Rgba::rgba8(255, 255, 255, 0.06)
         },
     );
-    p.stroke_round_rect(mr, 13.0, 1.0, theme.border);
-    p.fill_ellipse(mr.x + 12.0, mr.y + 13.0, 3.5, 3.5, dot_c);
+    p.fill_ellipse(mr.x + 11.0, mr.y + 12.0, 3.0, 3.0, dot_c);
     p.text(
-        RectF::new(mr.x + 21.0, mr.y, mr.w - 30.0, mr.h),
+        RectF::new(mr.x + 20.0, mr.y, mr.w - 28.0, mr.h),
         &model_label,
         11.0,
-        550,
-        if model_ready {
-            theme.text_primary
-        } else {
-            Rgba::rgba8(251, 113, 133, 0.96)
-        },
+        500,
+        if model_ready { white } else { Rgba::rgba8(253, 164, 175, 0.96) },
         TextAlign::Left,
     );
     p.hit(mr, Action::AiOpenConfig);
 
     let mut bx = area.x + area.w;
-    let new_r = RectF::new(bx - 48.0, top_y, 48.0, 26.0);
-    p.pill_button(
-        new_r,
-        s.ai_new_chat,
-        theme.card,
-        theme.text_secondary,
-        Some(theme.border),
-        Action::AiClearChat,
-    );
-    bx = new_r.x - 5.0;
+    let new_r = RectF::new(bx - 26.0, top_y, 26.0, 24.0);
+    p.icon_button(new_r, 12.0, transparent, ghost_hov, None, Action::AiClearChat, |p, br, hov| {
+        p.fluent_icon(br, icons::ADD, 12.0, if hov { white } else { theme.text_muted });
+    });
+    bx = new_r.x - 4.0;
 
-    let pilot_r = RectF::new(bx - 52.0, top_y, 52.0, 26.0);
     let pilot_on = pilot_mode || pilot_status.is_watching();
+    let pilot_r = RectF::new(bx - 52.0, top_y, 52.0, 24.0);
     p.pill_button(
         pilot_r,
         s.ai_pilot_btn,
         if pilot_on {
-            Rgba::rgba8(52, 211, 153, 0.22)
+            Rgba::rgba8(52, 211, 153, 0.20)
         } else {
-            theme.card
+            transparent
         },
         if pilot_on {
-            Rgba::rgba8(52, 211, 153, 0.98)
+            Rgba::rgba8(110, 231, 183, 0.98)
         } else {
-            theme.text_secondary
+            theme.text_muted
         },
-        Some(if pilot_mode {
-            Rgba::rgba8(52, 211, 153, 0.5)
-        } else {
-            theme.border
-        }),
+        None,
         Action::AiTogglePilotMode,
     );
-    bx = pilot_r.x - 5.0;
+    bx = pilot_r.x - 4.0;
 
-    let web_r = RectF::new(bx - 48.0, top_y, 48.0, 26.0);
-    p.pill_button(
+    let web_r = RectF::new(bx - 26.0, top_y, 26.0, 24.0);
+    p.icon_button(
         web_r,
-        s.ai_web_btn,
+        12.0,
         if cfg.ai.web_search {
-            theme.accent_soft
+            Rgba::rgba8(255, 255, 255, 0.14)
         } else {
-            theme.card
+            transparent
         },
-        if cfg.ai.web_search {
-            theme.accent
-        } else {
-            theme.text_secondary
-        },
-        Some(if cfg.ai.web_search {
-            theme.accent.with_alpha(0.5)
-        } else {
-            theme.border
-        }),
+        ghost_hov,
+        None,
         Action::AiToggleWebSearch,
-    );
-    bx = web_r.x - 5.0;
-
-    let shot_r = RectF::new(bx - 28.0, top_y, 28.0, 26.0);
-    p.icon_button(
-        shot_r,
-        13.0,
-        theme.card,
-        theme.card_hover,
-        Some(theme.border),
-        Action::AiAttachLatestShot,
         |p, br, hov| {
-            icons::image_frame(
-                p,
-                br.x + 14.0,
-                br.y + 13.0,
-                13.0,
-                if hov { theme.text_primary } else { theme.text_secondary },
+            p.fluent_icon(
+                br,
+                icons::GLOBE,
+                12.0,
+                if cfg.ai.web_search || hov { white } else { theme.text_muted },
             );
         },
     );
-    bx = shot_r.x - 5.0;
+    bx = web_r.x - 4.0;
 
-    let clip_r = RectF::new(bx - 28.0, top_y, 28.0, 26.0);
-    p.icon_button(
-        clip_r,
-        13.0,
-        theme.card,
-        theme.card_hover,
-        Some(theme.border),
-        Action::AiAttachClipboard,
-        |p, br, hov| {
-            icons::clipboard(
-                p,
-                br.x + 14.0,
-                br.y + 13.0,
-                13.0,
-                if hov { theme.text_primary } else { theme.text_secondary },
-            );
-        },
-    );
+    let shot_r = RectF::new(bx - 26.0, top_y, 26.0, 24.0);
+    p.icon_button(shot_r, 12.0, transparent, ghost_hov, None, Action::AiAttachLatestShot, |p, br, hov| {
+        p.fluent_icon(br, icons::IMAGE, 12.0, if hov { white } else { theme.text_muted });
+    });
+    bx = shot_r.x - 4.0;
+
+    let clip_r = RectF::new(bx - 26.0, top_y, 26.0, 24.0);
+    p.icon_button(clip_r, 12.0, transparent, ghost_hov, None, Action::AiAttachClipboard, |p, br, hov| {
+        p.fluent_icon(br, icons::CLIPBOARD, 12.0, if hov { white } else { theme.text_muted });
+    });
 
     // 2. App Pilot status / approval banner
-    let mut feed_top = top_y + 34.0;
+    let mut feed_top = top_y + 32.0;
     match pilot_status {
         PilotStatus::Idle if pilot_mode => {
-            let br = RectF::new(area.x, feed_top, area.w, 34.0);
-            p.fill_round_rect(br, 11.0, Rgba::rgba8(52, 211, 153, 0.12));
-            p.stroke_round_rect(br, 11.0, 1.0, Rgba::rgba8(52, 211, 153, 0.35));
+            let br = RectF::new(area.x, feed_top, area.w, 32.0);
+            p.fill_round_rect(br, 10.0, Rgba::rgba8(52, 211, 153, 0.12));
             p.text(
-                RectF::new(br.x + 12.0, br.y, br.w - 128.0, br.h),
+                RectF::new(br.x + 12.0, br.y, br.w - 126.0, br.h),
                 s.ai_pilot_desc,
-                11.0,
+                10.5,
                 450,
-                theme.text_primary,
+                white,
                 TextAlign::Left,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 108.0, br.y + 6.0, 100.0, 22.0),
+                RectF::new(br.x + br.w - 106.0, br.y + 5.0, 98.0, 22.0),
                 s.pilot_watch_active,
                 Rgba::rgba8(52, 211, 153, 0.25),
-                Rgba::rgba8(110, 231, 183, 1.0),
+                Rgba::rgba8(167, 243, 208, 1.0),
                 None,
                 Action::PilotWatchActive,
             );
-            feed_top += 42.0;
+            feed_top += 40.0;
         }
         PilotStatus::AwaitingApproval(plan) => {
-            let br = RectF::new(area.x, feed_top, area.w, 60.0);
-            p.fill_round_rect(br, 13.0, Rgba::rgba8(251, 191, 36, 0.14));
-            p.stroke_round_rect(br, 13.0, 1.0, Rgba::rgba8(251, 191, 36, 0.5));
+            let br = RectF::new(area.x, feed_top, area.w, 56.0);
+            p.fill_round_rect(br, 12.0, Rgba::rgba8(251, 191, 36, 0.14));
             p.text(
-                RectF::new(br.x + 12.0, br.y + 5.0, br.w - 168.0, 18.0),
+                RectF::new(br.x + 12.0, br.y + 5.0, br.w - 166.0, 18.0),
                 &format!("{} · {}", s.pilot_approval_title, plan.target_app),
                 11.0,
                 600,
@@ -220,15 +178,15 @@ pub fn draw_ai_panel(
                 TextAlign::Left,
             );
             p.text(
-                RectF::new(br.x + 12.0, br.y + 26.0, br.w - 168.0, 26.0),
+                RectF::new(br.x + 12.0, br.y + 25.0, br.w - 166.0, 24.0),
                 &plan.prompt,
                 11.0,
                 450,
-                theme.text_primary,
+                white,
                 TextAlign::Left,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 150.0, br.y + 18.0, 82.0, 24.0),
+                RectF::new(br.x + br.w - 148.0, br.y + 16.0, 80.0, 24.0),
                 s.pilot_approve,
                 Rgba::rgba8(52, 211, 153, 0.28),
                 Rgba::rgba8(167, 243, 208, 1.0),
@@ -236,19 +194,18 @@ pub fn draw_ai_panel(
                 Action::PilotApprove,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 62.0, br.y + 18.0, 52.0, 24.0),
+                RectF::new(br.x + br.w - 62.0, br.y + 16.0, 52.0, 24.0),
                 s.pilot_cancel,
-                theme.card,
+                Rgba::rgba8(255, 255, 255, 0.08),
                 theme.text_secondary,
                 None,
                 Action::PilotCancel,
             );
-            feed_top += 68.0;
+            feed_top += 64.0;
         }
         PilotStatus::Takeover { app, step } => {
-            let br = RectF::new(area.x, feed_top, area.w, 34.0);
-            p.fill_round_rect(br, 11.0, Rgba::rgba8(244, 63, 94, 0.16));
-            p.stroke_round_rect(br, 11.0, 1.0, Rgba::rgba8(244, 63, 94, 0.5));
+            let br = RectF::new(area.x, feed_top, area.w, 32.0);
+            p.fill_round_rect(br, 10.0, Rgba::rgba8(244, 63, 94, 0.16));
             p.text(
                 RectF::new(br.x + 12.0, br.y, br.w - 86.0, br.h),
                 &format!("{} · {app}: {step}", s.pilot_takeover),
@@ -258,14 +215,14 @@ pub fn draw_ai_panel(
                 TextAlign::Left,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 66.0, br.y + 6.0, 58.0, 22.0),
+                RectF::new(br.x + br.w - 66.0, br.y + 5.0, 58.0, 22.0),
                 s.pilot_stop,
                 Rgba::rgba8(244, 63, 94, 0.35),
-                theme.text_primary,
+                white,
                 None,
                 Action::PilotStop,
             );
-            feed_top += 42.0;
+            feed_top += 40.0;
         }
         PilotStatus::Watching {
             app,
@@ -273,18 +230,17 @@ pub fn draw_ai_panel(
             last_note,
             ..
         } => {
-            let br = RectF::new(area.x, feed_top, area.w, 34.0);
-            p.fill_round_rect(br, 11.0, Rgba::rgba8(52, 211, 153, 0.14));
-            p.stroke_round_rect(br, 11.0, 1.0, Rgba::rgba8(52, 211, 153, 0.45));
+            let br = RectF::new(area.x, feed_top, area.w, 32.0);
+            p.fill_round_rect(br, 10.0, Rgba::rgba8(52, 211, 153, 0.13));
             p.fill_ellipse(
-                br.x + 14.0,
+                br.x + 13.0,
                 br.y + br.h * 0.5,
-                4.0,
-                4.0,
+                3.5,
+                3.5,
                 Rgba::rgba8(52, 211, 153, 1.0),
             );
             p.text(
-                RectF::new(br.x + 24.0, br.y, br.w - 102.0, br.h),
+                RectF::new(br.x + 23.0, br.y, br.w - 100.0, br.h),
                 &format!("{} · {app} (#{checks}) · {last_note}", s.pilot_watching),
                 11.0,
                 550,
@@ -292,25 +248,24 @@ pub fn draw_ai_panel(
                 TextAlign::Left,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 66.0, br.y + 6.0, 58.0, 22.0),
+                RectF::new(br.x + br.w - 66.0, br.y + 5.0, 58.0, 22.0),
                 s.pilot_stop,
-                theme.card,
-                theme.text_primary,
+                Rgba::rgba8(255, 255, 255, 0.09),
+                white,
                 None,
                 Action::PilotStop,
             );
-            feed_top += 42.0;
+            feed_top += 40.0;
         }
         PilotStatus::NeedsInput {
             app,
             hwnd_raw,
             reason,
         } => {
-            let br = RectF::new(area.x, feed_top, area.w, 40.0);
-            p.fill_round_rect(br, 11.0, Rgba::rgba8(251, 191, 36, 0.18));
-            p.stroke_round_rect(br, 11.0, 1.0, Rgba::rgba8(251, 191, 36, 0.55));
+            let br = RectF::new(area.x, feed_top, area.w, 38.0);
+            p.fill_round_rect(br, 10.0, Rgba::rgba8(251, 191, 36, 0.16));
             p.text(
-                RectF::new(br.x + 12.0, br.y + 4.0, br.w - 134.0, 32.0),
+                RectF::new(br.x + 12.0, br.y + 3.0, br.w - 134.0, 32.0),
                 &format!("{} · {app}: {reason}", s.pilot_needs_input),
                 11.0,
                 550,
@@ -318,31 +273,30 @@ pub fn draw_ai_panel(
                 TextAlign::Left,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 118.0, br.y + 9.0, 56.0, 22.0),
+                RectF::new(br.x + br.w - 118.0, br.y + 8.0, 56.0, 22.0),
                 s.pilot_focus,
-                theme.accent_soft,
-                theme.accent,
+                Rgba::rgba8(255, 255, 255, 0.14),
+                white,
                 None,
                 Action::PilotFocusWindow(*hwnd_raw),
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 56.0, br.y + 9.0, 48.0, 22.0),
+                RectF::new(br.x + br.w - 56.0, br.y + 8.0, 48.0, 22.0),
                 s.pilot_dismiss,
-                theme.card,
+                transparent,
                 theme.text_secondary,
                 None,
                 Action::PilotDismiss,
             );
-            feed_top += 48.0;
+            feed_top += 46.0;
         }
         PilotStatus::Done {
             app,
             hwnd_raw,
             summary,
         } => {
-            let br = RectF::new(area.x, feed_top, area.w, 36.0);
-            p.fill_round_rect(br, 11.0, Rgba::rgba8(52, 211, 153, 0.16));
-            p.stroke_round_rect(br, 11.0, 1.0, Rgba::rgba8(52, 211, 153, 0.5));
+            let br = RectF::new(area.x, feed_top, area.w, 34.0);
+            p.fill_round_rect(br, 10.0, Rgba::rgba8(52, 211, 153, 0.15));
             p.text(
                 RectF::new(br.x + 12.0, br.y, br.w - 134.0, br.h),
                 &format!("{} · {app}: {summary}", s.pilot_done),
@@ -352,27 +306,26 @@ pub fn draw_ai_panel(
                 TextAlign::Left,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 118.0, br.y + 7.0, 56.0, 22.0),
+                RectF::new(br.x + br.w - 118.0, br.y + 6.0, 56.0, 22.0),
                 s.pilot_focus,
-                theme.accent_soft,
-                theme.accent,
+                Rgba::rgba8(255, 255, 255, 0.14),
+                white,
                 None,
                 Action::PilotFocusWindow(*hwnd_raw),
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 56.0, br.y + 7.0, 48.0, 22.0),
+                RectF::new(br.x + br.w - 56.0, br.y + 6.0, 48.0, 22.0),
                 s.pilot_dismiss,
-                theme.card,
+                transparent,
                 theme.text_secondary,
                 None,
                 Action::PilotDismiss,
             );
-            feed_top += 44.0;
+            feed_top += 42.0;
         }
         PilotStatus::Stopped { reason } => {
-            let br = RectF::new(area.x, feed_top, area.w, 30.0);
-            p.fill_round_rect(br, 11.0, theme.card);
-            p.stroke_round_rect(br, 11.0, 1.0, theme.border);
+            let br = RectF::new(area.x, feed_top, area.w, 28.0);
+            p.fill_round_rect(br, 10.0, Rgba::rgba8(255, 255, 255, 0.06));
             p.text(
                 RectF::new(br.x + 12.0, br.y, br.w - 72.0, br.h),
                 &format!("{} · {reason}", s.pilot_stopped),
@@ -382,44 +335,47 @@ pub fn draw_ai_panel(
                 TextAlign::Left,
             );
             p.pill_button(
-                RectF::new(br.x + br.w - 56.0, br.y + 4.0, 48.0, 22.0),
+                RectF::new(br.x + br.w - 56.0, br.y + 3.0, 48.0, 22.0),
                 s.pilot_dismiss,
-                theme.card,
+                transparent,
                 theme.text_secondary,
                 None,
                 Action::PilotDismiss,
             );
-            feed_top += 38.0;
+            feed_top += 36.0;
         }
         PilotStatus::Idle => {}
     }
 
-    // 3. Message feed + bottom pill composer
-    let input_h = 38.0;
+    // 3. Feed + floating borderless pill composer
+    let input_h = 36.0;
     let input_y = area.y + area.h - input_h;
-    let attach_h = if attachment_label.is_some() { 28.0 } else { 0.0 };
+    let attach_h = if attachment_label.is_some() { 26.0 } else { 0.0 };
     let feed_h = (input_y - attach_h - 8.0 - feed_top).max(40.0);
     let feed_r = RectF::new(area.x, feed_top, area.w, feed_h);
 
     let mut total_h = 0.0f32;
     if messages.is_empty() {
-        p.fill_round_rect(feed_r, 16.0, theme.card);
-        p.stroke_round_rect(feed_r, 16.0, 1.0, theme.border);
         let cx = feed_r.x + feed_r.w * 0.5;
-        let cy = feed_r.y + feed_r.h * 0.34;
-        p.fill_ellipse(cx, cy, 22.0, 22.0, theme.accent_soft);
-        icons::sparkle_ai(p, cx, cy, 18.0, theme.accent);
+        let cy = feed_r.y + feed_r.h * 0.36;
+        p.fill_ellipse(cx, cy, 20.0, 20.0, Rgba::rgba8(255, 255, 255, 0.07));
+        p.fluent_icon(
+            RectF::new(cx - 12.0, cy - 12.0, 24.0, 24.0),
+            icons::SPARKLE,
+            15.0,
+            white,
+        );
         let hint = if !cfg.ai.is_ready() {
             s.ai_config_needed
         } else {
             s.ai_empty_hint
         };
         p.text_wrap(
-            RectF::new(feed_r.x + 32.0, cy + 28.0, feed_r.w - 64.0, 56.0),
+            RectF::new(feed_r.x + 36.0, cy + 26.0, feed_r.w - 72.0, 48.0),
             hint,
-            12.0,
+            11.5,
             450,
-            theme.text_secondary,
+            theme.text_muted,
             TextAlign::Center,
         );
     } else {
@@ -429,7 +385,7 @@ pub fn draw_ai_panel(
 
         for (idx, msg) in messages.iter().enumerate() {
             let is_user = msg.role == "user";
-            let bubble_max_w = if is_user { area.w * 0.78 } else { area.w - 2.0 };
+            let bubble_max_w = if is_user { area.w * 0.76 } else { area.w - 2.0 };
             let text_w = bubble_max_w - 26.0;
 
             let thought_h = if !is_user && !msg.thought.is_empty() {
@@ -447,7 +403,7 @@ pub fn draw_ai_panel(
                 &msg.text
             };
             let body_h = estimate_wrapped_height(display_text, text_w, 12.0);
-            let footer_h = if !is_user && !msg.text.is_empty() { 24.0 } else { 0.0 };
+            let footer_h = if !is_user && !msg.text.is_empty() { 22.0 } else { 0.0 };
             let card_h = 12.0 + thought_h + body_h + footer_h;
 
             let bx_card = if is_user {
@@ -461,50 +417,37 @@ pub fn draw_ai_panel(
                     cr,
                     14.0,
                     if is_user {
-                        theme.accent_soft
+                        Rgba::rgba8(255, 255, 255, 0.14)
                     } else {
-                        theme.surface_elevated
-                    },
-                );
-                p.stroke_round_rect(
-                    cr,
-                    14.0,
-                    1.0,
-                    if is_user {
-                        theme.accent.with_alpha(0.32)
-                    } else {
-                        theme.border
+                        Rgba::rgba8(255, 255, 255, 0.055)
                     },
                 );
 
                 let mut cy = cr.y + 7.0;
                 if !is_user && !msg.thought.is_empty() {
-                    let pill_r = RectF::new(cr.x + 12.0, cy, 108.0, 20.0);
+                    let pill_r = RectF::new(cr.x + 12.0, cy, 96.0, 18.0);
                     let lbl = s.ai_thinking_label;
-                    p.icon_button(
-                        pill_r,
-                        10.0,
-                        Rgba::rgba8(255, 255, 255, 0.06),
-                        Rgba::rgba8(255, 255, 255, 0.12),
-                        None,
-                        Action::AiToggleThought(idx),
-                        |p, br, _| {
+                    p.icon_button(pill_r, 9.0, transparent, ghost_hov, None, Action::AiToggleThought(idx), |p, br, _| {
+                        p.fluent_icon(
+                            RectF::new(br.x + 2.0, br.y, 14.0, br.h),
                             if msg.thought_expanded {
-                                icons::chevron_down(p, br.x + 12.0, br.y + 10.0, 10.0, theme.text_muted);
+                                icons::CHEVRON_DOWN
                             } else {
-                                icons::chevron_right(p, br.x + 12.0, br.y + 10.0, 10.0, theme.text_muted);
-                            }
-                            p.text(
-                                RectF::new(br.x + 20.0, br.y, br.w - 26.0, br.h),
-                                lbl,
-                                10.5,
-                                500,
-                                theme.text_muted,
-                                TextAlign::Left,
-                            );
-                        },
-                    );
-                    cy += 24.0;
+                                icons::CHEVRON_RIGHT
+                            },
+                            8.5,
+                            theme.text_muted,
+                        );
+                        p.text(
+                            RectF::new(br.x + 18.0, br.y, br.w - 22.0, br.h),
+                            lbl,
+                            10.5,
+                            500,
+                            theme.text_muted,
+                            TextAlign::Left,
+                        );
+                    });
+                    cy += 22.0;
                     if msg.thought_expanded {
                         let th = estimate_wrapped_height(&msg.thought, text_w - 10.0, 10.5);
                         p.text_wrap(
@@ -524,28 +467,28 @@ pub fn draw_ai_panel(
                     display_text,
                     12.0,
                     450,
-                    theme.text_primary,
+                    white,
                     TextAlign::Left,
                 );
                 cy += body_h;
 
                 if !is_user && !msg.text.is_empty() {
-                    let copy_r = RectF::new(cr.x + 12.0, cy, 48.0, 20.0);
+                    let copy_r = RectF::new(cr.x + 12.0, cy, 46.0, 18.0);
                     p.pill_button(
                         copy_r,
                         s.ai_copy,
-                        Rgba::rgba8(255, 255, 255, 0.07),
-                        theme.text_secondary,
+                        transparent,
+                        theme.text_muted,
                         None,
                         Action::AiCopyMessage(idx),
                     );
                     if extract_first_code_block(&msg.text).is_some() {
-                        let code_r = RectF::new(copy_r.x + copy_r.w + 6.0, cy, 70.0, 20.0);
+                        let code_r = RectF::new(copy_r.x + copy_r.w + 4.0, cy, 64.0, 18.0);
                         p.pill_button(
                             code_r,
                             s.ai_copy_code,
-                            theme.accent_soft,
-                            theme.accent,
+                            transparent,
+                            theme.text_secondary,
                             None,
                             Action::AiCopyCode(idx),
                         );
@@ -558,51 +501,43 @@ pub fn draw_ai_panel(
         p.pop_clip();
     }
 
-    // Attachment chip (no raw emojis)
+    // Attachment chip
     if let Some(lbl) = attachment_label {
-        let chip_w = (p.measure_text_width(lbl, 10.5, 500) + 60.0).min(area.w);
-        let chip = RectF::new(area.x, input_y - 28.0, chip_w, 22.0);
-        p.fill_round_rect(chip, 11.0, theme.accent_soft);
-        p.stroke_round_rect(chip, 11.0, 1.0, theme.accent.with_alpha(0.42));
-        icons::file_doc(p, chip.x + 12.0, chip.y + 11.0, 11.0, theme.accent);
+        let chip_w = (p.measure_text_width(lbl, 10.5, 500) + 52.0).min(area.w);
+        let chip = RectF::new(area.x, input_y - 26.0, chip_w, 20.0);
+        p.fill_round_rect(chip, 10.0, Rgba::rgba8(255, 255, 255, 0.11));
+        p.fluent_icon(RectF::new(chip.x + 6.0, chip.y, 14.0, chip.h), icons::FILE, 10.0, white);
         p.text(
-            RectF::new(chip.x + 22.0, chip.y, chip.w - 44.0, chip.h),
+            RectF::new(chip.x + 22.0, chip.y, chip.w - 42.0, chip.h),
             lbl,
             10.5,
             500,
-            theme.accent,
+            white,
             TextAlign::Left,
         );
         p.icon_button(
-            RectF::new(chip.x + chip.w - 20.0, chip.y + 2.0, 18.0, 18.0),
+            RectF::new(chip.x + chip.w - 19.0, chip.y + 1.0, 18.0, 18.0),
             9.0,
-            Rgba::rgba8(0, 0, 0, 0.0),
-            Rgba::rgba8(255, 255, 255, 0.14),
+            transparent,
+            ghost_hov,
             None,
             Action::AiClearAttachment,
-            |p, br, _| icons::close_x(p, br.x + 9.0, br.y + 9.0, 9.0, theme.accent),
+            |p, br, _| p.fluent_icon(br, icons::CLOSE, 8.5, theme.text_secondary),
         );
     }
 
-    // Pill composer bar + circular vector Send/Stop button
+    // Floating borderless pill composer + pure-white Send circle
     let input_r = RectF::new(area.x, input_y, area.w - input_h - 8.0, input_h);
-    p.fill_round_rect(input_r, input_h * 0.5, Rgba::rgba8(0, 0, 0, 0.34));
-    p.stroke_round_rect(
-        input_r,
-        input_h * 0.5,
-        1.0,
-        if ai_input.focused {
-            theme.accent.with_alpha(0.75)
-        } else if pilot_mode {
-            Rgba::rgba8(52, 211, 153, 0.55)
-        } else {
-            theme.border
-        },
-    );
+    p.fill_round_rect(input_r, input_h * 0.5, Rgba::rgba8(255, 255, 255, 0.08));
+    if ai_input.focused {
+        p.stroke_round_rect(input_r, input_h * 0.5, 1.0, Rgba::rgba8(255, 255, 255, 0.28));
+    } else if pilot_mode {
+        p.stroke_round_rect(input_r, input_h * 0.5, 1.0, Rgba::rgba8(52, 211, 153, 0.45));
+    }
     p.hit(input_r, Action::FocusAiInput);
 
     let text_x = input_r.x + 16.0;
-    let inner_w = input_r.w - 32.0;
+    let inner_w = input_r.w - 30.0;
     let placeholder = if pilot_mode {
         s.ai_pilot_placeholder
     } else {
@@ -618,7 +553,7 @@ pub fn draw_ai_panel(
             TextAlign::Left,
         );
         if ai_input.focused && caret_visible {
-            p.text_cursor(text_x, input_r.y + 10.0, 18.0, theme.accent);
+            p.text_cursor(text_x, input_r.y + 9.0, 18.0, white);
         }
     } else {
         p.push_clip(RectF::new(text_x, input_r.y, inner_w, input_r.h));
@@ -627,13 +562,13 @@ pub fn draw_ai_panel(
             &ai_input.text,
             12.0,
             450,
-            theme.text_primary,
+            white,
             TextAlign::Left,
         );
         if ai_input.focused && caret_visible {
             let prefix_w = p.measure_text_width(ai_input.before_cursor(), 12.0, 450);
             let cx = (text_x + prefix_w).min(input_r.x + input_r.w - 14.0);
-            p.text_cursor(cx, input_r.y + 10.0, 18.0, theme.accent);
+            p.text_cursor(cx, input_r.y + 9.0, 18.0, white);
         }
         p.pop_clip();
     }
@@ -643,42 +578,21 @@ pub fn draw_ai_panel(
         p.icon_button(
             send_r,
             input_h * 0.5,
-            Rgba::rgba8(244, 63, 94, 0.85),
+            Rgba::rgba8(244, 63, 94, 0.88),
             Rgba::rgba8(244, 63, 94, 1.0),
             None,
             Action::AiStopStream,
-            |p, br, _| {
-                icons::stop_square(
-                    p,
-                    br.x + br.w * 0.5,
-                    br.y + br.h * 0.5,
-                    15.0,
-                    Rgba::rgba8(255, 255, 255, 0.96),
-                );
-            },
+            |p, br, _| p.fluent_icon(br, icons::STOP, 11.5, white),
         );
     } else {
         p.icon_button(
             send_r,
             input_h * 0.5,
-            theme.accent,
-            Rgba {
-                r: (theme.accent.r + 0.10).min(1.0),
-                g: (theme.accent.g + 0.10).min(1.0),
-                b: (theme.accent.b + 0.10).min(1.0),
-                a: 1.0,
-            },
+            white,
+            Rgba::rgba8(255, 255, 255, 1.0),
             None,
             Action::AiSend,
-            |p, br, _| {
-                icons::send_arrow(
-                    p,
-                    br.x + br.w * 0.5,
-                    br.y + br.h * 0.5,
-                    16.0,
-                    Rgba::rgba8(10, 14, 20, 0.96),
-                );
-            },
+            |p, br, _| p.fluent_icon(br, icons::SEND, 13.0, obsidian),
         );
     }
 

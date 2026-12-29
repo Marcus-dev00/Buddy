@@ -12,6 +12,7 @@ use windows::UI::Composition::{
     CompositionStretch, ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -343,6 +344,15 @@ impl QuickSearchWindow {
                 Some(hinst.into()),
                 None,
             )?
+        };
+        let use_host_backdrop: i32 = 1;
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                &use_host_backdrop as *const i32 as *const std::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            )
         };
 
         let actual_dpi = unsafe { GetDpiForWindow(hwnd).max(96) };

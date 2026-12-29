@@ -1,5 +1,6 @@
-//! Quick Controls tab: macOS Control Center wide pill sliders for Volume & Brightness,
-//! 3×2 icon-badge toggle tiles, and sleek per-app audio mixer rows.
+//! Quick Controls tab (`492×278`): Authentic Apple Control Center —
+//! 1:1 pixel-accurate full-width white capsule sliders (zero cursor offset!),
+//! 3×2 borderless tiles with pure-white active fill + obsidian icons, and slim mixer.
 
 use crate::config::{Config, IdleFace, Rgba, Theme};
 use crate::controls::ControlsSnapshot;
@@ -27,59 +28,40 @@ pub fn draw_controls_panel(
     out_rects.master_vol_bar = RectF::new(0.0, 0.0, 0.0, 0.0);
     out_rects.brightness_bar = RectF::new(0.0, 0.0, 0.0, 0.0);
 
-    // 1. Wide macOS Control Center Volume Pill
+    let white = Rgba::rgba8(245, 245, 247, 0.96);
+    let warm_white = Rgba::rgba8(255, 244, 214, 0.96);
+    let obsidian = Rgba::rgba8(10, 11, 14, 0.96);
+    let track_bg = Rgba::rgba8(255, 255, 255, 0.09);
+
+    // 1. Pixel-accurate full-width Volume capsule slider (0..100% maps across ENTIRE pill!)
     let pill_h = 34.0;
-    let vol_r = RectF::new(area.x, area.y, area.w, pill_h);
+    let vol_r = RectF::new(area.x, area.y + 2.0, area.w, pill_h);
     let vol_frac = if snap.master_muted {
         0.0
     } else {
         snap.master_vol as f32 / 100.0
     };
-    p.fill_round_rect(vol_r, pill_h * 0.5, theme.card);
+    p.fill_round_rect(vol_r, pill_h * 0.5, track_bg);
     if vol_frac > 0.01 {
         let fw = (vol_r.w * vol_frac).max(pill_h);
-        p.fill_round_rect(
-            RectF::new(vol_r.x, vol_r.y, fw, pill_h),
-            pill_h * 0.5,
-            theme.accent.with_alpha(0.32),
-        );
+        p.fill_round_rect(RectF::new(vol_r.x, vol_r.y, fw, pill_h), pill_h * 0.5, white);
     }
-    p.stroke_round_rect(vol_r, pill_h * 0.5, 1.0, theme.border);
-
-    let mute_r = RectF::new(vol_r.x + 2.0, vol_r.y + 2.0, 34.0, pill_h - 4.0);
-    p.icon_button(
+    let vol_icon_dark = vol_frac > 0.02;
+    let vol_label_dark = vol_frac > 0.24;
+    let vol_pct_dark = vol_frac > 0.90;
+    let mute_r = RectF::new(vol_r.x, vol_r.y, 36.0, pill_h);
+    p.fluent_icon(
         mute_r,
-        15.0,
-        if snap.master_muted {
-            Rgba::rgba8(244, 63, 94, 0.25)
-        } else {
-            Rgba::rgba8(255, 255, 255, 0.0)
-        },
-        Rgba::rgba8(255, 255, 255, 0.12),
-        None,
-        Action::ToggleMasterMute,
-        |p, br, _| {
-            icons::volume(
-                p,
-                br.x + br.w * 0.5,
-                br.y + br.h * 0.5,
-                16.0,
-                snap.master_muted,
-                vol_frac,
-                if snap.master_muted {
-                    Rgba::rgba8(251, 113, 133, 0.96)
-                } else {
-                    theme.text_primary
-                },
-            );
-        },
+        if snap.master_muted { icons::MUTE } else { icons::VOLUME },
+        14.0,
+        if vol_icon_dark { obsidian } else { white },
     );
     p.text(
-        RectF::new(vol_r.x + 42.0, vol_r.y, 160.0, pill_h),
+        RectF::new(vol_r.x + 38.0, vol_r.y, 120.0, pill_h),
         s.controls_vol,
-        12.5,
+        12.0,
         600,
-        theme.text_primary,
+        if vol_label_dark { obsidian } else { white },
         TextAlign::Left,
     );
     p.text(
@@ -89,48 +71,50 @@ pub fn draw_controls_panel(
         } else {
             format!("{}%", snap.master_vol)
         },
-        12.0,
+        11.5,
         600,
-        theme.text_primary,
+        if vol_pct_dark { obsidian } else { theme.text_secondary },
         TextAlign::Right,
     );
-    let vol_track = RectF::new(vol_r.x + 38.0, vol_r.y, vol_r.w - 38.0, pill_h);
-    out_rects.master_vol_bar = vol_track;
-    p.hit(vol_track, Action::MasterVolStart);
+    // Register full-pill drag first, then left-icon mute click on top
+    out_rects.master_vol_bar = vol_r;
+    p.hit(vol_r, Action::MasterVolStart);
+    p.hit(mute_r, Action::ToggleMasterMute);
 
-    // 2. Wide macOS Control Center Brightness Pill
+    // 2. Pixel-accurate full-width Brightness capsule slider
     let br_r = RectF::new(area.x, vol_r.y + pill_h + 8.0, area.w, pill_h);
     let br_avail = snap.brightness.is_some();
     let br_pct = snap.brightness.unwrap_or(0);
     let br_frac = br_pct as f32 / 100.0;
-    p.fill_round_rect(br_r, pill_h * 0.5, theme.card);
+    p.fill_round_rect(br_r, pill_h * 0.5, track_bg);
     if br_avail && br_frac > 0.01 {
         let fw = (br_r.w * br_frac).max(pill_h);
-        p.fill_round_rect(
-            RectF::new(br_r.x, br_r.y, fw, pill_h),
-            pill_h * 0.5,
-            Rgba::rgba8(251, 191, 36, 0.28),
-        );
+        p.fill_round_rect(RectF::new(br_r.x, br_r.y, fw, pill_h), pill_h * 0.5, warm_white);
     }
-    p.stroke_round_rect(br_r, pill_h * 0.5, 1.0, theme.border);
-    icons::sun(
-        p,
-        br_r.x + 19.0,
-        br_r.y + pill_h * 0.5,
-        16.0,
-        if br_avail {
-            Rgba::rgba8(253, 224, 71, 0.96)
+    let br_icon_dark = br_avail && br_frac > 0.02;
+    let br_label_dark = br_avail && br_frac > 0.24;
+    let br_pct_dark = br_avail && br_frac > 0.90;
+    p.fluent_icon(
+        RectF::new(br_r.x, br_r.y, 36.0, pill_h),
+        icons::BRIGHTNESS,
+        14.0,
+        if br_icon_dark {
+            obsidian
+        } else if br_avail {
+            white
         } else {
             theme.text_muted
         },
     );
     p.text(
-        RectF::new(br_r.x + 42.0, br_r.y, 180.0, pill_h),
+        RectF::new(br_r.x + 38.0, br_r.y, 160.0, pill_h),
         s.controls_brightness,
-        12.5,
+        12.0,
         600,
-        if br_avail {
-            theme.text_primary
+        if br_label_dark {
+            obsidian
+        } else if br_avail {
+            white
         } else {
             theme.text_muted
         },
@@ -142,28 +126,29 @@ pub fn draw_controls_panel(
             Some(v) => format!("{v}%"),
             None => s.controls_brightness_na.to_string(),
         },
-        12.0,
+        11.5,
         600,
-        if br_avail {
-            theme.text_primary
+        if br_pct_dark {
+            obsidian
+        } else if br_avail {
+            theme.text_secondary
         } else {
             theme.text_muted
         },
         TextAlign::Right,
     );
     if br_avail {
-        let br_track = RectF::new(br_r.x + 38.0, br_r.y, br_r.w - 38.0, pill_h);
-        out_rects.brightness_bar = br_track;
-        p.hit(br_track, Action::BrightnessStart);
+        out_rects.brightness_bar = br_r;
+        p.hit(br_r, Action::BrightnessStart);
     }
 
-    // 3. 3×2 icon-badge toggle tiles
+    // 3. 3×2 borderless Apple Control Center tiles (pure-white active fill!)
     let gap = 8.0;
     let tw = (area.w - gap * 2.0) / 3.0;
-    let th = 50.0;
+    let th = 48.0;
     let grid_y = br_r.y + pill_h + 12.0;
 
-    let tile_specs: [(&str, &str, bool, bool, Action, u8); 6] = [
+    let tiles = [
         (
             s.controls_wifi,
             if !snap.wifi.supported {
@@ -176,7 +161,7 @@ pub fn draw_controls_panel(
             snap.wifi.supported && snap.wifi.on,
             snap.wifi.supported,
             Action::ToggleWifi,
-            0,
+            icons::WIFI,
         ),
         (
             s.controls_bluetooth,
@@ -190,7 +175,7 @@ pub fn draw_controls_panel(
             snap.bluetooth.supported && snap.bluetooth.on,
             snap.bluetooth.supported,
             Action::ToggleBluetooth,
-            1,
+            icons::BLUETOOTH,
         ),
         (
             s.controls_night_light,
@@ -202,7 +187,7 @@ pub fn draw_controls_panel(
             snap.night_light == Some(true),
             true,
             Action::ToggleNightLight,
-            2,
+            icons::NIGHT_LIGHT,
         ),
         (
             s.controls_dnd,
@@ -214,7 +199,7 @@ pub fn draw_controls_panel(
             snap.dnd == Some(true),
             true,
             Action::ToggleDnd,
-            3,
+            icons::DND,
         ),
         (
             s.controls_keep_awake,
@@ -222,7 +207,7 @@ pub fn draw_controls_panel(
             snap.keep_awake,
             true,
             Action::ToggleKeepAwake,
-            4,
+            icons::KEEP_AWAKE,
         ),
         (
             s.settings_idle_face,
@@ -233,85 +218,62 @@ pub fn draw_controls_panel(
             cfg.idle_face == IdleFace::Eyes,
             true,
             Action::ToggleIdleFace,
-            5,
+            if cfg.idle_face == IdleFace::Eyes {
+                icons::EYES
+            } else {
+                icons::CLOCK
+            },
         ),
     ];
 
-    for (idx, (label, val, active, enabled, action, icon_id)) in tile_specs.iter().enumerate() {
+    for (idx, (label, val, active, enabled, action, glyph)) in tiles.iter().enumerate() {
         let col = (idx % 3) as f32;
         let row = (idx / 3) as f32;
         let tr = RectF::new(area.x + col * (tw + gap), grid_y + row * (th + gap), tw, th);
         let hov = *enabled && p.is_hovered(*action);
         let bg = if *active {
-            theme.accent_soft.with_alpha(if hov { 0.28 } else { 0.20 })
+            if hov { Rgba::rgba8(255, 255, 255, 1.0) } else { white }
         } else if hov {
-            theme.card_hover
+            Rgba::rgba8(255, 255, 255, 0.12)
         } else {
-            theme.card
-        };
-        let bc = if *active {
-            theme.accent.with_alpha(0.50)
-        } else {
-            theme.border
+            Rgba::rgba8(255, 255, 255, 0.065)
         };
         p.fill_round_rect(tr, 14.0, bg);
-        p.stroke_round_rect(tr, 14.0, 1.0, bc);
 
-        // 30×30 circular icon badge
-        let badge_cx = tr.x + 25.0;
-        let badge_cy = tr.y + tr.h * 0.5;
-        p.fill_ellipse(
-            badge_cx,
-            badge_cy,
-            15.0,
-            15.0,
-            if *active {
-                theme.accent
-            } else {
-                Rgba::rgba8(255, 255, 255, 0.10)
-            },
-        );
         let icon_fg = if *active {
-            Rgba::rgba8(10, 14, 20, 0.96)
+            obsidian
         } else if *enabled {
-            theme.text_primary
+            white
         } else {
             theme.text_muted
         };
-        match icon_id {
-            0 => icons::wifi(p, badge_cx, badge_cy, 15.0, icon_fg),
-            1 => icons::bluetooth(p, badge_cx, badge_cy, 15.0, icon_fg),
-            2 => icons::moon(p, badge_cx, badge_cy, 14.0, icon_fg),
-            3 => icons::bell_off(p, badge_cx, badge_cy, 14.0, icon_fg),
-            4 => icons::bolt(p, badge_cx, badge_cy, 14.0, icon_fg),
-            _ => {
-                if cfg.idle_face == IdleFace::Eyes {
-                    icons::eyes(p, badge_cx, badge_cy, 14.0, icon_fg);
-                } else {
-                    icons::clock(p, badge_cx, badge_cy, 14.0, icon_fg);
-                }
-            }
-        }
-
+        p.fluent_icon(
+            RectF::new(tr.x + 8.0, tr.y + (tr.h - 28.0) * 0.5, 28.0, 28.0),
+            glyph,
+            15.0,
+            icon_fg,
+        );
         p.text(
-            RectF::new(tr.x + 48.0, tr.y + 8.0, tr.w - 56.0, 18.0),
+            RectF::new(tr.x + 40.0, tr.y + 8.0, tr.w - 48.0, 17.0),
             label,
-            12.0,
+            11.5,
             600,
-            if *enabled {
-                theme.text_primary
+            if *active {
+                obsidian
+            } else if *enabled {
+                white
             } else {
                 theme.text_muted
             },
             TextAlign::Left,
         );
         p.text(
-            RectF::new(tr.x + 48.0, tr.y + 25.0, tr.w - 56.0, 16.0),
+            RectF::new(tr.x + 40.0, tr.y + 24.0, tr.w - 48.0, 15.0),
             val,
-            10.5,
+            10.0,
             500,
             if *active {
-                theme.accent
+                obsidian.with_alpha(0.65)
             } else {
                 theme.text_muted
             },
@@ -322,75 +284,46 @@ pub fn draw_controls_panel(
         }
     }
 
-    // 4. Per-app audio mixer card
-    let mixer_y = grid_y + th * 2.0 + gap + 12.0;
-    let mixer_h = (area.y + area.h - mixer_y).max(60.0);
-    let mixer = RectF::new(area.x, mixer_y, area.w, mixer_h);
-    p.fill_round_rect(mixer, 16.0, theme.card);
-    p.stroke_round_rect(mixer, 16.0, 1.0, theme.border);
-    p.text(
-        RectF::new(mixer.x + 14.0, mixer.y + 8.0, 220.0, 18.0),
-        s.controls_mixer_title,
-        11.0,
-        600,
-        theme.text_secondary,
-        TextAlign::Left,
-    );
-
-    if snap.apps.is_empty() {
-        p.text(
-            RectF::new(mixer.x + 14.0, mixer.y + 26.0, mixer.w - 28.0, mixer.h - 32.0),
-            s.controls_mixer_empty,
-            11.5,
-            450,
-            theme.text_muted,
-            TextAlign::Center,
-        );
-        return;
-    }
-
-    let mut ry = mixer.y + 30.0;
-    for app in snap.apps.iter().take(4) {
-        if ry + 22.0 > mixer.y + mixer.h {
+    // 4. Clean borderless per-app audio mixer
+    let mut ry = grid_y + th * 2.0 + gap + 12.0;
+    for app in snap.apps.iter().take(2) {
+        if ry + 20.0 > area.y + area.h {
             break;
         }
-        let mbtn = RectF::new(mixer.x + 10.0, ry - 1.0, 24.0, 22.0);
+        let mbtn = RectF::new(area.x, ry - 2.0, 24.0, 22.0);
         p.icon_button(
             mbtn,
-            7.0,
-            Rgba::rgba8(255, 255, 255, 0.06),
-            Rgba::rgba8(255, 255, 255, 0.14),
+            11.0,
+            Rgba::rgba8(0, 0, 0, 0.0),
+            Rgba::rgba8(255, 255, 255, 0.10),
             None,
             Action::ToggleAppMute(app.pid),
             |p, br, _| {
-                icons::volume(
-                    p,
-                    br.x + 12.0,
-                    br.y + 11.0,
-                    12.5,
-                    app.muted,
-                    app.volume as f32 / 100.0,
-                    if app.muted { theme.text_muted } else { theme.accent },
+                p.fluent_icon(
+                    br,
+                    if app.muted { icons::MUTE } else { icons::VOLUME },
+                    11.5,
+                    if app.muted { theme.text_muted } else { white },
                 );
             },
         );
         p.text(
-            RectF::new(mixer.x + 42.0, ry, 134.0, 20.0),
+            RectF::new(area.x + 30.0, ry, 128.0, 18.0),
             &app.name,
-            11.5,
+            11.0,
             500,
-            theme.text_primary,
+            theme.text_secondary,
             TextAlign::Left,
         );
         p.text(
-            RectF::new(mixer.x + mixer.w - 48.0, ry, 34.0, 20.0),
+            RectF::new(area.x + area.w - 42.0, ry, 38.0, 18.0),
             &format!("{}%", app.volume),
             10.5,
             500,
             theme.text_muted,
             TextAlign::Right,
         );
-        let bar = RectF::new(mixer.x + 184.0, ry + 7.5, mixer.w - 240.0, 5.0);
+        let bar = RectF::new(area.x + 166.0, ry + 7.0, area.w - 216.0, 4.0);
         p.progress_bar(
             bar,
             if app.muted {
@@ -398,13 +331,13 @@ pub fn draw_controls_panel(
             } else {
                 app.volume as f32 / 100.0
             },
-            Rgba::rgba8(255, 255, 255, 0.14),
-            if app.muted { theme.text_muted } else { theme.accent },
-            true,
+            Rgba::rgba8(255, 255, 255, 0.13),
+            if app.muted { theme.text_muted } else { white },
+            false,
         );
         let hit = RectF::new(bar.x, bar.y - 7.0, bar.w, bar.h + 14.0);
         out_rects.app_bars.push((app.pid, hit));
         p.hit(hit, Action::AppVolStart(app.pid));
-        ry += 25.0;
+        ry += 24.0;
     }
 }

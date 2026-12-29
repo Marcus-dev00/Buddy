@@ -121,9 +121,10 @@ impl SettingsWindow {
         let _ = unsafe { AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, m.dpi) };
         let outer_w = wr.right - wr.left;
         let outer_h = wr.bottom - wr.top;
-        let min_y = m.work_y + (64.0 * scale).round() as i32;
+        let min_y = m.work_y + (264.0 * scale).round() as i32;
         let x = m.work_x + ((m.work_w - outer_w) / 2).max(0);
-        let y = (m.work_y + (m.work_h - outer_h) / 2).max(min_y);
+        let max_y = (m.work_y + m.work_h - outer_h - 12).max(m.work_y + 12);
+        let y = (m.work_y + (m.work_h - outer_h) / 2).max(min_y).min(max_y);
 
         let hwnd = unsafe {
             let hinst = GetModuleHandleW(None)?;
@@ -180,9 +181,10 @@ impl SettingsWindow {
                 unsafe { AdjustWindowRectExForDpi(&mut rwr, style, false, ex_style, actual_dpi) };
             let rw = rwr.right - rwr.left;
             let rh = rwr.bottom - rwr.top;
-            let r_min_y = m.work_y + (64.0 * actual_scale).round() as i32;
+            let r_min_y = m.work_y + (264.0 * actual_scale).round() as i32;
+            let r_max_y = (m.work_y + m.work_h - rh - 12).max(m.work_y + 12);
             let rx = m.work_x + ((m.work_w - rw) / 2).max(0);
-            let ry = (m.work_y + (m.work_h - rh) / 2).max(r_min_y);
+            let ry = (m.work_y + (m.work_h - rh) / 2).max(r_min_y).min(r_max_y);
             let _ = unsafe { SetWindowPos(hwnd, None, rx, ry, rw, rh, SWP_NOZORDER) };
         }
 
@@ -348,7 +350,7 @@ impl SettingsCtx {
     fn redraw(&mut self) {
         let _ = self
             .bg_brush
-            .SetColor(to_winrt_color(Rgba::rgba8(14, 16, 22, 1.0)));
+            .SetColor(to_winrt_color(Rgba::rgba8(14, 15, 19, 1.0)));
 
         let cfg = self.cfg.clone();
         let theme = self.theme;
@@ -389,15 +391,18 @@ impl SettingsCtx {
                 let tr = RectF::new(tx + i as f32 * (tab_w * 0.5) + 2.0, y + 3.0, tab_w * 0.5 - 4.0, 24.0);
                 let active = tab == t;
                 if active {
-                    p.fill_round_rect(tr, 12.0, theme.accent_soft);
-                    p.stroke_round_rect(tr, 12.0, 1.0, theme.accent.with_alpha(0.55));
+                    p.fill_round_rect(tr, 12.0, Rgba::rgba8(245, 245, 247, 0.96));
                 }
                 p.text(
                     tr,
                     label,
                     11.5,
                     if active { 600 } else { 450 },
-                    if active { theme.text_primary } else { theme.text_secondary },
+                    if active {
+                        Rgba::rgba8(10, 11, 14, 0.96)
+                    } else {
+                        theme.text_secondary
+                    },
                     TextAlign::Center,
                 );
                 local_hits.push((tr, LocalHit::Tab(t)));
@@ -423,15 +428,18 @@ impl SettingsCtx {
                         for (i, (txt, active, act)) in opts.iter().enumerate() {
                             let br = RectF::new(gx + i as f32 * sw + 2.0, y + 3.0, sw - 4.0, 24.0);
                             if *active {
-                                p.fill_round_rect(br, 12.0, theme.accent_soft);
-                                p.stroke_round_rect(br, 12.0, 1.0, theme.accent.with_alpha(0.55));
+                                p.fill_round_rect(br, 12.0, Rgba::rgba8(245, 245, 247, 0.96));
                             }
                             p.text(
                                 br,
                                 txt,
                                 11.5,
                                 if *active { 600 } else { 450 },
-                                if *active { theme.text_primary } else { theme.text_secondary },
+                                if *active {
+                                    Rgba::rgba8(10, 11, 14, 0.96)
+                                } else {
+                                    theme.text_secondary
+                                },
                                 TextAlign::Center,
                             );
                             p.hit(br, *act);
@@ -497,8 +505,12 @@ impl SettingsCtx {
                     p.fill_round_rect(bar, 3.0, Rgba::rgba8(255, 255, 255, 0.14));
                     let frac = (cfg.opacity.clamp(0, 100) as f32) / 100.0;
                     let fill_w = (bar.w * frac).max(6.0);
-                    p.fill_round_rect(RectF::new(bar.x, bar.y, fill_w, bar.h), 3.0, theme.accent);
-                    p.fill_ellipse(bar.x + fill_w, bar.y + 3.0, 6.5, 6.5, Rgba::rgba8(255, 255, 255, 0.98));
+                    p.fill_round_rect(
+                        RectF::new(bar.x, bar.y, fill_w, bar.h),
+                        3.0,
+                        Rgba::rgba8(245, 245, 247, 0.94),
+                    );
+                    p.fill_ellipse(bar.x + fill_w, bar.y + 3.0, 6.5, 6.5, Rgba::rgba8(255, 255, 255, 1.0));
                     y += 36.0;
 
                     p.line(x, y, x + w, y, 1.0, Rgba::rgba8(255, 255, 255, 0.08));
@@ -853,7 +865,8 @@ unsafe extern "system" fn settings_wnd_proc(
                         let mut next = ctx.cfg.clone();
                         next.opacity = opacity;
                         ctx.cfg.opacity = opacity;
-                        ctx.bus.send_cmd(AppCommand::ApplyConfig(next));
+                        ctx.redraw();
+                        ctx.bus.send_cmd(AppCommand::PreviewConfig(next));
                     }
                     return LRESULT(0);
                 }
@@ -914,7 +927,8 @@ unsafe extern "system" fn settings_wnd_proc(
                         let mut next = ctx.cfg.clone();
                         next.opacity = opacity;
                         ctx.cfg.opacity = opacity;
-                        ctx.bus.send_cmd(AppCommand::ApplyConfig(next));
+                        ctx.redraw();
+                        ctx.bus.send_cmd(AppCommand::PreviewConfig(next));
                     }
                     return LRESULT(0);
                 }
@@ -923,6 +937,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 if ctx.dragging_opacity {
                     ctx.dragging_opacity = false;
                     let _ = unsafe { ReleaseCapture() };
+                    ctx.bus.send_cmd(AppCommand::ApplyConfig(ctx.cfg.clone()));
                     return LRESULT(0);
                 }
             }
