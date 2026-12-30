@@ -1,0 +1,131 @@
+name: Release Buddy
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package portable zip, checksums, and release notes
+        id: pkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $ver = $Matches[1]
+          } else {
+            throw "Could not parse version from Cargo.toml"
+          }
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME) {
+            $env:GITHUB_REF_NAME
+          } else {
+            "v$ver"
+          }
+
+          $dist = "dist"
+          $stageName = "Buddy-$tag-win64-portable"
+          $stageDir = Join-Path $dist $stageName
+          $zipPath = Join-Path $dist "$stageName.zip"
+          $standaloneExe = Join-Path $dist "buddy.exe"
+          $sumsPath = Join-Path $dist "SHA256SUMS.txt"
+          $notesPath = Join-Path $dist "release_notes.md"
+
+          if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          Copy-Item "target/release/buddy.exe" (Join-Path $stageDir "buddy.exe") -Force
+          Copy-Item "target/release/buddy.exe" $standaloneExe -Force
+          foreach ($doc in @("README.md", "README.zh-CN.md", "LICENSE")) {
+            if (Test-Path $doc) {
+              Copy-Item $doc (Join-Path $stageDir $doc) -Force
+            }
+          }
+          Set-Content -Path (Join-Path $stageDir "START_PORTABLE.cmd") -Value "@echo off`r`nstart `"`" `"%~dp0buddy.exe`" --portable" -Encoding ASCII
+
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
+
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+          $exeHash = (Get-FileHash $standaloneExe -Algorithm SHA256).Hash
+          $zipSizeMb = [Math]::Round((Get-Item $zipPath).Length / 1MB, 2)
+          $exeSizeMb = [Math]::Round((Get-Item $standaloneExe).Length / 1MB, 2)
+
+          "$zipHash  $stageName.zip" | Out-File -FilePath $sumsPath -Encoding utf8
+          "$exeHash  buddy.exe" | Out-File -FilePath $sumsPath -Encoding utf8 -Append
+
+          $lines = Get-Content CHANGELOG.md -Encoding UTF8
+          $header = "## [$ver]"
+          $collecting = $false
+          $section = @()
+          foreach ($line in $lines) {
+            if ($line.StartsWith($header)) {
+              $collecting = $true
+              continue
+            }
+            if ($collecting -and $line -match '^## \[') {
+              break
+            }
+            if ($collecting) {
+              $section += $line
+            }
+          }
+          $body = ($section -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($body)) {
+            $body = "Buddy $tag — Pure-Rust native Dynamic Island for Windows. See CHANGELOG.md for details."
+          }
+
+          $fullNotes = @(
+            $body,
+            "",
+            "---",
+            "### Artifacts & Checksums (SHA256)",
+            "- ``$stageName.zip`` ($zipSizeMb MB): ``$zipHash``",
+            "- ``buddy.exe`` ($exeSizeMb MB): ``$exeHash``"
+          ) -join "`n"
+          Set-Content -Path $notesPath -Value $fullNotes -Encoding UTF8
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "zip=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "exe=$standaloneExe" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "sums=$sumsPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "notes=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          $zip = "${{ steps.pkg.outputs.zip }}"
+          $exe = "${{ steps.pkg.outputs.exe }}"
+          $sums = "${{ steps.pkg.outputs.sums }}"
+          $notes = "${{ steps.pkg.outputs.notes }}"
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip $exe $sums --clobber
+            gh release edit $tag --title "Buddy $tag" --notes-file $notes
+          } else {
+            gh release create $tag $zip $exe $sums --title "Buddy $tag" --notes-file $notes
+          }

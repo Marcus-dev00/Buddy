@@ -4,11 +4,17 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $TargetRoot = Join-Path $env:LOCALAPPDATA "BuddyBuildTarget"
 $ReleaseExe = Join-Path $TargetRoot "release\buddy.exe"
 $DistRoot = Join-Path $TargetRoot "dist"
-$StageName = "Buddy-v2.0.0-win64-portable"
+$CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
+if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+    $Version = $Matches[1]
+} else {
+    throw "Could not parse version from Cargo.toml"
+}
+$StageName = "Buddy-v$Version-win64-portable"
 $StageDir = Join-Path $DistRoot $StageName
 $ZipPath = Join-Path $DistRoot "$StageName.zip"
 
-Write-Host "[1/4] Building Buddy v2 release binary..." -ForegroundColor Cyan
+Write-Host "[1/4] Building Buddy v$Version release binary..." -ForegroundColor Cyan
 powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "cargo.ps1") build --release
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build --release failed with exit code $LASTEXITCODE"
@@ -22,6 +28,9 @@ New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 Copy-Item $ReleaseExe (Join-Path $StageDir "buddy.exe") -Force
 if (Test-Path (Join-Path $RepoRoot "README.md")) {
     Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $StageDir "README.md") -Force
+}
+if (Test-Path (Join-Path $RepoRoot "README.zh-CN.md")) {
+    Copy-Item (Join-Path $RepoRoot "README.zh-CN.md") (Join-Path $StageDir "README.zh-CN.md") -Force
 }
 if (Test-Path (Join-Path $RepoRoot "LICENSE")) {
     Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE") -Force

@@ -1,0 +1,21 @@
+{
+  "name": "buddy-companion",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-30",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "BUDDY_DIR",
+      "id": "a1b38bf33ae647ac85fad0a4ae793124"
+    }
+  ]
+}

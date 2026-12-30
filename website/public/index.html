@@ -1,0 +1,1845 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <meta
+      id="metaDesc"
+      name="description"
+      content="Buddy v2.0.0 — 100% 纯 Rust 原生 Windows 顶吸毛玻璃灵动岛：2 MB 体积、31 MB 内存、180 Hz GPU 丝滑动效，内置实时歌词、专注倒计时、AI Markdown 与本地记忆。"
+    />
+    <meta id="ogTitle" property="og:title" content="Buddy v2 — 纯 Rust 原生 Windows 灵动岛" />
+    <meta
+      id="ogDesc"
+      property="og:description"
+      content="停靠 Windows 屏幕顶部的毛玻璃凹耳灵动岛，零 WebView2，2 MB 单文件，支持实时歌词、专注计时、AI .md 提示词与 App Pilot。"
+    />
+    <meta property="og:type" content="website" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23050608'/%3E%3Crect x='15' y='19' width='12' height='26' rx='6' fill='%23ffffff'/%3E%3Crect x='37' y='19' width='12' height='26' rx='6' fill='%23ffffff'/%3E%3C/svg%3E"
+    />
+    <title>Buddy v2 — 纯 Rust 原生 Windows 灵动岛</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --buddy-cyan: #38bdf8;
+        --buddy-cyan-soft: rgba(56, 189, 248, 0.16);
+        --buddy-cyan-border: rgba(56, 189, 248, 0.34);
+        --surface: rgba(255, 255, 255, 0.045);
+        --surface-strong: rgba(255, 255, 255, 0.075);
+        --border: rgba(255, 255, 255, 0.1);
+        --eye-w: clamp(54px, 7.6vw, 104px);
+        --eye-h: calc(var(--eye-w) * 34 / 26);
+        --eye-gap: calc(var(--eye-w) * 46 / 26);
+        --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+        --ease-spring: cubic-bezier(0.22, 1.18, 0.36, 1);
+      }
+
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-height: 100dvh;
+        background: #000000;
+        color: #ffffff;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC",
+          "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+        overflow-x: hidden;
+        user-select: none;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Top-right language switcher */
+      .lang-btn {
+        position: fixed;
+        top: max(18px, env(safe-area-inset-top));
+        right: max(18px, env(safe-area-inset-right));
+        z-index: 30;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: rgba(12, 14, 18, 0.65);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: rgba(255, 255, 255, 0.78);
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+        backdrop-filter: blur(14px);
+        transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s var(--ease-out);
+      }
+
+      .lang-btn:hover {
+        background: rgba(56, 189, 248, 0.14);
+        border-color: var(--buddy-cyan-border);
+        color: #ffffff;
+        transform: translateY(-1px);
+      }
+
+      .lang-btn:active {
+        transform: scale(0.96);
+      }
+
+      .lang-sep {
+        opacity: 0.3;
+      }
+
+      .lang-active {
+        color: #ffffff;
+        font-weight: 700;
+      }
+
+      .lang-muted {
+        color: rgba(255, 255, 255, 0.42);
+      }
+
+      /* Hero Stage */
+      .stage {
+        position: relative;
+        width: 100%;
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 64px 20px 44px;
+        gap: clamp(26px, 4.2vh, 42px);
+      }
+
+      .buddy-face {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: clamp(20px, 3vh, 30px);
+      }
+
+      .buddy-face::before {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: clamp(300px, 46vw, 560px);
+        height: clamp(200px, 30vh, 340px);
+        transform: translate(-50%, -62%);
+        background: radial-gradient(
+          ellipse at center,
+          rgba(56, 189, 248, 0.18) 0%,
+          rgba(56, 189, 248, 0.05) 45%,
+          rgba(0, 0, 0, 0) 74%
+        );
+        pointer-events: none;
+        filter: blur(22px);
+        animation: aura-breathe 5.2s ease-in-out infinite;
+      }
+
+      @keyframes aura-breathe {
+        0%,
+        100% {
+          opacity: 0.72;
+          transform: translate(-50%, -62%) scale(1);
+        }
+        50% {
+          opacity: 1;
+          transform: translate(-50%, -62%) scale(1.07);
+        }
+      }
+
+      .eyes-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--eye-gap);
+        height: var(--eye-h);
+        will-change: transform;
+      }
+
+      .eye {
+        position: relative;
+        width: var(--eye-w);
+        height: var(--eye-h);
+        border-radius: 999px;
+        background: #ffffff;
+        box-shadow:
+          0 0 28px rgba(255, 255, 255, 0.28),
+          0 0 74px rgba(56, 189, 248, 0.26);
+        transform-origin: center center;
+        transition:
+          transform 0.13s var(--ease-out),
+          box-shadow 0.25s ease;
+        will-change: transform;
+      }
+
+      .eye::after {
+        content: "";
+        position: absolute;
+        top: 14%;
+        left: 22%;
+        width: 22%;
+        height: 22%;
+        border-radius: 999px;
+        background: rgba(224, 242, 254, 0.85);
+        filter: blur(2px);
+        opacity: 0.55;
+      }
+
+      .eyes-wrap.blinking .eye {
+        transform: scaleY(0.06) scaleX(1.1);
+      }
+
+      .eyes-wrap.curious .eye {
+        box-shadow:
+          0 0 38px rgba(255, 255, 255, 0.4),
+          0 0 98px rgba(56, 189, 248, 0.44);
+      }
+
+      .brand-block {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        text-align: center;
+      }
+
+      .version-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 13px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.1);
+        border: 1px solid rgba(56, 189, 248, 0.26);
+        color: #7dd3fc;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+      }
+
+      .version-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: #38bdf8;
+        box-shadow: 0 0 10px #38bdf8;
+      }
+
+      .brand-name {
+        font-size: clamp(28px, 4vw, 38px);
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        color: rgba(255, 255, 255, 0.96);
+        line-height: 1.1;
+      }
+
+      .brand-tagline {
+        margin: 0;
+        max-width: 560px;
+        font-size: clamp(14px, 2vw, 15.5px);
+        line-height: 1.65;
+        color: rgba(255, 255, 255, 0.62);
+      }
+
+      /* Actions */
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        width: 100%;
+        max-width: 720px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        min-width: 176px;
+        height: 48px;
+        padding: 0 22px;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 600;
+        text-decoration: none;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.06);
+        color: #ffffff;
+        backdrop-filter: blur(12px);
+        transition:
+          transform 0.2s var(--ease-out),
+          background 0.2s ease,
+          border-color 0.2s ease,
+          box-shadow 0.2s ease;
+      }
+
+      .btn svg {
+        width: 17px;
+        height: 17px;
+        flex-shrink: 0;
+      }
+
+      .btn:hover {
+        background: rgba(56, 189, 248, 0.14);
+        border-color: var(--buddy-cyan-border);
+        transform: translateY(-2px);
+      }
+
+      .btn:active {
+        transform: scale(0.97);
+      }
+
+      .btn.primary {
+        background: #ffffff;
+        color: #000000;
+        border-color: #ffffff;
+        box-shadow:
+          0 8px 30px rgba(255, 255, 255, 0.18),
+          0 0 38px rgba(56, 189, 248, 0.2);
+        animation: primary-pulse 3.4s ease-in-out infinite;
+      }
+
+      .btn.primary:hover {
+        background: #e0f2fe;
+        border-color: #bae6fd;
+        box-shadow:
+          0 12px 36px rgba(56, 189, 248, 0.34),
+          0 0 30px rgba(255, 255, 255, 0.26);
+        animation: none;
+      }
+
+      @keyframes primary-pulse {
+        0%,
+        100% {
+          box-shadow:
+            0 8px 30px rgba(255, 255, 255, 0.16),
+            0 0 36px rgba(56, 189, 248, 0.18);
+        }
+        50% {
+          box-shadow:
+            0 8px 34px rgba(255, 255, 255, 0.24),
+            0 0 50px rgba(56, 189, 248, 0.34);
+        }
+      }
+
+      /* Measured Benchmarks Strip */
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        width: 100%;
+        max-width: 680px;
+      }
+
+      .metric {
+        padding: 12px 14px;
+        border-radius: 16px;
+        background: rgba(255, 255, 255, 0.035);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        text-align: center;
+      }
+
+      .metric-val {
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: #ffffff;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .metric-lbl {
+        margin-top: 2px;
+        font-size: 11px;
+        color: rgba(255, 255, 255, 0.48);
+      }
+
+      .sub-links {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        font-size: 12.5px;
+      }
+
+      .sub-link {
+        color: rgba(255, 255, 255, 0.48);
+        text-decoration: none;
+        transition: color 0.18s ease;
+      }
+
+      .sub-link:hover {
+        color: var(--buddy-cyan);
+      }
+
+      .sub-dot {
+        color: rgba(255, 255, 255, 0.2);
+      }
+
+      /* Scroll-reveal */
+      .reveal {
+        opacity: 0;
+        transform: translateY(22px);
+        transition:
+          opacity 0.7s var(--ease-out),
+          transform 0.7s var(--ease-out);
+      }
+
+      .reveal.is-in {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .reveal-delay-1 {
+        transition-delay: 0.06s;
+      }
+      .reveal-delay-2 {
+        transition-delay: 0.12s;
+      }
+      .reveal-delay-3 {
+        transition-delay: 0.18s;
+      }
+
+      /* Section shared */
+      .section {
+        width: 100%;
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 36px 20px;
+      }
+
+      .section-head {
+        text-align: center;
+        margin-bottom: 24px;
+      }
+
+      .eyebrow {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.1);
+        border: 1px solid rgba(56, 189, 248, 0.24);
+        color: #7dd3fc;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        margin-bottom: 12px;
+      }
+
+      .section-title {
+        margin: 0 0 8px;
+        font-size: clamp(22px, 3.2vw, 28px);
+        font-weight: 650;
+        color: rgba(255, 255, 255, 0.95);
+        letter-spacing: -0.01em;
+      }
+
+      .section-sub {
+        margin: 0 auto;
+        max-width: 580px;
+        font-size: 13.5px;
+        line-height: 1.65;
+        color: rgba(255, 255, 255, 0.52);
+      }
+
+      /* Interactive Top-Attached Frosted-Glass Notch Demo */
+      .monitor-frame {
+        position: relative;
+        border-radius: 26px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background:
+          radial-gradient(ellipse 65% 85% at 50% 0%, rgba(56, 189, 248, 0.22) 0%, rgba(15, 23, 42, 0.65) 45%, #07090d 100%);
+        overflow: hidden;
+        min-height: 318px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 18px 24px;
+        box-shadow: 0 30px 70px rgba(0, 0, 0, 0.65);
+      }
+
+      /* Subtle wallpaper mesh behind the frosted notch */
+      .monitor-wallpaper {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background:
+          radial-gradient(circle at 22% 18%, rgba(56, 189, 248, 0.34), transparent 36%),
+          radial-gradient(circle at 78% 22%, rgba(129, 140, 248, 0.28), transparent 38%),
+          radial-gradient(circle at 50% 80%, rgba(14, 165, 233, 0.12), transparent 52%);
+        opacity: 0.72;
+      }
+
+      .notch-anchor {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        justify-content: center;
+        width: 100%;
+      }
+
+      /* Concave-ear frosted glass notch */
+      .notch-shell {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 248px;
+        height: 48px;
+        border-radius: 0 0 22px 22px;
+        background: rgba(8, 10, 14, 0.74);
+        backdrop-filter: blur(22px) saturate(140%);
+        -webkit-backdrop-filter: blur(22px) saturate(140%);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-top: none;
+        box-shadow:
+          0 16px 40px rgba(0, 0, 0, 0.52),
+          inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+        transition:
+          width 0.52s var(--ease-spring),
+          height 0.52s var(--ease-spring),
+          border-radius 0.45s var(--ease-out),
+          background 0.3s ease;
+      }
+
+      /* Smooth concave ears merging cleanly into the top bezel */
+      .notch-shell::before,
+      .notch-shell::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        width: 16px;
+        height: 16px;
+        pointer-events: none;
+      }
+
+      .notch-shell::before {
+        left: -16px;
+        background: radial-gradient(circle at 0% 100%, transparent 15.5px, rgba(8, 10, 14, 0.74) 16px);
+      }
+
+      .notch-shell::after {
+        right: -16px;
+        background: radial-gradient(circle at 100% 100%, transparent 15.5px, rgba(8, 10, 14, 0.74) 16px);
+      }
+
+      .notch-shell[data-mode="clock"] {
+        width: 266px;
+        height: 50px;
+      }
+
+      .notch-shell[data-mode="live"] {
+        width: min(492px, calc(100vw - 68px));
+        height: 54px;
+      }
+
+      .notch-shell[data-mode="eyes"] {
+        width: 196px;
+        height: 50px;
+      }
+
+      .notch-shell[data-mode="ai"] {
+        width: min(560px, calc(100vw - 68px));
+        height: 214px;
+        border-radius: 0 0 26px 26px;
+        align-items: stretch;
+        padding: 14px 18px;
+      }
+
+      .notch-shell[data-mode="home"] {
+        width: min(560px, calc(100vw - 68px));
+        height: 214px;
+        border-radius: 0 0 26px 26px;
+        align-items: stretch;
+        padding: 14px 18px;
+      }
+
+      .notch-pane {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 18px;
+        opacity: 0;
+        transform: translateY(-4px) scale(0.98);
+        pointer-events: none;
+        transition: opacity 0.24s ease, transform 0.34s var(--ease-out);
+      }
+
+      .notch-pane.is-active {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        pointer-events: auto;
+      }
+
+      /* Clock Pane */
+      .np-clock-left {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .sun-dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        background: radial-gradient(circle, #fde68a 0%, #f59e0b 72%, rgba(245, 158, 11, 0) 100%);
+        box-shadow: 0 0 12px rgba(251, 191, 36, 0.55);
+      }
+
+      .np-date-wrap {
+        display: flex;
+        flex-direction: column;
+        line-height: 1.15;
+      }
+
+      .np-week {
+        font-size: 9.5px;
+        color: rgba(255, 255, 255, 0.55);
+      }
+
+      .np-date {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.88);
+      }
+
+      .np-time {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .np-time .colon {
+        opacity: 0.45;
+        animation: colon-blink 1.4s ease-in-out infinite;
+      }
+
+      @keyframes colon-blink {
+        0%,
+        100% {
+          opacity: 0.45;
+        }
+        50% {
+          opacity: 0.95;
+        }
+      }
+
+      /* Live Lyrics + Focus Timer Coexistence Pane */
+      .np-live-music {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .album-art {
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        flex-shrink: 0;
+        background: linear-gradient(135deg, #f97316 0%, #facc15 55%, #0ea5e9 100%);
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+      }
+
+      .lyric-line {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.92);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        mask-image: linear-gradient(90deg, #000 84%, transparent 100%);
+      }
+
+      .eq-bars {
+        display: inline-flex;
+        align-items: center;
+        gap: 2.5px;
+        height: 16px;
+        margin-left: auto;
+        flex-shrink: 0;
+      }
+
+      .eq-bars span {
+        display: block;
+        width: 2.5px;
+        border-radius: 99px;
+        background: #fbbf24;
+        animation: eq-wave 0.9s ease-in-out infinite alternate;
+      }
+
+      .eq-bars span:nth-child(1) {
+        height: 6px;
+        animation-delay: 0s;
+      }
+      .eq-bars span:nth-child(2) {
+        height: 13px;
+        animation-delay: 0.16s;
+      }
+      .eq-bars span:nth-child(3) {
+        height: 9px;
+        animation-delay: 0.34s;
+      }
+      .eq-bars span:nth-child(4) {
+        height: 15px;
+        animation-delay: 0.1s;
+      }
+      .eq-bars span:nth-child(5) {
+        height: 7px;
+        animation-delay: 0.28s;
+      }
+
+      @keyframes eq-wave {
+        0% {
+          transform: scaleY(0.45);
+        }
+        100% {
+          transform: scaleY(1.05);
+        }
+      }
+
+      .np-divider {
+        width: 1px;
+        height: 24px;
+        background: rgba(255, 255, 255, 0.14);
+        margin: 0 12px;
+        flex-shrink: 0;
+      }
+
+      .np-timer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      .timer-ring {
+        width: 22px;
+        height: 22px;
+        border-radius: 999px;
+        background: conic-gradient(#38bdf8 0% 68%, rgba(255, 255, 255, 0.14) 68% 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .timer-ring::after {
+        content: "";
+        width: 16px;
+        height: 16px;
+        border-radius: 999px;
+        background: #0c1016;
+      }
+
+      .timer-txt {
+        font-size: 13.5px;
+        font-weight: 700;
+        color: #7dd3fc;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Eyes Pane */
+      .np-eyes {
+        justify-content: center;
+        gap: 24px;
+      }
+
+      .mini-eye {
+        width: 15px;
+        height: 22px;
+        border-radius: 999px;
+        background: #ffffff;
+        box-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
+        animation: mini-blink 3.8s ease-in-out infinite;
+      }
+
+      @keyframes mini-blink {
+        0%,
+        92%,
+        100% {
+          transform: scaleY(1);
+        }
+        96% {
+          transform: scaleY(0.08) scaleX(1.1);
+        }
+      }
+
+      /* Expanded Panes (AI & Home) */
+      .np-expanded {
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: space-between;
+        padding: 12px 16px 14px;
+        gap: 10px;
+      }
+
+      .exp-tabs {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.5px;
+        color: rgba(255, 255, 255, 0.48);
+      }
+
+      .exp-tab-row {
+        display: flex;
+        gap: 6px;
+      }
+
+      .exp-tab {
+        padding: 4px 11px;
+        border-radius: 999px;
+        font-weight: 500;
+      }
+
+      .exp-tab.is-on {
+        background: rgba(255, 255, 255, 0.14);
+        color: #ffffff;
+      }
+
+      .code-card {
+        border-radius: 12px;
+        background: rgba(0, 0, 0, 0.46);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        padding: 9px 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11px;
+        line-height: 1.5;
+        color: #bae6fd;
+        text-align: left;
+      }
+
+      .code-card-head {
+        display: flex;
+        justify-content: space-between;
+        color: rgba(255, 255, 255, 0.45);
+        font-size: 10px;
+        margin-bottom: 4px;
+      }
+
+      .slash-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-size: 11px;
+      }
+
+      .slash-pill {
+        padding: 4px 9px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        color: #7dd3fc;
+      }
+
+      .home-music {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      .home-music-meta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        flex: 1;
+        text-align: left;
+      }
+
+      .home-music-title {
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .home-music-artist {
+        font-size: 10.5px;
+        color: rgba(255, 255, 255, 0.5);
+      }
+
+      .slider-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 999px;
+        background: linear-gradient(90deg, rgba(255, 255, 255, 0.92) 0% 72%, rgba(255, 255, 255, 0.12) 72% 100%);
+        color: #0b0d12;
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .slider-bar.warm {
+        background: linear-gradient(90deg, rgba(253, 230, 138, 0.92) 0% 84%, rgba(255, 255, 255, 0.12) 84% 100%);
+      }
+
+      .tile-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+      }
+
+      .mini-tile {
+        padding: 7px 8px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 10.5px;
+        color: rgba(255, 255, 255, 0.8);
+        text-align: center;
+      }
+
+      .mini-tile.on {
+        background: rgba(56, 189, 248, 0.18);
+        border-color: rgba(56, 189, 248, 0.42);
+        color: #e0f2fe;
+      }
+
+      /* Demo selector pills */
+      .demo-controls {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        margin-top: 28px;
+      }
+
+      .demo-caption {
+        font-size: 13px;
+        color: rgba(255, 255, 255, 0.65);
+        text-align: center;
+      }
+
+      .demo-caption strong {
+        color: #ffffff;
+        font-weight: 600;
+      }
+
+      .demo-pills {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 7px;
+      }
+
+      .demo-pill {
+        padding: 6px 13px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(0, 0, 0, 0.45);
+        color: rgba(255, 255, 255, 0.62);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        backdrop-filter: blur(10px);
+        transition: all 0.2s var(--ease-out);
+      }
+
+      .demo-pill:hover {
+        color: #ffffff;
+        border-color: rgba(56, 189, 248, 0.42);
+      }
+
+      .demo-pill.is-on {
+        background: rgba(56, 189, 248, 0.18);
+        border-color: rgba(56, 189, 248, 0.56);
+        color: #ffffff;
+      }
+
+      /* Features Grid */
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .card {
+        padding: 22px;
+        border-radius: 22px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.022) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        transition: border-color 0.22s ease, transform 0.22s var(--ease-out);
+      }
+
+      .card:hover {
+        border-color: var(--buddy-cyan-border);
+        transform: translateY(-2px);
+      }
+
+      .card-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.24);
+        color: #7dd3fc;
+        margin-bottom: 14px;
+      }
+
+      .card-icon svg {
+        width: 20px;
+        height: 20px;
+      }
+
+      .card h3 {
+        margin: 0 0 7px;
+        font-size: 15.5px;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.94);
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.65;
+        color: rgba(255, 255, 255, 0.54);
+      }
+
+      /* Trust Panel */
+      .trust-panel {
+        padding: 28px 24px;
+        border-radius: 24px;
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.11) 0%, rgba(255, 255, 255, 0.028) 58%);
+        border: 1px solid rgba(56, 189, 248, 0.22);
+      }
+
+      .trust-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 18px 20px;
+        margin-top: 20px;
+      }
+
+      .trust-item {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+      }
+
+      .trust-check {
+        flex-shrink: 0;
+        width: 22px;
+        height: 22px;
+        margin-top: 2px;
+        border-radius: 999px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(56, 189, 248, 0.18);
+        border: 1px solid rgba(56, 189, 248, 0.36);
+        color: #7dd3fc;
+      }
+
+      .trust-check svg {
+        width: 12px;
+        height: 12px;
+      }
+
+      .trust-item h3 {
+        margin: 0 0 3px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.94);
+      }
+
+      .trust-item p {
+        margin: 0;
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: rgba(255, 255, 255, 0.54);
+      }
+
+      .site-footer {
+        margin: 24px auto 0;
+        padding: 22px 20px 44px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        max-width: 960px;
+        font-size: 12px;
+        color: rgba(255, 255, 255, 0.44);
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 16px;
+      }
+
+      .footer-links a {
+        color: rgba(255, 255, 255, 0.58);
+        text-decoration: none;
+        transition: color 0.18s ease;
+      }
+
+      .footer-links a:hover {
+        color: var(--buddy-cyan);
+      }
+
+      @media (max-width: 680px) {
+        :root {
+          --eye-w: 58px;
+        }
+        .actions {
+          flex-direction: column;
+          max-width: 300px;
+        }
+        .btn {
+          width: 100%;
+        }
+        .metrics {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .cards,
+        .trust-grid {
+          grid-template-columns: 1fr;
+        }
+        .np-divider,
+        .np-timer {
+          display: none;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        .buddy-face::before,
+        .btn.primary,
+        .eq-bars span,
+        .mini-eye,
+        .colon {
+          animation: none !important;
+        }
+        .reveal {
+          opacity: 1;
+          transform: none;
+          transition: none;
+        }
+        .notch-shell,
+        .notch-pane,
+        .btn,
+        .card {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <button id="langToggle" class="lang-btn" type="button" aria-label="Switch Language">
+      <span id="langZh" class="lang-active">中</span>
+      <span class="lang-sep">/</span>
+      <span id="langEn" class="lang-muted">EN</span>
+    </button>
+
+    <main class="stage">
+      <div class="buddy-face">
+        <div id="eyesWrap" class="eyes-wrap" aria-hidden="true">
+          <div class="eye"></div>
+          <div class="eye"></div>
+        </div>
+        <div class="brand-block">
+          <div class="version-pill">
+            <span class="version-dot"></span>
+            <span data-i18n="badge">v2.0.0 · 100% Pure Rust · Windows 11 &amp; 10</span>
+          </div>
+          <div class="brand-name">Buddy</div>
+          <p class="brand-tagline" data-i18n="tagline">
+            纯 Rust 原生 Windows 顶吸毛玻璃灵动岛 — 2 MB 单文件、31 MB 内存、180 Hz GPU 丝滑动效。
+          </p>
+        </div>
+      </div>
+
+      <div class="actions">
+        <a
+          class="btn primary"
+          href="https://github.com/Marcus-dev00/Buddy/releases/latest"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span data-i18n="ctaDownload">下载 Windows 便携版 (v2.0.0)</span>
+        </a>
+
+        <a class="btn" href="#demo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3" />
+          </svg>
+          <span data-i18n="ctaDemo">交互预览</span>
+        </a>
+
+        <a
+          class="btn"
+          href="https://github.com/Marcus-dev00/Buddy"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z" />
+          </svg>
+          <span data-i18n="ctaGithub">GitHub 源码</span>
+        </a>
+      </div>
+
+      <div class="metrics" aria-label="Measured v2.0.0 footprint">
+        <div class="metric">
+          <div class="metric-val">2.0 MB</div>
+          <div class="metric-lbl" data-i18n="mExe">单文件 EXE</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">31 MB</div>
+          <div class="metric-lbl" data-i18n="mRam">空闲私有内存</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">180 Hz</div>
+          <div class="metric-lbl" data-i18n="mHz">GPU 合成动效</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">~0%</div>
+          <div class="metric-lbl" data-i18n="mCpu">静止 CPU 占用</div>
+        </div>
+      </div>
+
+      <div class="sub-links">
+        <a class="sub-link" href="#features" data-i18n="explore">探索核心功能 ↓</a>
+        <span class="sub-dot">·</span>
+        <a
+          class="sub-link"
+          href="https://github.com/Marcus-dev00/Buddy/blob/main/CHANGELOG.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="changelog"
+          >更新日志</a
+        >
+        <span class="sub-dot">·</span>
+        <a
+          class="sub-link"
+          href="https://github.com/Marcus-dev00/Buddy/tree/legacy/v1-tauri"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="legacyLink"
+          >v1 Tauri 归档</a
+        >
+      </div>
+    </main>
+
+    <!-- Interactive Notch Preview -->
+    <section id="demo" class="section reveal">
+      <div class="section-head">
+        <div class="eyebrow" data-i18n="demoEyebrow">Top-Attached Glass Notch</div>
+        <h2 class="section-title" data-i18n="demoTitle">贴顶凹耳毛玻璃，一镜到底丝滑变形</h2>
+        <p class="section-sub" data-i18n="demoSub">
+          点击下方状态标签，实时预览 Buddy v2 在收起态、双 Live Activities 共存、发光眼睛、AI 与主页中控间的无缝过渡。
+        </p>
+      </div>
+
+      <div class="monitor-frame">
+        <div class="monitor-wallpaper" aria-hidden="true"></div>
+        <div class="notch-anchor">
+          <div class="notch-shell" id="notchShell" data-mode="clock">
+            <!-- Clock + Weather Widget -->
+            <div class="notch-pane is-active" data-pane="clock">
+              <div class="np-clock-left">
+                <span class="sun-dot"></span>
+                <div class="np-date-wrap">
+                  <span class="np-week" data-i18n="demoWeek">周三</span>
+                  <span class="np-date" data-i18n="demoDate">12月30日</span>
+                </div>
+              </div>
+              <div class="np-time">13<span class="colon">:</span>09</div>
+            </div>
+
+            <!-- Live Lyrics + Focus Timer Coexistence -->
+            <div class="notch-pane" data-pane="live">
+              <div class="np-live-music">
+                <div class="album-art"></div>
+                <div class="lyric-line" data-i18n="demoLyric">There might be bumps, there might be bruises…</div>
+                <div class="eq-bars" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+              <div class="np-divider"></div>
+              <div class="np-timer">
+                <div class="timer-ring"></div>
+                <div class="timer-txt">24:59</div>
+              </div>
+            </div>
+
+            <!-- Buddy Glowing Eyes -->
+            <div class="notch-pane np-eyes" data-pane="eyes">
+              <div class="mini-eye"></div>
+              <div class="mini-eye"></div>
+            </div>
+
+            <!-- AI Markdown + / Skills -->
+            <div class="notch-pane np-expanded" data-pane="ai">
+              <div class="exp-tabs">
+                <div class="exp-tab-row">
+                  <span class="exp-tab" data-i18n="tabHome">主页</span>
+                  <span class="exp-tab is-on">AI</span>
+                  <span class="exp-tab" data-i18n="tabMemory">记忆</span>
+                  <span class="exp-tab" data-i18n="tabShelf">暂存</span>
+                </div>
+                <span>SOUL.md · Hot-Reload</span>
+              </div>
+              <div class="code-card">
+                <div class="code-card-head">
+                  <span>rust</span>
+                  <span>Copy</span>
+                </div>
+                <div>let notch = GlassNotch::morph(state, dt_180hz);</div>
+                <div>notch.draw_fade_mask(&amp;lyrics);</div>
+              </div>
+              <div class="slash-row">
+                <span class="slash-pill">/summarize</span>
+                <span class="slash-pill">/translate</span>
+                <span class="slash-pill">/polish</span>
+                <span class="slash-pill">/explain</span>
+              </div>
+            </div>
+
+            <!-- Home Controls -->
+            <div class="notch-pane np-expanded" data-pane="home">
+              <div class="exp-tabs">
+                <div class="exp-tab-row">
+                  <span class="exp-tab is-on" data-i18n="tabHome">主页</span>
+                  <span class="exp-tab">AI</span>
+                  <span class="exp-tab" data-i18n="tabMemory">记忆</span>
+                  <span class="exp-tab" data-i18n="tabShelf">暂存</span>
+                </div>
+                <span>AA · 180 Hz</span>
+              </div>
+              <div class="home-music">
+                <div class="album-art"></div>
+                <div class="home-music-meta">
+                  <div class="home-music-title">Kiss the Sky</div>
+                  <div class="home-music-artist">Maren Morris</div>
+                </div>
+                <div class="eq-bars" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+              <div class="slider-bar">
+                <span data-i18n="lblVol">主音量</span>
+                <span>72%</span>
+              </div>
+              <div class="slider-bar warm">
+                <span data-i18n="lblBri">屏幕亮度</span>
+                <span>84%</span>
+              </div>
+              <div class="tile-row">
+                <div class="mini-tile on">Wi-Fi</div>
+                <div class="mini-tile on" data-i18n="tileBt">蓝牙</div>
+                <div class="mini-tile" data-i18n="tileSnip">区域截图</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-controls">
+          <div class="demo-caption" id="demoCaption"></div>
+          <div class="demo-pills" id="demoPills" role="tablist" aria-label="Notch demo modes"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section id="features" class="section">
+      <div class="section-head reveal">
+        <div class="eyebrow" data-i18n="featEyebrow">Built for Speed &amp; Craft</div>
+        <h2 class="section-title" data-i18n="featTitle">每一像素，都是原生质感</h2>
+        <p class="section-sub" data-i18n="featSub">
+          彻底告别臃肿的 WebView2 与 Electron，用纯 Rust 直连 Windows 图形合成引擎，打造真正常驻桌面的精致工具。
+        </p>
+      </div>
+
+      <div class="cards">
+        <article class="card reveal">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </div>
+          <h3 data-i18n="f1Title">纯 Rust 顶吸毛玻璃灵动岛</h3>
+          <p data-i18n="f1Body">
+            基于 Direct2D、DirectWrite 与 Windows.UI.Composition 原生绘制，平滑凹耳曲线与顶部渐隐边框，收起与展开共享统一毛玻璃透明度，支持 180 Hz GPU 弹簧动效。
+          </p>
+        </article>
+
+        <article class="card reveal reveal-delay-1">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13" />
+              <circle cx="6" cy="18" r="3" />
+              <circle cx="18" cy="16" r="3" />
+            </svg>
+          </div>
+          <h3 data-i18n="f2Title">实时歌词 × 专注倒计时双 Live Activities</h3>
+          <p data-i18n="f2Body">
+            SMTC 多播放器同步 + LRCLIB 歌词 + Alpha 渐变消隐滚动；右键刘海开启专注倒计时，与实时歌词、封面及 5 柱频谱优雅并排共存。
+          </p>
+        </article>
+
+        <article class="card reveal">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2L12 3z" />
+              <path d="M5 19l1 2 1-2 2-1-2-1-1-2-1 2-2 1 2 1z" />
+            </svg>
+          </div>
+          <h3 data-i18n="f3Title">AI Markdown、.md 提示词与 App Pilot</h3>
+          <p data-i18n="f3Body">
+            支持 OpenAI 兼容 / Claude / Gemini / Ollama 流式对话，原生渲染 Markdown 代码块与复制按钮，热重载 SOUL/USER/AGENTS/MEMORY 与 /skills，支持本地会话持久化与 Esc 急停接管。
+          </p>
+        </article>
+
+        <article class="card reveal reveal-delay-1">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <line x1="8" y1="9" x2="16" y2="9" />
+              <line x1="8" y1="13" x2="13" y2="13" />
+            </svg>
+          </div>
+          <h3 data-i18n="f4Title">7 天记忆库与零拷贝暂存架</h3>
+          <p data-i18n="f4Body">
+            SQLite FTS5 剪贴板与截图仓库（支持中文搜索兜底、离线 OCR、贴图置顶与密码管理器自动排除），搭配 OLE 复制/移动拖出的零拷贝文件暂存架。
+          </p>
+        </article>
+
+        <article class="card reveal">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="21" x2="4" y2="14" />
+              <line x1="4" y1="10" x2="4" y2="3" />
+              <line x1="12" y1="21" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12" y2="3" />
+              <line x1="20" y1="21" x2="20" y2="16" />
+              <line x1="20" y1="12" x2="20" y2="3" />
+            </svg>
+          </div>
+          <h3 data-i18n="f5Title">主页中控台与系统级快捷工具</h3>
+          <p data-i18n="f5Body">
+            内嵌主音量与 DDC/CI 亮度滑块、Wi-Fi/蓝牙/夜间模式/勿扰/防休眠磁贴、Alt+Shift+S 区域截图、Alt+Space 全局快搜与资源管理器空格 QuickLook。
+          </p>
+        </article>
+
+        <article class="card reveal reveal-delay-1">
+          <div class="card-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" />
+            </svg>
+          </div>
+          <h3 data-i18n="f6Title">极致克制的轻量与防打扰</h3>
+          <p data-i18n="f6Body">
+            4 套时钟字体 + 5 种微组件，内嵌设置零多余窗口，仅在全屏游戏中自动隐身，最大化自动收束为细线，支持 --portable 便携模式与 OLED 护屏。
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Trust & Architecture -->
+    <section class="section reveal">
+      <div class="trust-panel">
+        <div class="eyebrow" data-i18n="trustEyebrow">Privacy &amp; Engineering</div>
+        <h2 class="section-title" data-i18n="trustTitle">轻量、透明、完全由你掌控</h2>
+        <div class="trust-grid">
+          <div class="trust-item">
+            <div class="trust-check">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </div>
+            <div>
+              <h3 data-i18n="t1Title">零浏览器内核依赖</h3>
+              <p data-i18n="t1Body">不捆绑 Chromium、Node.js 或 WebView2 运行时，单文件即可运行，启动毫秒级。</p>
+            </div>
+          </div>
+
+          <div class="trust-item">
+            <div class="trust-check">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </div>
+            <div>
+              <h3 data-i18n="t2Title">数据 100% 留在本机</h3>
+              <p data-i18n="t2Body">记忆库、聊天历史、提示词与配置全部存于 %LOCALAPPDATA%\Buddy（或便携模式 ./data），无遥测上报。</p>
+            </div>
+          </div>
+
+          <div class="trust-item">
+            <div class="trust-check">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </div>
+            <div>
+              <h3 data-i18n="t3Title">密码管理器自动排除</h3>
+              <p data-i18n="t3Body">自动跳过 1Password、Bitwarden、KeePass 等剪贴板敏感内容，7 天后自动清理历史文件与记录。</p>
+            </div>
+          </div>
+
+          <div class="trust-item">
+            <div class="trust-check">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </div>
+            <div>
+              <h3 data-i18n="t4Title">App Pilot 秒级急停</h3>
+              <p data-i18n="t4Body">任何 UIA / 视觉接管均需单次确认，操作期间按 Esc 或移动鼠标即可立即中止接管。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <div>© 2026 Buddy · MIT License</div>
+      <div class="footer-links">
+        <a href="https://github.com/Marcus-dev00/Buddy" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Marcus-dev00/Buddy/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="ftReleases">下载 v2.0.0</a>
+        <a href="https://github.com/Marcus-dev00/Buddy/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="changelog">更新日志</a>
+        <a href="https://github.com/Marcus-dev00/Buddy/tree/legacy/v1-tauri" target="_blank" rel="noopener noreferrer" data-i18n="legacyLink">v1 Tauri 归档</a>
+        <a href="https://github.com/Marcus-dev00/Buddy/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
+      </div>
+    </footer>
+
+    <script>
+      (() => {
+        const COPY = {
+          zh: {
+            title: "Buddy v2 — 纯 Rust 原生 Windows 灵动岛",
+            metaDesc:
+              "Buddy v2.0.0 — 100% 纯 Rust 原生 Windows 顶吸毛玻璃灵动岛：2 MB 体积、31 MB 内存、180 Hz GPU 丝滑动效，内置实时歌词、专注倒计时、AI Markdown 与本地记忆。",
+            badge: "v2.0.0 · 100% 纯 Rust · Windows 11 & 10",
+            tagline:
+              "纯 Rust 原生 Windows 顶吸毛玻璃灵动岛 — 2 MB 单文件、31 MB 内存、180 Hz GPU 丝滑动效。",
+            ctaDownload: "下载 Windows 便携版 (v2.0.0)",
+            ctaDemo: "交互预览",
+            ctaGithub: "GitHub 源码",
+            mExe: "单文件 EXE",
+            mRam: "空闲私有内存",
+            mHz: "GPU 合成动效",
+            mCpu: "静止 CPU 占用",
+            explore: "探索核心功能 ↓",
+            changelog: "更新日志",
+            legacyLink: "v1 Tauri 归档",
+            ftReleases: "下载 v2.0.0",
+            demoEyebrow: "Top-Attached Glass Notch",
+            demoTitle: "贴顶凹耳毛玻璃，一镜到底丝滑变形",
+            demoSub:
+              "点击下方状态标签，实时预览 Buddy v2 在收起态、双 Live Activities 共存、发光眼睛、AI 与主页中控间的无缝过渡。",
+            demoWeek: "周三",
+            demoDate: "12月30日",
+            demoLyric: "There might be bumps, there might be bruises…",
+            tabHome: "主页",
+            tabMemory: "记忆",
+            tabShelf: "暂存",
+            lblVol: "主音量",
+            lblBri: "屏幕亮度",
+            tileBt: "蓝牙",
+            tileSnip: "区域截图",
+            featEyebrow: "Built for Speed & Craft",
+            featTitle: "每一像素，都是原生质感",
+            featSub:
+              "彻底告别臃肿的 WebView2 与 Electron，用纯 Rust 直连 Windows 图形合成引擎，打造真正常驻桌面的精致工具。",
+            f1Title: "纯 Rust 顶吸毛玻璃灵动岛",
+            f1Body:
+              "基于 Direct2D、DirectWrite 与 Windows.UI.Composition 原生绘制，平滑凹耳曲线与顶部渐隐边框，收起与展开共享统一毛玻璃透明度，支持 180 Hz GPU 弹簧动效。",
+            f2Title: "实时歌词 × 专注倒计时双 Live Activities",
+            f2Body:
+              "SMTC 多播放器同步 + LRCLIB 歌词 + Alpha 渐变消隐滚动；右键刘海开启专注倒计时，与实时歌词、封面及 5 柱频谱优雅并排共存。",
+            f3Title: "AI Markdown、.md 提示词与 App Pilot",
+            f3Body:
+              "支持 OpenAI 兼容 / Claude / Gemini / Ollama 流式对话，原生渲染 Markdown 代码块与复制按钮，热重载 SOUL/USER/AGENTS/MEMORY 与 /skills，支持本地会话持久化与 Esc 急停接管。",
+            f4Title: "7 天记忆库与零拷贝暂存架",
+            f4Body:
+              "SQLite FTS5 剪贴板与截图仓库（支持中文搜索兜底、离线 OCR、贴图置顶与密码管理器自动排除），搭配 OLE 复制/移动拖出的零拷贝文件暂存架。",
+            f5Title: "主页中控台与系统级快捷工具",
+            f5Body:
+              "内嵌主音量与 DDC/CI 亮度滑块、Wi-Fi/蓝牙/夜间模式/勿扰/防休眠磁贴、Alt+Shift+S 区域截图、Alt+Space 全局快搜与资源管理器空格 QuickLook。",
+            f6Title: "极致克制的轻量与防打扰",
+            f6Body:
+              "4 套时钟字体 + 5 种微组件，内嵌设置零多余窗口，仅在全屏游戏中自动隐身，最大化自动收束为细线，支持 --portable 便携模式与 OLED 护屏。",
+            trustEyebrow: "Privacy & Engineering",
+            trustTitle: "轻量、透明、完全由你掌控",
+            t1Title: "零浏览器内核依赖",
+            t1Body: "不捆绑 Chromium、Node.js 或 WebView2 运行时，单文件即可运行，启动毫秒级。",
+            t2Title: "数据 100% 留在本机",
+            t2Body: "记忆库、聊天历史、提示词与配置全部存于 %LOCALAPPDATA%\\Buddy（或便携模式 ./data），无遥测上报。",
+            t3Title: "密码管理器自动排除",
+            t3Body: "自动跳过 1Password、Bitwarden、KeePass 等剪贴板敏感内容，7 天后自动清理历史文件与记录。",
+            t4Title: "App Pilot 秒级急停",
+            t4Body: "任何 UIA / 视觉接管均需单次确认，操作期间按 Esc 或移动鼠标即可立即中止接管。",
+            modes: {
+              clock: { tab: "时钟 + 组件", label: "收起态工具胶囊", desc: "4 套时钟字体 × 5 种微组件，随背景自适应对比度" },
+              live: { tab: "歌词 × 计时", label: "双 Live Activities 共存", desc: "LRCLIB 实时歌词 + 频谱与专注倒计时圆环并排显示" },
+              eyes: { tab: "Buddy 眼睛", label: "活体发光眼睛", desc: "视差凝视、自然眨眼、挂机打盹与音频节奏律动" },
+              ai: { tab: "AI + /技能", label: "AI Markdown 与热重载 .md", desc: "代码块一键复制，输入 / 呼出技能自动补全菜单" },
+              home: { tab: "主页中控", label: "音乐条 × 系统控制", desc: "内嵌音量与 DDC/CI 亮度滑块及常用系统快捷开关" },
+            },
+          },
+          en: {
+            title: "Buddy v2 — Pure-Rust Native Dynamic Island for Windows",
+            metaDesc:
+              "Buddy v2.0.0 — 100% pure-Rust native frosted-glass Dynamic Island for Windows 11 & 10: 2 MB EXE, 31 MB RAM, 180 Hz GPU animations, live lyrics, focus timer, AI Markdown, and local memory.",
+            badge: "v2.0.0 · 100% Pure Rust · Windows 11 & 10",
+            tagline:
+              "100% pure-Rust native frosted-glass Dynamic Island for Windows — 2 MB EXE, 31 MB RAM, 180 Hz GPU motion.",
+            ctaDownload: "Download Portable (v2.0.0)",
+            ctaDemo: "Interactive Demo",
+            ctaGithub: "GitHub Source",
+            mExe: "Single EXE",
+            mRam: "Idle Private RAM",
+            mHz: "GPU Composition",
+            mCpu: "Idle CPU",
+            explore: "Explore Features ↓",
+            changelog: "Changelog",
+            legacyLink: "v1 Tauri Archive",
+            ftReleases: "Download v2.0.0",
+            demoEyebrow: "Top-Attached Glass Notch",
+            demoTitle: "Concave-ear frosted glass, morphing seamlessly",
+            demoSub:
+              "Tap any state below to preview Buddy v2 transitioning smoothly between idle widgets, dual Live Activities, glowing eyes, AI, and Home controls.",
+            demoWeek: "Wed",
+            demoDate: "Dec 30",
+            demoLyric: "There might be bumps, there might be bruises…",
+            tabHome: "Home",
+            tabMemory: "Memory",
+            tabShelf: "Shelf",
+            lblVol: "Volume",
+            lblBri: "Brightness",
+            tileBt: "Bluetooth",
+            tileSnip: "Region Snip",
+            featEyebrow: "Built for Speed & Craft",
+            featTitle: "Native craft in every pixel",
+            featSub:
+              "No bloated WebView2 or Electron runtime. Pure Rust talking straight to Windows GPU composition for an ultra-light desktop companion.",
+            f1Title: "Pure-Rust Frosted-Glass Notch",
+            f1Body:
+              "Built directly on Direct2D, DirectWrite, and Windows.UI.Composition with smooth concave ears, a top-dissolving glass border, unified translucency, and 180 Hz spring physics.",
+            f2Title: "Live Lyrics × Focus Timer",
+            f2Body:
+              "Multi-player SMTC controls with LRCLIB synced lyrics and alpha-gradient marquee fades — coexisting side-by-side with a right-click Focus Timer ring and countdown.",
+            f3Title: "AI Markdown, .md Prompts & App Pilot",
+            f3Body:
+              "Streaming SSE chat across OpenAI-compatible, Claude, Gemini, and Ollama with Markdown code cards, hot-reloaded SOUL/USER/AGENTS/MEMORY + /skills, local history, and instant Esc E-Stop.",
+            f4Title: "7-Day Memory & Zero-Copy Shelf",
+            f4Body:
+              "SQLite FTS5 clipboard & screenshot vault with CJK search fallback, offline OCR, Pin-to-Screen, password-manager exclusion, and OLE Copy/Move staging shelf.",
+            f5Title: "Home Controls & Desktop Tools",
+            f5Body:
+              "Volume & DDC/CI brightness sliders, Wi-Fi/Bluetooth/Night Light/DND/Keep Awake tiles, Alt+Shift+S Region Snip, Alt+Space Quick Search, and Explorer Spacebar QuickLook.",
+            f6Title: "Lightweight & Distraction-Free",
+            f6Body:
+              "4 clock fonts & 5 micro-widgets, embedded Settings with zero extra windows, game-only fullscreen stealth, Slim-on-Maximize line, OLED care, and --portable mode.",
+            trustEyebrow: "Privacy & Engineering",
+            trustTitle: "Lean, transparent, completely yours",
+            t1Title: "Zero Browser Runtime",
+            t1Body: "No Chromium, Node.js, or WebView2 bundled — launches in milliseconds from a single 2 MB executable.",
+            t2Title: "100% Local-First Data",
+            t2Body: "Memory, chat history, prompts, and settings stay inside %LOCALAPPDATA%\\Buddy (or ./data in portable mode) with zero telemetry.",
+            t3Title: "Password-Manager Exclusion",
+            t3Body: "Automatically ignores clipboard entries from 1Password, Bitwarden, KeePass, and auto-prunes expired items after 7 days.",
+            t4Title: "Instant App Pilot E-Stop",
+            t4Body: "Every UIA/vision takeover requires single-action approval and halts immediately on Esc or mouse movement.",
+            modes: {
+              clock: { tab: "Clock + Widget", label: "Tool Pill", desc: "4 clock fonts × 5 micro-widgets with adaptive glass contrast" },
+              live: { tab: "Lyrics × Timer", label: "Dual Live Activities", desc: "LRCLIB live lyrics & equalizer side-by-side with Focus Timer" },
+              eyes: { tab: "Buddy Eyes", label: "Living Eyes", desc: "Parallax gaze, organic blinking, nap mode & rhythm bounce" },
+              ai: { tab: "AI + /Skills", label: "AI Markdown & .md", desc: "Fenced code copy cards & floating / slash skill autocomplete" },
+              home: { tab: "Home Controls", label: "Music × Controls", desc: "Compact player, Volume/DDC brightness sliders & quick tiles" },
+            },
+          },
+        };
+
+        const MODES = ["clock", "live", "eyes", "ai", "home"];
+        let lang = (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
+        let activeMode = "clock";
+        let timer = null;
+
+        const eyesWrap = document.getElementById("eyesWrap");
+        const notchShell = document.getElementById("notchShell");
+        const demoCaption = document.getElementById("demoCaption");
+        const demoPills = document.getElementById("demoPills");
+
+        function renderDemoControls() {
+          const dict = COPY[lang].modes;
+          demoPills.innerHTML = "";
+          MODES.forEach((m) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "demo-pill" + (m === activeMode ? " is-on" : "");
+            btn.textContent = dict[m].tab;
+            btn.setAttribute("aria-selected", m === activeMode ? "true" : "false");
+            btn.addEventListener("click", () => setMode(m, true));
+            demoPills.appendChild(btn);
+          });
+          const cur = dict[activeMode];
+          demoCaption.innerHTML = "<strong>" + cur.label + "</strong> · " + cur.desc;
+        }
+
+        function setMode(mode, fromUser) {
+          activeMode = mode;
+          notchShell.setAttribute("data-mode", mode);
+          notchShell.querySelectorAll(".notch-pane").forEach((pane) => {
+            pane.classList.toggle("is-active", pane.getAttribute("data-pane") === mode);
+          });
+          renderDemoControls();
+          if (fromUser) restartTimer();
+        }
+
+        function restartTimer() {
+          if (timer) clearInterval(timer);
+          timer = setInterval(() => {
+            const idx = MODES.indexOf(activeMode);
+            setMode(MODES[(idx + 1) % MODES.length], false);
+          }, 3400);
+        }
+
+        function applyLang(next) {
+          lang = next;
+          document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+          const c = COPY[lang];
+          document.title = c.title;
+          document.getElementById("metaDesc").setAttribute("content", c.metaDesc);
+          document.getElementById("ogTitle").setAttribute("content", c.title);
+          document.getElementById("ogDesc").setAttribute("content", c.metaDesc);
+          document.getElementById("langZh").className = lang === "zh" ? "lang-active" : "lang-muted";
+          document.getElementById("langEn").className = lang === "en" ? "lang-active" : "lang-muted";
+          document.querySelectorAll("[data-i18n]").forEach((el) => {
+            const key = el.getAttribute("data-i18n");
+            if (c[key] !== undefined) el.textContent = c[key];
+          });
+          renderDemoControls();
+        }
+
+        // Cursor-tracking hero Buddy eyes
+        let targetX = 0,
+          targetY = 0,
+          curX = 0,
+          curY = 0;
+
+        window.addEventListener("pointermove", (e) => {
+          const rect = eyesWrap.getBoundingClientRect();
+          const dx = (e.clientX - (rect.left + rect.width / 2)) / Math.max(window.innerWidth * 0.45, 220);
+          const dy = (e.clientY - (rect.top + rect.height / 2)) / Math.max(window.innerHeight * 0.45, 220);
+          targetX = Math.max(-1, Math.min(1, dx)) * 26;
+          targetY = Math.max(-1, Math.min(1, dy)) * 16;
+        });
+
+        window.addEventListener("pointerleave", () => {
+          targetX = 0;
+          targetY = 0;
+        });
+
+        document.querySelectorAll(".btn").forEach((b) => {
+          b.addEventListener("pointerenter", () => eyesWrap.classList.add("curious"));
+          b.addEventListener("pointerleave", () => eyesWrap.classList.remove("curious"));
+        });
+
+        function tick() {
+          curX += (targetX - curX) * 0.12;
+          curY += (targetY - curY) * 0.12;
+          eyesWrap.style.transform = `translate3d(${curX.toFixed(2)}px, ${curY.toFixed(2)}px, 0)`;
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+
+        function scheduleBlink() {
+          const delay = 2500 + Math.random() * 3600;
+          setTimeout(() => {
+            eyesWrap.classList.add("blinking");
+            setTimeout(() => {
+              eyesWrap.classList.remove("blinking");
+              if (Math.random() < 0.24) {
+                setTimeout(() => {
+                  eyesWrap.classList.add("blinking");
+                  setTimeout(() => {
+                    eyesWrap.classList.remove("blinking");
+                    scheduleBlink();
+                  }, 120);
+                }, 140);
+              } else {
+                scheduleBlink();
+              }
+            }, 130);
+          }, delay);
+        }
+        scheduleBlink();
+
+        // Scroll reveal
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const reveals = document.querySelectorAll(".reveal");
+        if (reduceMotion || !("IntersectionObserver" in window)) {
+          reveals.forEach((el) => el.classList.add("is-in"));
+        } else {
+          const io = new IntersectionObserver(
+            (entries) => {
+              entries.forEach((entry) => {
+                if (entry.isIntersecting) {
+                  entry.target.classList.add("is-in");
+                  io.unobserve(entry.target);
+                }
+              });
+            },
+            { threshold: 0.14, rootMargin: "0px 0px -6% 0px" }
+          );
+          reveals.forEach((el) => io.observe(el));
+        }
+
+        applyLang(lang);
+        restartTimer();
+
+        document.getElementById("langToggle").addEventListener("click", () => {
+          applyLang(lang === "zh" ? "en" : "zh");
+        });
+      })();
+    </script>
+  </body>
+</html>

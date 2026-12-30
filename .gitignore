@@ -5,3 +5,5 @@
 *.log
 *.old
 *.tmp
+website/.wrangler/
+website/node_modules/
