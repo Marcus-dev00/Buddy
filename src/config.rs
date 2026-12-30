@@ -333,7 +333,9 @@ impl Rgba {
 pub struct Theme {
     pub use_host_blur: bool,
     pub tint: Rgba,
+    #[allow(dead_code)]
     pub collapsed_tint: Rgba,
+    pub slim_tint: Rgba,
     pub border: Rgba,
     #[allow(dead_code)]
     pub border_top: Rgba,
@@ -380,10 +382,12 @@ impl Theme {
             Rgba::rgba8(255, 255, 255, 0.075)
         };
 
+        let tint = Rgba::rgba8(8, 9, 12, tint_alpha);
         Self {
             use_host_blur,
-            tint: Rgba::rgba8(8, 9, 12, tint_alpha),
-            collapsed_tint: Rgba::rgba8(2, 3, 5, 1.0),
+            tint,
+            collapsed_tint: tint,
+            slim_tint: Rgba::rgba8(8, 9, 12, 0.55 + t * 0.45),
             border: Rgba::rgba8(255, 255, 255, 0.10 + low * 0.08),
             border_top: Rgba::rgba8(255, 255, 255, 0.06 + low * 0.06),
             border_bottom: Rgba::rgba8(255, 255, 255, 0.12 + low * 0.08),
@@ -551,8 +555,10 @@ mod tests {
         let glass_high = Theme::resolve(&cfg_high, true, (56, 189, 248));
         assert!(glass_low.use_host_blur);
         assert!(glass_high.tint.a - glass_low.tint.a > 0.80);
-        assert_eq!(glass_low.collapsed_tint.a, 1.0);
-        assert_eq!(glass_high.collapsed_tint.a, 1.0);
+        assert_eq!(glass_low.collapsed_tint, glass_low.tint);
+        assert_eq!(glass_high.collapsed_tint, glass_high.tint);
+        assert!(glass_low.slim_tint.a >= 0.50);
+        assert_eq!(glass_high.slim_tint.a, 1.0);
         assert_eq!(glass_high.tint.a, 1.0);
         assert!(glass_low.text_muted.a > 0.60);
 
@@ -576,6 +582,8 @@ mod tests {
         );
         assert!(!solid_low.use_host_blur);
         assert!(solid_high.tint.a - solid_low.tint.a > 0.80);
+        assert_eq!(solid_low.collapsed_tint, solid_low.tint);
+        assert_eq!(solid_high.collapsed_tint, solid_high.tint);
         assert!(solid_low.border.a >= 0.08);
         assert_eq!(solid_high.text_primary.a, 0.98);
 

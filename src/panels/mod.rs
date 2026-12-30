@@ -181,7 +181,6 @@ fn draw_rolling_marquee_text(
     size: f32,
     weight: u16,
     color: Rgba,
-    notch_bg: Rgba,
 ) {
     let active = if roll.current.is_empty() {
         fallback
@@ -207,71 +206,67 @@ fn draw_rolling_marquee_text(
         (clip_b - clip_t).max(1.0),
     );
 
+    let out_w = if t < 1.0 && !roll.outgoing.is_empty() {
+        p.measure_text_width(&roll.outgoing, size, weight)
+    } else {
+        0.0
+    };
+    let fade_left = scroll_x > 0.5 || (t < 1.0 && roll.outgoing_scroll_x > 0.5);
+    let fade_right = (max_scroll > 0.0 && scroll_x < max_scroll - 0.5)
+        || (t < 1.0 && !roll.outgoing.is_empty() && out_w + 12.0 > clip.w);
+
     p.push_clip(clip);
-    if t < 1.0 && !roll.outgoing.is_empty() {
-        let out_a = color.a * (1.0 - t).powf(1.6);
-        let out_y = clip.y - ease * 13.0;
-        let out_w = p.measure_text_width(&roll.outgoing, size, weight);
-        if roll.outgoing_scroll_x > 0.5 || out_w + 12.0 > clip.w {
+    p.with_horizontal_fade_mask(clip, fade_left, fade_right, || {
+        if t < 1.0 && !roll.outgoing.is_empty() {
+            let out_a = color.a * (1.0 - t).powf(1.6);
+            let out_y = clip.y - ease * 13.0;
+            if roll.outgoing_scroll_x > 0.5 || out_w + 12.0 > clip.w {
+                p.text_untrimmed(
+                    RectF::new(clip.x + 6.0 - roll.outgoing_scroll_x, out_y, out_w + 20.0, clip.h),
+                    &roll.outgoing,
+                    size,
+                    weight,
+                    color.with_alpha(out_a),
+                    TextAlign::Left,
+                    true,
+                );
+            } else {
+                p.text_untrimmed(
+                    RectF::new(clip.x, out_y, clip.w, clip.h),
+                    &roll.outgoing,
+                    size,
+                    weight,
+                    color.with_alpha(out_a),
+                    TextAlign::Center,
+                    true,
+                );
+            }
+        }
+
+        let in_a = color.a * if t >= 0.999 { 1.0 } else { t.powf(0.85) };
+        let in_y = clip.y + (1.0 - ease) * 14.0;
+        if max_scroll > 0.0 {
             p.text_untrimmed(
-                RectF::new(clip.x + 6.0 - roll.outgoing_scroll_x, out_y, out_w + 20.0, clip.h),
-                &roll.outgoing,
+                RectF::new(clip.x + 6.0 - scroll_x, in_y, text_w + 20.0, clip.h),
+                active,
                 size,
                 weight,
-                color.with_alpha(out_a),
+                color.with_alpha(in_a),
                 TextAlign::Left,
-                true,
+                is_moving,
             );
         } else {
             p.text_untrimmed(
-                RectF::new(clip.x, out_y, clip.w, clip.h),
-                &roll.outgoing,
+                RectF::new(clip.x, in_y, clip.w, clip.h),
+                active,
                 size,
                 weight,
-                color.with_alpha(out_a),
+                color.with_alpha(in_a),
                 TextAlign::Center,
-                true,
+                is_moving,
             );
         }
-    }
-
-    let in_a = color.a * if t >= 0.999 { 1.0 } else { t.powf(0.85) };
-    let in_y = clip.y + (1.0 - ease) * 14.0;
-    if max_scroll > 0.0 {
-        p.text_untrimmed(
-            RectF::new(clip.x + 6.0 - scroll_x, in_y, text_w + 20.0, clip.h),
-            active,
-            size,
-            weight,
-            color.with_alpha(in_a),
-            TextAlign::Left,
-            is_moving,
-        );
-        if scroll_x > 0.5 {
-            p.fill_edge_fade(
-                RectF::new(clip.x - 2.0, clip.y - 1.0, 24.0, clip.h + 2.0),
-                notch_bg,
-                true,
-            );
-        }
-        if scroll_x < max_scroll - 0.5 {
-            p.fill_edge_fade(
-                RectF::new(clip.x + clip.w - 22.0, clip.y - 1.0, 24.0, clip.h + 2.0),
-                notch_bg,
-                false,
-            );
-        }
-    } else {
-        p.text_untrimmed(
-            RectF::new(clip.x, in_y, clip.w, clip.h),
-            active,
-            size,
-            weight,
-            color.with_alpha(in_a),
-            TextAlign::Center,
-            is_moving,
-        );
-    }
+    });
     p.pop_clip();
 
     roll.last_scroll_x = scroll_x;
@@ -643,6 +638,7 @@ fn draw_compact_date_block(
     max_w: f32,
     now: chrono::DateTime<Local>,
     lang: Lang,
+    theme: &Theme,
 ) {
     if max_w < 34.0 {
         return;
@@ -654,7 +650,7 @@ fn draw_compact_date_block(
         wd,
         9.0,
         500,
-        Rgba::rgba8(245, 245, 247, 0.54),
+        theme.text_muted,
         TextAlign::Left,
     );
     p.text(
@@ -662,7 +658,7 @@ fn draw_compact_date_block(
         &md,
         11.0,
         550,
-        Rgba::rgba8(245, 245, 247, 0.86),
+        theme.text_secondary,
         TextAlign::Left,
     );
 }
@@ -713,12 +709,11 @@ fn draw_tool_pill(
             14.5,
             550,
             pure_white,
-            theme.collapsed_tint,
         );
         return;
     }
 
-    // Subtle cursor-tracked hover sheen + crisp inner rim highlight.
+    // Subtle cursor-tracked hover sheen (outer rim is rendered continuously by GPU border_visual).
     if ui.is_hovered {
         p.push_clip(r);
         let sheen_x = ui.hover_x.clamp(r.x + 24.0, r.x + r.w - 24.0);
@@ -730,12 +725,6 @@ fn draw_tool_pill(
             Rgba::rgba8(255, 255, 255, 0.08),
         );
         p.pop_clip();
-        p.stroke_round_rect(
-            RectF::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
-            22.0,
-            1.0,
-            Rgba::rgba8(255, 255, 255, 0.14),
-        );
     }
 
     // Optional App Pilot watching pulse on the far right edge.
@@ -812,7 +801,7 @@ fn draw_tool_pill(
             font,
             11.5,
             500,
-            Rgba::rgba8(245, 245, 247, 0.52),
+            theme.text_muted,
             TextAlign::Left,
         );
     }
@@ -836,7 +825,7 @@ fn draw_tool_pill(
                     wd,
                     9.5,
                     500,
-                    Rgba::rgba8(245, 245, 247, 0.54),
+                    theme.text_muted,
                     TextAlign::Left,
                 );
                 p.text(
@@ -844,7 +833,7 @@ fn draw_tool_pill(
                     &date_str,
                     12.0,
                     550,
-                    Rgba::rgba8(245, 245, 247, 0.88),
+                    theme.text_secondary.with_alpha((theme.text_secondary.a + 0.08).min(0.95)),
                     TextAlign::Left,
                 );
             }
@@ -866,7 +855,7 @@ fn draw_tool_pill(
                     top_lbl,
                     9.5,
                     500,
-                    Rgba::rgba8(245, 245, 247, 0.58),
+                    theme.text_muted,
                     TextAlign::Left,
                 );
                 p.clock_text(
@@ -902,7 +891,7 @@ fn draw_tool_pill(
                     next_x,
                     cy + 10.0,
                     1.0,
-                    Rgba::rgba8(255, 255, 255, 0.12),
+                    theme.border,
                 );
                 draw_compact_date_block(
                     p,
@@ -911,6 +900,7 @@ fn draw_tool_pill(
                     left_limit - (next_x + 10.0),
                     now,
                     cfg.language,
+                    theme,
                 );
             }
         }
@@ -939,7 +929,7 @@ fn draw_tool_pill(
                     label,
                     9.0,
                     500,
-                    Rgba::rgba8(245, 245, 247, 0.52),
+                    theme.text_muted,
                     TextAlign::Left,
                 );
                 p.clock_text(
@@ -967,7 +957,7 @@ fn draw_tool_pill(
                     div_x,
                     cy + 10.0,
                     1.0,
-                    Rgba::rgba8(255, 255, 255, 0.12),
+                    theme.border,
                 );
                 draw_compact_date_block(
                     p,
@@ -976,6 +966,7 @@ fn draw_tool_pill(
                     left_limit - (div_x + 10.0),
                     now,
                     cfg.language,
+                    theme,
                 );
             }
         }
@@ -1015,7 +1006,7 @@ fn draw_tool_pill(
                 font,
                 10.5,
                 500,
-                Rgba::rgba8(245, 245, 247, 0.72),
+                theme.text_secondary,
                 TextAlign::Left,
             );
 
@@ -1027,7 +1018,7 @@ fn draw_tool_pill(
                     div_x,
                     cy + 10.0,
                     1.0,
-                    Rgba::rgba8(255, 255, 255, 0.12),
+                    theme.border,
                 );
                 draw_compact_date_block(
                     p,
@@ -1036,6 +1027,7 @@ fn draw_tool_pill(
                     left_limit - (div_x + 10.0),
                     now,
                     cfg.language,
+                    theme,
                 );
             }
         }
@@ -1068,7 +1060,7 @@ fn draw_tool_pill(
                 status_lbl,
                 9.0,
                 500,
-                Rgba::rgba8(245, 245, 247, 0.56),
+                theme.text_muted,
                 TextAlign::Left,
             );
             p.clock_text(
@@ -1088,7 +1080,7 @@ fn draw_tool_pill(
                     div_x,
                     cy + 10.0,
                     1.0,
-                    Rgba::rgba8(255, 255, 255, 0.12),
+                    theme.border,
                 );
                 draw_compact_date_block(
                     p,
@@ -1097,6 +1089,7 @@ fn draw_tool_pill(
                     left_limit - (div_x + 10.0),
                     now,
                     cfg.language,
+                    theme,
                 );
             }
         }
@@ -1114,8 +1107,9 @@ fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiS
 
     let cx = r.x + r.w * 0.5;
     let cy = r.y + r.h * 0.5;
-    p.sleep_eye_arc(cx - 26.0, cy - 1.0, 20.0, Rgba::rgba8(235, 235, 245, 0.78));
-    p.sleep_eye_arc(cx + 26.0, cy - 1.0, 20.0, Rgba::rgba8(235, 235, 245, 0.78));
+    let arc_col = theme.text_secondary.with_alpha(theme.text_secondary.a.max(0.82));
+    p.sleep_eye_arc(cx - 26.0, cy - 1.0, 20.0, arc_col);
+    p.sleep_eye_arc(cx + 26.0, cy - 1.0, 20.0, arc_col);
 
     let z1_t = (ui.ambient_phase * 0.85) % 1.0;
     let z2_t = ((ui.ambient_phase * 0.85) + 0.5) % 1.0;

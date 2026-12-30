@@ -4,14 +4,14 @@
 //!   DesktopWindowTarget
 //!     └── root (ContainerVisual)
 //!           └── shell (ContainerVisual, clipped to concave-ear `CompositionPathGeometry`)
-//!                 ├── backdrop (SpriteVisual: real GaussianBlur Acrylic, Opacity 0 collapsed / 1 expanded)
-//!                 ├── tint_visual (SpriteVisual: pitch-black collapsed -> smoked glass expanded)
+//!                 ├── backdrop (SpriteVisual: real GaussianBlur Acrylic, unified across collapsed/OSD/expanded)
+//!                 ├── tint_visual (SpriteVisual: adaptive smoked glass tint across collapsed/OSD/expanded; slim bar stays legible)
 //!                 ├── tab_pill_visual (SpriteVisual: GPU-sliding soft translucent active tab pill)
 //!                 ├── content_visual (SpriteVisual: Direct2D drawing surface, Offset=(0,0))
 //!                 ├── eyes_layer (ContainerVisual: pure white SDF capsule eyes, spring-tracked!)
 //!                 │     ├── left_eye (SpriteVisual)
 //!                 │     └── right_eye (SpriteVisual)
-//!                 └── border_visual (ShapeVisual: whisper-thin inner edge, Opacity 0 collapsed / 1 expanded)
+//!                 └── border_visual (ShapeVisual: whisper-thin inner edge across collapsed/OSD/expanded)
 
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
 use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
@@ -47,6 +47,13 @@ const EYE_BASE_H_DIP: f32 = 25.6;
 const EYE_GAP_DIP: f32 = 26.0;
 const EYE_NOTCH_H_DIP: f32 = 48.0;
 const BEZIER_K: f32 = 0.552_284_8;
+
+fn uses_glass_surface(mode: IslandMode) -> bool {
+    matches!(
+        mode,
+        IslandMode::Collapsed | IslandMode::Osd | IslandMode::Expanded
+    )
+}
 
 fn ts_ms(ms: u32) -> TimeSpan {
     TimeSpan {
@@ -217,7 +224,7 @@ pub struct IslandVisual {
     eye_hovered: bool,
 
     cached_blur: bool,
-    collapsed_tint: windows::UI::Color,
+    slim_tint: windows::UI::Color,
     expanded_tint: windows::UI::Color,
     current_mode: IslandMode,
     current_shape: IslandShape,
@@ -262,7 +269,7 @@ impl IslandVisual {
         clip.SetGeometry(&clip_geom)?;
         shell.SetClip(&clip)?;
 
-        // Backdrop Acrylic layer (Opacity 0 when collapsed -> pure pitch-black notch!)
+        // Backdrop Acrylic layer (shared across Collapsed, Osd, and Expanded)
         let backdrop = c.CreateSpriteVisual()?;
         backdrop.SetRelativeSizeAdjustment(full)?;
         backdrop.SetOpacity(0.0)?;
@@ -346,7 +353,7 @@ impl IslandVisual {
         eye_kids.InsertAtTop(&left_eye)?;
         eye_kids.InsertAtTop(&right_eye)?;
 
-        // Whisper-thin inner rim sharing `clip_geom` (Opacity 0 collapsed / 1 expanded!)
+        // Whisper-thin inner rim sharing `clip_geom` (visible on Collapsed, Osd, and Expanded)
         let border_brush = c.CreateColorBrushWithColor(to_winrt_color(theme.border))?;
         let border_shape = c.CreateSpriteShapeWithGeometry(&clip_geom)?;
         border_shape.SetStrokeThickness((1.6 * scale).max(1.2))?;
@@ -391,7 +398,7 @@ impl IslandVisual {
             eye_surface,
             eye_hovered: false,
             cached_blur: false,
-            collapsed_tint: to_winrt_color(theme.collapsed_tint),
+            slim_tint: to_winrt_color(theme.slim_tint),
             expanded_tint: to_winrt_color(theme.tint),
             current_mode: IslandMode::Collapsed,
             current_shape: initial_shape,
@@ -465,23 +472,23 @@ impl IslandVisual {
             self.cached_blur = false;
         }
 
-        self.collapsed_tint = to_winrt_color(theme.collapsed_tint);
+        self.slim_tint = to_winrt_color(theme.slim_tint);
         self.expanded_tint = to_winrt_color(theme.tint);
         self.current_mode = mode;
 
-        let is_exp = mode == IslandMode::Expanded;
+        let has_glass = uses_glass_surface(mode);
         let _ = self.tint_brush.StopAnimation(h!("Color"));
-        self.tint_brush.SetColor(if is_exp {
+        self.tint_brush.SetColor(if has_glass {
             self.expanded_tint
         } else {
-            self.collapsed_tint
+            self.slim_tint
         })?;
         let _ = self.backdrop.StopAnimation(h!("Opacity"));
         self.backdrop
-            .SetOpacity(if is_exp && theme.use_host_blur { 1.0 } else { 0.0 })?;
+            .SetOpacity(if has_glass && theme.use_host_blur { 1.0 } else { 0.0 })?;
         let _ = self.border_visual.StopAnimation(h!("Opacity"));
         self.border_visual
-            .SetOpacity(if is_exp { 1.0 } else { 0.0 })?;
+            .SetOpacity(if has_glass { 1.0 } else { 0.0 })?;
         self.border_brush
             .SetColor(to_winrt_color(theme.border_bottom))?;
         self.tab_pill_brush
@@ -525,16 +532,16 @@ impl IslandVisual {
         self.current_shape = to;
         self.current_mode = mode;
         self.current_scale = scale;
-        self.collapsed_tint = to_winrt_color(theme.collapsed_tint);
+        self.slim_tint = to_winrt_color(theme.slim_tint);
         self.expanded_tint = to_winrt_color(theme.tint);
 
-        let is_exp = mode == IslandMode::Expanded;
-        let target_blur_op = if is_exp && theme.use_host_blur { 1.0 } else { 0.0 };
-        let target_border_op = if is_exp { 1.0 } else { 0.0 };
-        let target_tint = if is_exp {
+        let has_glass = uses_glass_surface(mode);
+        let target_blur_op = if has_glass && theme.use_host_blur { 1.0 } else { 0.0 };
+        let target_border_op = if has_glass { 1.0 } else { 0.0 };
+        let target_tint = if has_glass {
             self.expanded_tint
         } else {
-            self.collapsed_tint
+            self.slim_tint
         };
 
         if !animate || profile == MotionProfile::Reduced {
@@ -568,8 +575,8 @@ impl IslandVisual {
         self.clip_geom.SetPath(&end_path)?;
         self.clip_geom.StartAnimation(h!("Path"), &path_anim)?;
 
-        // Smooth GPU material transitions (pitch-black <-> frosted glass)
-        let mat_ms = if is_exp { 240 } else { 180 };
+        // Smooth GPU material transitions (slim bar <-> frosted glass)
+        let mat_ms = if mode == IslandMode::Expanded { 240 } else { 180 };
         if let Ok(op_anim) = c.CreateScalarKeyFrameAnimation() {
             let _ = op_anim.SetDuration(ts_ms(mat_ms));
             let _ = op_anim.InsertKeyFrame(1.0, target_blur_op);
@@ -951,5 +958,19 @@ impl IslandVisual {
             );
         }
         let _ = self.shell.StartAnimation(h!("Offset"), &sh_anim);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_glass_surface_covers_collapsed_osd_and_expanded() {
+        assert!(uses_glass_surface(IslandMode::Collapsed));
+        assert!(uses_glass_surface(IslandMode::Osd));
+        assert!(uses_glass_surface(IslandMode::Expanded));
+        assert!(!uses_glass_surface(IslandMode::Slim));
+        assert!(!uses_glass_surface(IslandMode::Hidden));
     }
 }

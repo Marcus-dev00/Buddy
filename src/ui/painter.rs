@@ -1,24 +1,28 @@
 //! Direct2D + DirectWrite immediate-mode painter with zero per-call brush/format
 //! allocations, rounded bitmap brushes, dashed strokes, and hover-aware hit regions.
 
+use std::mem::ManuallyDrop;
+
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES1,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    ID2D1Brush, ID2D1DeviceContext, ID2D1Factory1, ID2D1Layer, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_RANGE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows_core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::config::{
@@ -773,28 +777,42 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Draws a 3-stop horizontal edge-fade mask whose outer edge stays solidly opaque
-    /// across the first 22% of the rect so zero sub-pixel text sliver ever bleeds past a clip.
-    pub fn fill_edge_fade(&self, r: RectF, opaque_col: Rgba, fade_to_right: bool) {
-        if r.w <= 0.5 || r.h <= 0.5 || opaque_col.a <= 0.001 {
+    /// Draws `draw_fn` through a true alpha-gradient Direct2D layer mask so horizontal
+    /// scrolling lyrics fade cleanly into frosted glass (never painting opaque black boxes).
+    pub fn with_horizontal_fade_mask(
+        &self,
+        r: RectF,
+        fade_left: bool,
+        fade_right: bool,
+        draw_fn: impl FnOnce(),
+    ) {
+        if (!fade_left && !fade_right) || r.w <= 4.0 || r.h <= 1.0 {
+            draw_fn();
             return;
         }
-        let a = opaque_col.a * self.alpha_mul;
-        let solid = to_d2d_color(opaque_col.with_alpha(a));
-        let clear = to_d2d_color(opaque_col.with_alpha(0.0));
-        let stops = if fade_to_right {
-            [
-                D2D1_GRADIENT_STOP { position: 0.0, color: solid },
-                D2D1_GRADIENT_STOP { position: 0.22, color: solid },
-                D2D1_GRADIENT_STOP { position: 1.0, color: clear },
-            ]
-        } else {
-            [
-                D2D1_GRADIENT_STOP { position: 0.0, color: clear },
-                D2D1_GRADIENT_STOP { position: 0.78, color: solid },
-                D2D1_GRADIENT_STOP { position: 1.0, color: solid },
-            ]
+        let s_in = (2.5 / r.w).clamp(0.005, 0.06);
+        let f_in = (22.0 / r.w).clamp(s_in + 0.01, 0.24);
+        let mut stops = Vec::with_capacity(6);
+        let white = |a: f32| D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a,
         };
+        if fade_left {
+            stops.push(D2D1_GRADIENT_STOP { position: 0.0, color: white(0.0) });
+            stops.push(D2D1_GRADIENT_STOP { position: s_in, color: white(0.0) });
+            stops.push(D2D1_GRADIENT_STOP { position: f_in, color: white(1.0) });
+        } else {
+            stops.push(D2D1_GRADIENT_STOP { position: 0.0, color: white(1.0) });
+        }
+        if fade_right {
+            stops.push(D2D1_GRADIENT_STOP { position: 1.0 - f_in, color: white(1.0) });
+            stops.push(D2D1_GRADIENT_STOP { position: 1.0 - s_in, color: white(0.0) });
+            stops.push(D2D1_GRADIENT_STOP { position: 1.0, color: white(0.0) });
+        } else {
+            stops.push(D2D1_GRADIENT_STOP { position: 1.0, color: white(1.0) });
+        }
         let Ok(stop_col) = (unsafe {
             ID2D1RenderTarget::CreateGradientStopCollection(
                 self.dc,
@@ -803,6 +821,7 @@ impl<'a> Painter<'a> {
                 D2D1_EXTEND_MODE_CLAMP,
             )
         }) else {
+            draw_fn();
             return;
         };
         let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
@@ -812,19 +831,44 @@ impl<'a> Painter<'a> {
                 Y: r.y,
             },
         };
-        let Ok(brush) = (unsafe {
+        let Ok(grad_brush) = (unsafe {
             ID2D1RenderTarget::CreateLinearGradientBrush(self.dc, &props, None, &stop_col)
         }) else {
+            draw_fn();
             return;
         };
-        let d2d_rect = D2D_RECT_F {
-            left: r.x,
-            top: r.y,
-            right: r.x + r.w,
-            bottom: r.y + r.h,
+        let Ok(opacity_brush): windows_core::Result<ID2D1Brush> = grad_brush.cast() else {
+            draw_fn();
+            return;
+        };
+        let mut params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F {
+                left: r.x,
+                top: r.y,
+                right: r.x + r.w,
+                bottom: r.y + r.h,
+            },
+            geometricMask: ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2 {
+                M11: 1.0,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0,
+                M31: 0.0,
+                M32: 0.0,
+            },
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(Some(opacity_brush)),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
         };
         unsafe {
-            self.dc.FillRectangle(&d2d_rect, &brush);
+            self.dc.PushLayer(&params, None::<&ID2D1Layer>);
+            ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+        draw_fn();
+        unsafe {
+            self.dc.PopLayer();
         }
     }
 
