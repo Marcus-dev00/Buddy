@@ -45,7 +45,11 @@ use crate::osd::{start_osd_watcher, OsdKind};
 use crate::panels::{
     draw_island, memory_filter_pill_canvas_rect, settings_sub_pill_canvas_rect,
     shelf_mode_pill_canvas_rect, tab_pill_canvas_rect, IslandRenderData, IslandUiState,
-    SettingsAiField, SettingsTab, SlashCandidate,
+    SettingsAiField, SettingsTab, SlashCandidate, UpdateUiState,
+};
+use crate::updater::{
+    check_for_update_async, download_installer_async, is_trusted_installer_url, UpdateCheckOutcome,
+    RELEASES_PAGE_URL,
 };
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
@@ -1655,6 +1659,37 @@ impl App {
                 }
             }
             Action::SettingsAiOpenPrompts => self.open_prompts_folder(),
+            Action::SettingsOpenReleases => self.open_url(RELEASES_PAGE_URL),
+            Action::SettingsCheckUpdate => {
+                if !matches!(
+                    self.ui.settings.update_state,
+                    UpdateUiState::Checking | UpdateUiState::Downloading { .. }
+                ) {
+                    self.ui.settings.update_state = UpdateUiState::Checking;
+                    check_for_update_async(self.bus.clone());
+                    self.redraw();
+                }
+            }
+            Action::SettingsInstallUpdate => {
+                if let UpdateUiState::Available(upd) = self.ui.settings.update_state.clone() {
+                    if config::is_portable_mode() || !is_trusted_installer_url(&upd.download_url) {
+                        let s = i18n::strings(self.cfg.language);
+                        self.open_url(RELEASES_PAGE_URL);
+                        self.show_osd(OsdKind::Toast {
+                            title: s.settings_update_available.to_string(),
+                            subtitle: s.settings_update_portable_hint.to_string(),
+                        });
+                        self.redraw();
+                    } else {
+                        self.ui.settings.update_state = UpdateUiState::Downloading {
+                            version: upd.version.clone(),
+                            percent: 0,
+                        };
+                        download_installer_async(upd.version, upd.download_url, self.bus.clone());
+                        self.redraw();
+                    }
+                }
+            }
             Action::AiOpenConfig => self.open_settings(SettingsTab::Ai),
             Action::AiSend => self.submit_ai_input(),
             Action::AiStopStream => {
@@ -2662,6 +2697,48 @@ impl App {
                         self.redraw();
                     }
                 }
+                AppEvent::UpdateChecked(res) => {
+                    self.ui.settings.update_state = match res {
+                        Ok(UpdateCheckOutcome::UpToDate { latest }) => {
+                            UpdateUiState::UpToDate(latest)
+                        }
+                        Ok(UpdateCheckOutcome::Available(upd)) => UpdateUiState::Available(upd),
+                        Err(err) => UpdateUiState::Error(err),
+                    };
+                    if self.mode == IslandMode::Expanded && self.ui.settings.open {
+                        self.redraw();
+                    }
+                }
+                AppEvent::UpdateDownloadProgress(pct) => {
+                    if let UpdateUiState::Downloading { percent, .. } =
+                        &mut self.ui.settings.update_state
+                    {
+                        *percent = pct;
+                        if self.mode == IslandMode::Expanded && self.ui.settings.open {
+                            self.redraw();
+                        }
+                    }
+                }
+                AppEvent::UpdateDownloadFinished(res) => match res {
+                    Ok(path) => match std::process::Command::new(&path)
+                        .args(["/P", "/R"])
+                        .spawn()
+                    {
+                        Ok(_) => unsafe { PostQuitMessage(0) },
+                        Err(e) => {
+                            self.ui.settings.update_state = UpdateUiState::Error(e.to_string());
+                            if self.mode == IslandMode::Expanded && self.ui.settings.open {
+                                self.redraw();
+                            }
+                        }
+                    },
+                    Err(err) => {
+                        self.ui.settings.update_state = UpdateUiState::Error(err);
+                        if self.mode == IslandMode::Expanded && self.ui.settings.open {
+                            self.redraw();
+                        }
+                    }
+                },
             }
         }
     }
@@ -2885,6 +2962,21 @@ impl App {
         if config::export_backup(&self.cfg, &out).is_ok() {
             self.ui.settings.backup_note = true;
             self.redraw();
+        }
+    }
+
+    fn open_url(&self, url: &str) {
+        let mut wide: Vec<u16> = url.encode_utf16().collect();
+        wide.push(0);
+        unsafe {
+            let _ = ShellExecuteW(
+                Some(self.hwnd),
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
         }
     }
 

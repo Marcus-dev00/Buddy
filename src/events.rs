@@ -15,6 +15,7 @@ use crate::music::{LyricLine, MusicSnapshot};
 use crate::osd::OsdKind;
 use crate::pilot::PilotStatus;
 use crate::ui::PanelId;
+use crate::updater::UpdateCheckOutcome;
 use crate::vitals::WeatherSnapshot;
 
 pub const WM_APP_EVENT: u32 = WM_APP + 10;
@@ -68,6 +69,9 @@ pub enum AppEvent {
     AiTestResult(Result<u64, String>),
     PilotStatusChanged(PilotStatus),
     WeatherUpdated(Result<WeatherSnapshot, String>),
+    UpdateChecked(Result<UpdateCheckOutcome, String>),
+    UpdateDownloadProgress(u8),
+    UpdateDownloadFinished(Result<PathBuf, String>),
 }
 
 #[derive(Clone)]

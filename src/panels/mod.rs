@@ -29,7 +29,7 @@ use crate::vitals::{format_speed, map_wmo_code, SystemVitals, WeatherKind, Weath
 pub use ai::SlashCandidate;
 pub use controls::{ControlsAnimState, ControlsHitRects};
 pub use music::MusicHitRects;
-pub use settings::{InlineSettingsState, SettingsAiField, SettingsTab};
+pub use settings::{InlineSettingsState, SettingsAiField, SettingsTab, UpdateUiState};
 
 // All header constants are multiples of 4 DIPs -> exact integer physical pixels at 125% DPI!
 const HEADER_PAD_X: f32 = 20.0;

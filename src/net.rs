@@ -8,7 +8,7 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
     WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows_core::{w, PCWSTR};
 
@@ -109,6 +109,152 @@ fn query_status(req: *mut c_void) -> u32 {
         );
     }
     status
+}
+
+fn query_content_length(req: *mut c_void) -> Option<u64> {
+    let mut len: u32 = 0;
+    let mut buf_len = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut len as *mut u32 as *mut c_void),
+            &mut buf_len,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+    };
+    if ok && len > 0 {
+        Some(len as u64)
+    } else {
+        None
+    }
+}
+
+/// Downloads an HTTP/HTTPS resource directly to `dest` (via an atomic `.download.tmp` file),
+/// reporting `(bytes_written, optional_content_length)` as chunks arrive.
+pub fn http_download_to_file(
+    url: &str,
+    headers: &[(&str, &str)],
+    dest: &std::path::Path,
+    max_bytes: usize,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    use std::io::Write;
+
+    let parsed = parse_url(url)?;
+    let host_w = to_wide(&parsed.host);
+    let path_w = to_wide(&parsed.path);
+    let flags = if parsed.secure {
+        WINHTTP_FLAG_SECURE
+    } else {
+        Default::default()
+    };
+
+    let tmp_path = dest.with_extension("download.tmp");
+    if tmp_path.exists() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+
+    let result = unsafe {
+        let session = HInternet(WinHttpOpen(
+            w!("Buddy/2.0"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ));
+        if session.0.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let _ = WinHttpSetTimeouts(session.0, 6000, 10_000, 15_000, 30_000);
+
+        let conn = HInternet(WinHttpConnect(
+            session.0,
+            PCWSTR(host_w.as_ptr()),
+            parsed.port,
+            0,
+        ));
+        if conn.0.is_null() {
+            return Err("WinHttpConnect failed".into());
+        }
+
+        let req = HInternet(WinHttpOpenRequest(
+            conn.0,
+            w!("GET"),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        ));
+        if req.0.is_null() {
+            return Err("WinHttpOpenRequest failed".into());
+        }
+
+        add_headers(req.0, headers);
+        WinHttpSendRequest(req.0, None, None, 0, 0, 0)
+            .map_err(|e| format!("WinHttpSendRequest failed: {e}"))?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut())
+            .map_err(|e| format!("WinHttpReceiveResponse failed: {e}"))?;
+
+        let status = query_status(req.0);
+        if status >= 400 {
+            return Err(format!("HTTP {status}"));
+        }
+
+        let total = query_content_length(req.0);
+        let mut file = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("Create temp file failed: {e}"))?;
+        let mut written: u64 = 0;
+
+        loop {
+            let mut avail: u32 = 0;
+            if WinHttpQueryDataAvailable(req.0, &mut avail).is_err() || avail == 0 {
+                break;
+            }
+            let to_read = (avail as usize).min(32_768);
+            let mut chunk = vec![0u8; to_read];
+            let mut read: u32 = 0;
+            if WinHttpReadData(
+                req.0,
+                chunk.as_mut_ptr() as *mut c_void,
+                to_read as u32,
+                &mut read,
+            )
+            .is_err()
+                || read == 0
+            {
+                break;
+            }
+            if written.saturating_add(read as u64) > max_bytes as u64 {
+                return Err("Download exceeds size limit".into());
+            }
+            file.write_all(&chunk[..read as usize])
+                .map_err(|e| format!("Write failed: {e}"))?;
+            written += read as u64;
+            on_progress(written, total);
+        }
+        file.flush().map_err(|e| format!("Flush failed: {e}"))?;
+        drop(file);
+        Ok(written)
+    };
+
+    match result {
+        Ok(bytes) => {
+            if dest.exists() {
+                let _ = std::fs::remove_file(dest);
+            }
+            std::fs::rename(&tmp_path, dest)
+                .map_err(|e| format!("Commit download failed: {e}"))?;
+            Ok(bytes)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(e)
+        }
+    }
 }
 
 /// Performs a bounded HTTPS GET request (kept for LRCLIB lyrics).

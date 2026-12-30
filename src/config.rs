@@ -407,6 +407,16 @@ impl Theme {
 /// Resolves the data directory (portable-aware):
 /// Uses `<exe_dir>/data` when `--portable` is passed or `data/` already exists next to the exe;
 /// otherwise uses `%LOCALAPPDATA%\Buddy`.
+pub fn is_portable_mode() -> bool {
+    if std::env::args().any(|a| a == "--portable") {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("data").is_dir()))
+        .unwrap_or(false)
+}
+
 pub fn data_dir() -> PathBuf {
     let exe_dir = std::env::current_exe()
         .ok()

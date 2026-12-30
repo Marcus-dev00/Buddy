@@ -21,6 +21,7 @@ mod shelf;
 mod timer;
 mod tools;
 mod ui;
+mod updater;
 mod vitals;
 mod window;
 mod winver;

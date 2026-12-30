@@ -11,6 +11,21 @@ use crate::config::{
 use crate::i18n;
 use crate::presence::RectF;
 use crate::ui::{Action, Painter, ScrollView, TextAlign, TextField};
+use crate::updater::{AvailableUpdate, CURRENT_VERSION};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateUiState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate(String),
+    Available(AvailableUpdate),
+    Downloading {
+        version: String,
+        percent: u8,
+    },
+    Error(String),
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -59,6 +74,7 @@ pub struct InlineSettingsState {
     pub focused_weather_city: bool,
     pub ai_status: Option<(bool, String)>,
     pub ai_testing: bool,
+    pub update_state: UpdateUiState,
     // Spring animation states (on-demand 10ms timer for controls/scroll ONLY — sub-tab pill runs 180Hz on GPU!)
     anim_initialized: bool,
     pub seg_springs: [Spring; 9],
@@ -82,6 +98,7 @@ impl Default for InlineSettingsState {
             focused_weather_city: false,
             ai_status: None,
             ai_testing: false,
+            update_state: UpdateUiState::Idle,
             anim_initialized: false,
             seg_springs: [Spring::new(0.0); 9],
             toggle_springs: [Spring::new(0.0); 14],
@@ -711,6 +728,231 @@ pub fn draw_settings_panel(
                 );
             }
             y += 40.0;
+
+            p.line(x, y, x + w, y, 1.0, Rgba::rgba8(255, 255, 255, 0.08));
+            y += 12.0;
+
+            // Version & Updates card
+            let is_downloading = matches!(st.update_state, UpdateUiState::Downloading { .. });
+            let card_h = if is_downloading { 88.0 } else { 74.0 };
+            let card_r = RectF::new(x, y, w, card_h);
+            p.fill_round_rect(card_r, 12.0, Rgba::rgba8(255, 255, 255, 0.045));
+            p.stroke_round_rect(card_r, 12.0, 1.0, theme.border);
+
+            let top_row_y = y + 10.0;
+            p.text(
+                RectF::new(x + 14.0, top_row_y, 50.0, 26.0),
+                "Buddy",
+                12.5,
+                600,
+                white,
+                TextAlign::Left,
+            );
+            let ver_label = format!("v{CURRENT_VERSION}");
+            let ver_w = (p.measure_text_width(&ver_label, 10.5, 600) + 16.0).max(46.0);
+            let badge_x = x + 62.0;
+            let badge_r = RectF::new(badge_x, top_row_y + 3.0, ver_w, 20.0);
+            p.fill_round_rect(badge_r, 10.0, Rgba::rgba8(56, 189, 248, 0.16));
+            p.text(
+                badge_r,
+                &ver_label,
+                10.5,
+                600,
+                Rgba::rgba8(125, 211, 252, 0.96),
+                TextAlign::Center,
+            );
+            p.text(
+                RectF::new(badge_x + ver_w + 8.0, top_row_y, 72.0, 26.0),
+                "Pure Rust",
+                10.5,
+                450,
+                theme.text_muted,
+                TextAlign::Left,
+            );
+
+            // Right action buttons: [Releases] [Check / Update Now / Checking]
+            let primary_w = 92.0;
+            let rel_w = 64.0;
+            let primary_r = RectF::new(x + w - 12.0 - primary_w, top_row_y, primary_w, 26.0);
+            let rel_r = RectF::new(primary_r.x - 8.0 - rel_w, top_row_y, rel_w, 26.0);
+
+            let rel_bg = if p.is_hovered(Action::SettingsOpenReleases) {
+                Rgba::rgba8(255, 255, 255, 0.16)
+            } else {
+                Rgba::rgba8(255, 255, 255, 0.08)
+            };
+            p.fill_round_rect(rel_r, 13.0, rel_bg);
+            p.text(
+                rel_r,
+                s.settings_open_releases,
+                11.0,
+                500,
+                theme.text_secondary,
+                TextAlign::Center,
+            );
+            clipped_hit(p, rel_r, list_r, Action::SettingsOpenReleases);
+
+            match &st.update_state {
+                UpdateUiState::Available(_) => {
+                    let act = Action::SettingsInstallUpdate;
+                    let bg = if p.is_hovered(act) {
+                        Rgba::rgba8(125, 211, 252, 0.98)
+                    } else {
+                        Rgba::rgba8(56, 189, 248, 0.94)
+                    };
+                    p.fill_round_rect(primary_r, 13.0, bg);
+                    p.text(
+                        primary_r,
+                        s.settings_install_update,
+                        11.0,
+                        650,
+                        obsidian,
+                        TextAlign::Center,
+                    );
+                    clipped_hit(p, primary_r, list_r, act);
+                }
+                UpdateUiState::Checking => {
+                    p.fill_round_rect(primary_r, 13.0, Rgba::rgba8(255, 255, 255, 0.1));
+                    p.text(
+                        primary_r,
+                        s.settings_checking_update,
+                        11.0,
+                        500,
+                        theme.text_muted,
+                        TextAlign::Center,
+                    );
+                }
+                UpdateUiState::Downloading { percent, .. } => {
+                    let txt = format!("{} {}%", s.settings_downloading_update, percent);
+                    p.fill_round_rect(primary_r, 13.0, Rgba::rgba8(56, 189, 248, 0.16));
+                    p.text(
+                        primary_r,
+                        &txt,
+                        10.5,
+                        600,
+                        Rgba::rgba8(125, 211, 252, 0.96),
+                        TextAlign::Center,
+                    );
+                }
+                UpdateUiState::Idle | UpdateUiState::UpToDate(_) | UpdateUiState::Error(_) => {
+                    let act = Action::SettingsCheckUpdate;
+                    let bg = if p.is_hovered(act) {
+                        brighten(white, 0.04)
+                    } else {
+                        white
+                    };
+                    p.fill_round_rect(primary_r, 13.0, bg);
+                    p.text(
+                        primary_r,
+                        s.settings_check_update,
+                        11.0,
+                        600,
+                        obsidian,
+                        TextAlign::Center,
+                    );
+                    clipped_hit(p, primary_r, list_r, act);
+                }
+            }
+
+            // Status line
+            let status_r = RectF::new(x + 14.0, y + 42.0, w - 28.0, 20.0);
+            match &st.update_state {
+                UpdateUiState::Idle => {
+                    let mode_lbl = if crate::config::is_portable_mode() {
+                        "Portable"
+                    } else {
+                        "Installed"
+                    };
+                    p.text(
+                        status_r,
+                        &format!("{} · {}", s.settings_version_tag, mode_lbl),
+                        10.5,
+                        450,
+                        theme.text_muted,
+                        TextAlign::Left,
+                    );
+                }
+                UpdateUiState::Checking => {
+                    p.text(
+                        status_r,
+                        s.settings_checking_update,
+                        10.5,
+                        450,
+                        theme.text_muted,
+                        TextAlign::Left,
+                    );
+                }
+                UpdateUiState::UpToDate(v) => {
+                    p.text(
+                        status_r,
+                        &format!("✓ {} (v{v})", s.settings_up_to_date),
+                        10.5,
+                        500,
+                        Rgba::rgba8(110, 231, 183, 0.96),
+                        TextAlign::Left,
+                    );
+                }
+                UpdateUiState::Available(u) => {
+                    let snippet: String = u
+                        .notes
+                        .lines()
+                        .map(|l| l.trim().trim_start_matches(['#', '-', '*', ' ']))
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("")
+                        .chars()
+                        .take(36)
+                        .collect();
+                    let msg = if snippet.is_empty() {
+                        format!("● {} v{}", s.settings_update_available, u.version)
+                    } else {
+                        format!(
+                            "● {} v{} · {snippet}",
+                            s.settings_update_available, u.version
+                        )
+                    };
+                    p.text(
+                        status_r,
+                        &msg,
+                        10.5,
+                        500,
+                        Rgba::rgba8(125, 211, 252, 0.96),
+                        TextAlign::Left,
+                    );
+                }
+                UpdateUiState::Downloading { version, percent } => {
+                    p.text(
+                        status_r,
+                        &format!(
+                            "{} v{version} ({percent}%)",
+                            s.settings_downloading_update
+                        ),
+                        10.5,
+                        500,
+                        Rgba::rgba8(125, 211, 252, 0.96),
+                        TextAlign::Left,
+                    );
+                    let pbar = RectF::new(x + 14.0, y + 68.0, w - 28.0, 5.0);
+                    p.progress_bar(
+                        pbar,
+                        (*percent as f32 / 100.0).clamp(0.0, 1.0),
+                        Rgba::rgba8(255, 255, 255, 0.14),
+                        Rgba::rgba8(56, 189, 248, 0.96),
+                        false,
+                    );
+                }
+                UpdateUiState::Error(msg) => {
+                    let short: String = msg.chars().take(48).collect();
+                    p.text(
+                        status_r,
+                        &format!("⚠ {}: {short}", s.settings_update_failed),
+                        10.5,
+                        500,
+                        Rgba::rgba8(251, 113, 133, 0.96),
+                        TextAlign::Left,
+                    );
+                }
+            }
+            y += card_h + 12.0;
         }
         SettingsTab::Ai => {
             p.text(

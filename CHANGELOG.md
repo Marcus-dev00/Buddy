@@ -2,6 +2,12 @@
 
 All notable changes to **Buddy** are documented in this file.
 
+## [2.0.1] - 2026-12-30
+
+### Added
+- **Seamless v0.x → v2 Auto-Update Bridge**: Added Unicode per-user NSIS installer (`Buddy_2.0.1_x64-setup.exe`) supporting silent/passive upgrades (`/P /R`, `/UPDATE`), migrating Registry autostart entries, cleaning legacy v1 Tauri binaries while preserving all `%LOCALAPPDATA%\Buddy` user data, and publishing minisign-signed `latest.json` manifests via GitHub Actions.
+- **Built-in Version Badge & Updater in Settings**: Added a clean **Version & Updates** card at the bottom of **Settings → General** showing the current version badge (`v2.0.1`), `Pure Rust` label, mode (`Installed` / `Portable`), **Releases** shortcut, **Check Updates**, and one-click download/install with live progress bar (plus GitHub Releases API fallback and PE/URL validation).
+
 ## [2.0.0] - 2026-12-30
 
 ### Complete Pure-Rust Rewrite (Zero WebView2 / Zero Node.js)
