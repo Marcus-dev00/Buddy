@@ -12,7 +12,8 @@ use chrono::{Datelike, Local, Timelike, Weekday};
 use std::collections::HashMap;
 
 use crate::ai::ChatMessage;
-use crate::config::{ClockFont, Config, IdleFace, Lang, PillWidget, Rgba, Theme};
+use crate::anim::Spring;
+use crate::config::{ClockFont, Config, IdleFace, Lang, MotionProfile, PillWidget, Rgba, Theme};
 use crate::controls::ControlsSnapshot;
 use crate::i18n;
 use crate::memory::{BgraImage, MemoryFilter, MemoryItem};
@@ -24,7 +25,7 @@ use crate::shelf::ShelfItem;
 use crate::ui::{icons, Action, Painter, PanelId, ScrollView, TextAlign, TextField};
 use crate::vitals::{format_speed, map_wmo_code, SystemVitals, WeatherKind, WeatherSnapshot};
 
-pub use controls::ControlsHitRects;
+pub use controls::{ControlsAnimState, ControlsHitRects};
 pub use music::MusicHitRects;
 pub use settings::{InlineSettingsState, SettingsAiField, SettingsTab};
 
@@ -67,6 +68,23 @@ pub fn shelf_mode_pill_canvas_rect(expanded_shape: IslandShape, move_mode: bool)
     } else {
         RectF::new(cx + 2.0, cy + 4.0, 70.0, 24.0)
     }
+}
+
+/// Shared canvas DIP rect for the 180Hz GPU sliding pill in Memory (`全部 | 文本 | 图片 | 收藏`).
+pub fn memory_filter_pill_canvas_rect(
+    expanded_shape: IslandShape,
+    filter: MemoryFilter,
+    lang: Lang,
+) -> RectF {
+    let cx = expanded_shape.rect.x + HEADER_PAD_X;
+    let cy = expanded_shape.rect.y + HEADER_TOP + HEADER_H + 8.0;
+    let (_, slots) = memory::memory_filter_slots(lang);
+    let (_, rx, rw) = slots
+        .iter()
+        .copied()
+        .find(|(f, _, _)| *f == filter)
+        .unwrap_or(slots[0]);
+    RectF::new(cx + rx, cy + 40.0, rw, 22.0)
 }
 
 /// Smooth vertical slide-fade & smart fade marquee state for live lyric replacement.
@@ -332,6 +350,14 @@ pub struct IslandUiState {
     pub memory_row_rects: Vec<(i64, RectF)>,
     pub shelf_tile_rects: Vec<(usize, RectF)>,
     pub settings: InlineSettingsState,
+    pub controls_anim: ControlsAnimState,
+    pub memory_list_reveal: f32,
+    pub memory_list_reveal_dir: f32,
+    pub memory_expand_open: bool,
+    pub memory_expand_spring: Spring,
+    pub ai_pilot_spring: Spring,
+    pub ai_web_spring: Spring,
+    pub ai_anim_initialized: bool,
 }
 
 impl Default for IslandUiState {
@@ -364,6 +390,101 @@ impl Default for IslandUiState {
             memory_row_rects: Vec::new(),
             shelf_tile_rects: Vec::new(),
             settings: InlineSettingsState::default(),
+            controls_anim: ControlsAnimState::default(),
+            memory_list_reveal: 1.0,
+            memory_list_reveal_dir: 1.0,
+            memory_expand_open: false,
+            memory_expand_spring: Spring::new(0.0),
+            ai_pilot_spring: Spring::new(0.0),
+            ai_web_spring: Spring::new(0.0),
+            ai_anim_initialized: false,
+        }
+    }
+}
+
+impl IslandUiState {
+    pub fn is_panel_animating(&self, active_tab: PanelId) -> bool {
+        if self.settings.open {
+            return self.settings.is_animating();
+        }
+        match active_tab {
+            PanelId::Home => self.controls_anim.is_animating(),
+            PanelId::Ai => {
+                self.ai_scroll.is_animating()
+                    || !self.ai_pilot_spring.is_settled(0.004)
+                    || !self.ai_web_spring.is_settled(0.004)
+            }
+            PanelId::Memory => {
+                self.memory_scroll.is_animating()
+                    || self.memory_list_reveal < 0.999
+                    || !self.memory_expand_spring.is_settled(0.004)
+            }
+            PanelId::Shelf => self.shelf_scroll.is_animating(),
+        }
+    }
+
+    pub fn step_panel_animations(&mut self, active_tab: PanelId, dt: f32, profile: MotionProfile) {
+        if self.settings.open {
+            let max_off = self.settings.scroll.max_offset();
+            self.settings.scroll_target = self.settings.scroll_target.clamp(0.0, max_off);
+            self.settings.step_animations(dt, profile);
+            return;
+        }
+        match active_tab {
+            PanelId::Home => {
+                self.controls_anim.step(dt, profile);
+            }
+            PanelId::Ai => {
+                self.ai_scroll.step_smooth(dt, profile);
+                if profile == MotionProfile::Reduced {
+                    self.ai_pilot_spring.snap();
+                    self.ai_web_spring.snap();
+                } else {
+                    let zeta = if profile == MotionProfile::Bouncy {
+                        0.78
+                    } else {
+                        0.96
+                    };
+                    self.ai_pilot_spring.step(dt, 26.0, zeta);
+                    if self.ai_pilot_spring.is_settled(0.004) {
+                        self.ai_pilot_spring.snap();
+                    }
+                    self.ai_web_spring.step(dt, 26.0, zeta);
+                    if self.ai_web_spring.is_settled(0.004) {
+                        self.ai_web_spring.snap();
+                    }
+                }
+            }
+            PanelId::Memory => {
+                self.memory_scroll.step_smooth(dt, profile);
+                if profile == MotionProfile::Reduced {
+                    self.memory_list_reveal = 1.0;
+                    self.memory_expand_spring.snap();
+                    if !self.memory_expand_open {
+                        self.expanded_memory_id = None;
+                    }
+                } else {
+                    if self.memory_list_reveal < 1.0 {
+                        self.memory_list_reveal = (self.memory_list_reveal + dt / 0.17).min(1.0);
+                    }
+                    let zeta = if profile == MotionProfile::Bouncy {
+                        0.80
+                    } else {
+                        0.96
+                    };
+                    self.memory_expand_spring.step(dt, 26.0, zeta);
+                    if self.memory_expand_spring.is_settled(0.004) {
+                        self.memory_expand_spring.snap();
+                    }
+                    if !self.memory_expand_open && self.memory_expand_spring.pos <= 0.004 {
+                        self.expanded_memory_id = None;
+                        self.memory_expand_spring.snap();
+                    }
+                }
+            }
+            PanelId::Shelf => {
+                self.shelf_scroll.step_smooth(dt, profile);
+            }
         }
     }
 }
@@ -1287,6 +1408,11 @@ fn draw_expanded(
         match ui.active_tab {
             PanelId::Home => {
                 ui.music_rects.seek_bar = RectF::new(0.0, 0.0, 0.0, 0.0);
+                let lyrics_btn_t = if ui.controls_anim.initialized {
+                    ui.controls_anim.lyrics_btn_spring.pos
+                } else {
+                    cfg.synced_lyrics as u8 as f32
+                };
                 let music_h = music::draw_compact_music_strip(
                     p,
                     content,
@@ -1298,6 +1424,7 @@ fn draw_expanded(
                     data.lyrics,
                     data.lyrics_loading,
                     &ui.home_lyric_roll,
+                    lyrics_btn_t,
                     ui.ambient_phase,
                     &mut ui.music_rects,
                 );
@@ -1313,11 +1440,22 @@ fn draw_expanded(
                     cfg,
                     theme,
                     data.controls,
+                    &ui.controls_anim,
                     &mut ui.controls_rects,
                 );
             }
             PanelId::Ai => {
                 ui.ai_scroll.view_h = (content.h - 100.0).max(40.0);
+                let pilot_t = if ui.ai_anim_initialized {
+                    ui.ai_pilot_spring.pos
+                } else {
+                    (ui.ai_pilot_mode || data.pilot_status.is_watching()) as u8 as f32
+                };
+                let web_t = if ui.ai_anim_initialized {
+                    ui.ai_web_spring.pos
+                } else {
+                    cfg.ai.web_search as u8 as f32
+                };
                 let total_h = ai::draw_ai_panel(
                     p,
                     content,
@@ -1328,12 +1466,14 @@ fn draw_expanded(
                     data.ai_messages,
                     data.ai_streaming,
                     ui.ai_pilot_mode,
+                    pilot_t,
+                    web_t,
                     data.pilot_status,
                     data.ai_attachment_label,
                     ui.ai_scroll.offset,
                 );
                 ui.ai_scroll.content_h = total_h;
-                ui.ai_scroll.offset = ui.ai_scroll.offset.min(ui.ai_scroll.max_offset());
+                ui.ai_scroll.clamp_bounds();
             }
             PanelId::Memory => {
                 ui.memory_scroll.view_h = (content.h - 68.0).max(40.0);
@@ -1350,10 +1490,13 @@ fn draw_expanded(
                     ui.memory_scroll.offset,
                     ui.hovered_memory_id,
                     ui.expanded_memory_id,
+                    ui.memory_list_reveal,
+                    ui.memory_list_reveal_dir,
+                    ui.memory_expand_spring.pos,
                     &mut ui.memory_row_rects,
                 );
                 ui.memory_scroll.content_h = total_h;
-                ui.memory_scroll.offset = ui.memory_scroll.offset.min(ui.memory_scroll.max_offset());
+                ui.memory_scroll.clamp_bounds();
             }
             PanelId::Shelf => {
                 let total_w = shelf::draw_shelf_panel(
@@ -1368,7 +1511,7 @@ fn draw_expanded(
                 );
                 ui.shelf_scroll.view_h = content.w;
                 ui.shelf_scroll.content_h = total_w;
-                ui.shelf_scroll.offset = ui.shelf_scroll.offset.min(ui.shelf_scroll.max_offset());
+                ui.shelf_scroll.clamp_bounds();
             }
         }
     }

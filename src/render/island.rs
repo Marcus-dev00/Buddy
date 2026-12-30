@@ -36,7 +36,7 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
 use windows_core::{h, implement, Interface, Result};
 use windows_numerics::{Vector2, Vector3};
 
-use crate::anim::{sample_morph_keyframes, sample_shake_keyframes, sample_tab_pill_keyframes};
+use crate::anim::{sample_morph_keyframes, sample_pill_slide_keyframes, sample_shake_keyframes};
 use crate::config::{MotionProfile, Theme};
 use crate::presence::{IslandMode, IslandShape, RectF, CANVAS_W};
 use crate::render::acrylic::create_frosted_backdrop_brush;
@@ -847,7 +847,7 @@ impl IslandVisual {
         }
 
         let (dur_ms, samples) =
-            sample_tab_pill_keyframes(prev_r.x, to_r.x, to_r.w, profile);
+            sample_pill_slide_keyframes(prev_r.x, prev_r.w, to_r.x, to_r.w, profile);
         let lin = c.CreateLinearEasingFunction()?;
         let dur = ts_ms(dur_ms);
         let off_anim = c.CreateVector3KeyFrameAnimation()?;
@@ -920,6 +920,7 @@ impl IslandVisual {
 
         if !animate
             || profile == MotionProfile::Reduced
+            || (prev_r.y - to_r.y).abs() > 1.0
             || ((prev_r.x - to_r.x).abs() < 0.5 && (prev_r.w - to_r.w).abs() < 0.5)
         {
             let _ = self.sub_pill_visual.StopAnimation(h!("Offset"));
@@ -933,7 +934,8 @@ impl IslandVisual {
             return Ok(());
         }
 
-        let (dur_ms, samples) = sample_tab_pill_keyframes(prev_r.x, to_r.x, to_r.w, profile);
+        let (dur_ms, samples) =
+            sample_pill_slide_keyframes(prev_r.x, prev_r.w, to_r.x, to_r.w, profile);
         let lin = c.CreateLinearEasingFunction()?;
         let dur = ts_ms(dur_ms);
         let off_anim = c.CreateVector3KeyFrameAnimation()?;

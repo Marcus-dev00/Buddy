@@ -23,6 +23,7 @@ use crate::ai::{
     extract_first_code_block, list_skills, parse_slash_command, prompts_dir, stream_chat_turn,
     test_connection, ChatMessage, SlashCommand,
 };
+use crate::anim::Spring;
 use crate::config::{self, AccentMode, Config, IdleFace, MotionProfile, OpenTrigger, Rgba, Theme};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
@@ -42,8 +43,9 @@ use crate::music::{
 };
 use crate::osd::{start_osd_watcher, OsdKind};
 use crate::panels::{
-    draw_island, settings_sub_pill_canvas_rect, shelf_mode_pill_canvas_rect,
-    tab_pill_canvas_rect, IslandRenderData, IslandUiState, SettingsAiField, SettingsTab,
+    draw_island, memory_filter_pill_canvas_rect, settings_sub_pill_canvas_rect,
+    shelf_mode_pill_canvas_rect, tab_pill_canvas_rect, IslandRenderData, IslandUiState,
+    SettingsAiField, SettingsTab,
 };
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
@@ -540,10 +542,31 @@ impl App {
         self.sync_ambient_timer();
     }
 
+    fn sync_panel_anim_targets(&mut self, snap_all: bool) {
+        let reduced = self.cfg.motion == MotionProfile::Reduced;
+        self.ui.controls_anim.sync_targets(
+            &self.controls,
+            self.cfg.synced_lyrics,
+            matches!(self.active_slider, Some(ActiveSlider::MasterVol)),
+            matches!(self.active_slider, Some(ActiveSlider::Brightness)),
+            snap_all || reduced,
+        );
+        self.ui
+            .ai_pilot_spring
+            .set_target((self.ui.ai_pilot_mode || self.pilot_status.is_watching()) as u8 as f32);
+        self.ui
+            .ai_web_spring
+            .set_target(self.cfg.ai.web_search as u8 as f32);
+        if snap_all || !self.ui.ai_anim_initialized || reduced {
+            self.ui.ai_pilot_spring.snap();
+            self.ui.ai_web_spring.snap();
+            self.ui.ai_anim_initialized = true;
+        }
+    }
+
     fn sync_ui_anim_timer(&mut self) {
         let want = self.mode == IslandMode::Expanded
-            && self.ui.settings.open
-            && self.ui.settings.is_animating();
+            && self.ui.is_panel_animating(self.ui.active_tab);
         if want && !self.ui_anim_timer_on {
             self.ui_anim_timer_on = true;
             self.last_ui_anim_tick = Instant::now();
@@ -571,6 +594,11 @@ impl App {
             let _ = self
                 .visual
                 .set_sub_pill(&self.device, true, r, scale, self.cfg.motion, animate);
+        } else if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Memory {
+            let r = memory_filter_pill_canvas_rect(shape, self.memory_filter, self.cfg.language);
+            let _ = self
+                .visual
+                .set_sub_pill(&self.device, true, r, scale, self.cfg.motion, animate);
         } else {
             let _ = self.visual.set_sub_pill(
                 &self.device,
@@ -590,9 +618,8 @@ impl App {
             .as_secs_f32()
             .clamp(0.001, 0.033);
         self.last_ui_anim_tick = now;
-        let max_off = self.ui.settings.scroll.max_offset();
-        self.ui.settings.scroll_target = self.ui.settings.scroll_target.clamp(0.0, max_off);
-        self.ui.settings.step_animations(dt, self.cfg.motion);
+        self.ui
+            .step_panel_animations(self.ui.active_tab, dt, self.cfg.motion);
         self.redraw();
         self.sync_ui_anim_timer();
     }
@@ -883,6 +910,9 @@ impl App {
         self.sync_rhythm_flag();
         self.sync_lyrics_timer();
         self.sync_eyes_visibility();
+        if next == IslandMode::Expanded {
+            self.sync_panel_anim_targets(false);
+        }
         self.sync_ui_anim_timer();
         let shape = self.current_shape();
         let scale = self.metrics.scale();
@@ -1072,6 +1102,7 @@ impl App {
                     if pct != self.controls.master_vol || (pct > 0 && self.controls.master_muted) {
                         self.controls.master_vol = pct;
                         self.controls.master_muted = pct == 0;
+                        self.sync_panel_anim_targets(false);
                         self.controls_svc.send(ControlsAction::SetMasterVol(pct));
                         self.redraw();
                     }
@@ -1083,6 +1114,7 @@ impl App {
                     let pct = (((x - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
                     if self.controls.brightness != Some(pct) {
                         self.controls.brightness = Some(pct);
+                        self.sync_panel_anim_targets(false);
                         self.controls_svc.send(ControlsAction::SetBrightness(pct));
                         self.redraw();
                     }
@@ -1158,8 +1190,10 @@ impl App {
                 if tab == PanelId::Home {
                     self.controls_svc.send(ControlsAction::Refresh);
                 } else if tab == PanelId::Memory {
+                    self.ui.memory_list_reveal = 1.0;
                     self.reload_memories();
                 }
+                self.sync_panel_anim_targets(false);
                 self.sync_ambient_timer();
                 self.sync_ui_anim_timer();
                 self.redraw();
@@ -1198,16 +1232,38 @@ impl App {
             }
             Action::ClearMemorySearch => {
                 self.ui.memory_search.clear();
+                self.ui.memory_scroll.set_immediate(0.0);
                 self.ui.expanded_memory_id = None;
+                self.ui.memory_expand_open = false;
+                self.ui.memory_expand_spring = Spring::new(0.0);
                 self.reload_memories();
+                self.sync_ui_anim_timer();
                 self.redraw();
             }
             Action::SetMemoryFilter(code) => {
-                self.memory_filter = MemoryFilter::from_code(code);
-                self.ui.memory_scroll.offset = 0.0;
-                self.ui.expanded_memory_id = None;
-                self.reload_memories();
-                self.redraw();
+                let next = MemoryFilter::from_code(code);
+                if next != self.memory_filter {
+                    let dir = if next.code() >= self.memory_filter.code() {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    self.memory_filter = next;
+                    self.ui.memory_scroll.set_immediate(0.0);
+                    self.ui.expanded_memory_id = None;
+                    self.ui.memory_expand_open = false;
+                    self.ui.memory_expand_spring = Spring::new(0.0);
+                    self.ui.memory_list_reveal_dir = dir;
+                    self.ui.memory_list_reveal = if self.cfg.motion == MotionProfile::Reduced {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    self.reload_memories();
+                    self.sync_sub_pill(true);
+                    self.sync_ui_anim_timer();
+                    self.redraw();
+                }
             }
             Action::StartRegionSnip => self.start_snip(),
             Action::MemoryCopy(id) => self.copy_memory_item(id),
@@ -1226,8 +1282,11 @@ impl App {
                 self.memory_thumbs.remove(&id);
                 if self.ui.expanded_memory_id == Some(id) {
                     self.ui.expanded_memory_id = None;
+                    self.ui.memory_expand_open = false;
+                    self.ui.memory_expand_spring = Spring::new(0.0);
                 }
                 self.reload_memories();
+                self.sync_ui_anim_timer();
                 self.redraw();
             }
             Action::ToggleIdleFace => {
@@ -1495,7 +1554,7 @@ impl App {
                 self.ai_streaming = false;
                 self.ai_messages.clear();
                 self.ai_attachment = None;
-                self.ui.ai_scroll.offset = 0.0;
+                self.ui.ai_scroll.set_immediate(0.0);
                 self.redraw();
             }
             Action::AiAttachClipboard => {
@@ -1543,6 +1602,8 @@ impl App {
             }
             Action::AiTogglePilotMode => {
                 self.ui.ai_pilot_mode = !self.ui.ai_pilot_mode;
+                self.sync_panel_anim_targets(false);
+                self.sync_ui_anim_timer();
                 self.redraw();
             }
             Action::AiToggleThought(idx) => {
@@ -1688,6 +1749,8 @@ impl App {
                 self.controls.keep_awake = next;
                 self.controls_svc.set_keep_awake_immediate(next);
                 self.controls_svc.send(ControlsAction::SetKeepAwake(next));
+                self.sync_panel_anim_targets(false);
+                self.sync_ui_anim_timer();
                 self.redraw();
             }
             Action::AppVolStart(pid) => {
@@ -1850,13 +1913,16 @@ impl App {
                 return;
             }
             if self.ui.active_tab == PanelId::Shelf {
-                self.ui.shelf_scroll.wheel(delta * 0.4);
+                self.ui.shelf_scroll.wheel_smooth(delta * 0.4, self.cfg.motion);
+                self.sync_ui_anim_timer();
                 self.redraw();
             } else if self.ui.active_tab == PanelId::Memory {
-                self.ui.memory_scroll.wheel(delta * 0.45);
+                self.ui.memory_scroll.wheel_smooth(delta * 0.45, self.cfg.motion);
+                self.sync_ui_anim_timer();
                 self.redraw();
             } else if self.ui.active_tab == PanelId::Ai {
-                self.ui.ai_scroll.wheel(delta * 0.45);
+                self.ui.ai_scroll.wheel_smooth(delta * 0.45, self.cfg.motion);
+                self.sync_ui_anim_timer();
                 self.redraw();
             }
         }
@@ -1915,7 +1981,7 @@ impl App {
                     }
                 } else if is_mem {
                     self.ui.memory_search.insert_str(&clean);
-                    self.ui.memory_scroll.offset = 0.0;
+                    self.ui.memory_scroll.set_immediate(0.0);
                     self.reload_memories();
                 } else {
                     self.ui.ai_input.insert_str(&clean);
@@ -1954,7 +2020,7 @@ impl App {
             _ => return,
         }
         if is_mem && text_changed {
-            self.ui.memory_scroll.offset = 0.0;
+            self.ui.memory_scroll.set_immediate(0.0);
             self.reload_memories();
         }
         self.ui.caret_visible = true;
@@ -2001,7 +2067,7 @@ impl App {
                     }
                 } else if is_mem {
                     self.ui.memory_search.insert_char(c);
-                    self.ui.memory_scroll.offset = 0.0;
+                    self.ui.memory_scroll.set_immediate(0.0);
                     self.reload_memories();
                 } else {
                     self.ui.ai_input.insert_char(c);
@@ -2150,10 +2216,12 @@ impl App {
                         _ => {}
                     }
                     self.controls = snap;
+                    self.sync_panel_anim_targets(false);
                     if self.mode == IslandMode::Expanded
                         && !self.ui.settings.open
                         && self.ui.active_tab == PanelId::Home
                     {
+                        self.sync_ui_anim_timer();
                         let new_shape = self.current_shape();
                         if self.active_slider.is_none() && new_shape != old_shape {
                             let _ = self.visual.animate_to_shape(
@@ -2177,10 +2245,12 @@ impl App {
                         if !matches!(self.active_slider, Some(ActiveSlider::MasterVol)) {
                             self.controls.master_vol = percent;
                             self.controls.master_muted = muted;
+                            self.sync_panel_anim_targets(false);
                             if self.mode == IslandMode::Expanded
                                 && !self.ui.settings.open
                                 && self.ui.active_tab == PanelId::Home
                             {
+                                self.sync_ui_anim_timer();
                                 self.redraw();
                             }
                         }
@@ -2317,7 +2387,9 @@ impl App {
                                 last.text.push_str(&text);
                             }
                         }
-                        self.ui.ai_scroll.offset = self.ui.ai_scroll.max_offset() + 600.0;
+                        self.ui
+                            .ai_scroll
+                            .set_immediate(self.ui.ai_scroll.max_offset() + 600.0);
                         if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Ai {
                             self.redraw();
                         }
@@ -2461,6 +2533,7 @@ impl App {
         let next = next.clamped();
         let autostart_changed = next.autostart != self.cfg.autostart;
         let accent_changed = next.accent_mode != self.cfg.accent_mode;
+        let lang_changed = next.language != self.cfg.language;
         let qs_changed = next.quick_search_enabled != self.cfg.quick_search_enabled;
         let ql_changed = next.quicklook_enabled != self.cfg.quicklook_enabled;
         self.cfg = next;
@@ -2501,13 +2574,17 @@ impl App {
             );
         }
         self.sync_ambient_timer();
+        self.sync_panel_anim_targets(false);
+        if lang_changed {
+            self.sync_sub_pill(false);
+        }
         if self.ui.settings.open {
             self.ui.settings.sync_anim_targets(
                 &self.cfg,
                 self.cfg.motion == MotionProfile::Reduced,
             );
-            self.sync_ui_anim_timer();
         }
+        self.sync_ui_anim_timer();
         self.redraw();
     }
 
@@ -2792,11 +2869,23 @@ impl App {
                 });
             }
         } else {
-            self.ui.expanded_memory_id = if self.ui.expanded_memory_id == Some(id) {
-                None
+            if self.ui.expanded_memory_id == Some(id) && self.ui.memory_expand_open {
+                self.ui.memory_expand_open = false;
+                self.ui.memory_expand_spring.set_target(0.0);
+                if self.cfg.motion == MotionProfile::Reduced {
+                    self.ui.memory_expand_spring.snap();
+                    self.ui.expanded_memory_id = None;
+                }
             } else {
-                Some(id)
-            };
+                self.ui.expanded_memory_id = Some(id);
+                self.ui.memory_expand_open = true;
+                self.ui.memory_expand_spring = Spring::new(0.0);
+                self.ui.memory_expand_spring.set_target(1.0);
+                if self.cfg.motion == MotionProfile::Reduced {
+                    self.ui.memory_expand_spring.snap();
+                }
+            }
+            self.sync_ui_anim_timer();
             self.redraw();
         }
     }
@@ -3022,7 +3111,9 @@ impl App {
                     attachment_label: None,
                     image_jpeg_b64: None,
                 });
-                self.ui.ai_scroll.offset = self.ui.ai_scroll.max_offset() + 600.0;
+                self.ui
+                    .ai_scroll
+                    .set_immediate(self.ui.ai_scroll.max_offset() + 600.0);
                 self.redraw();
                 return;
             }
@@ -3064,7 +3155,9 @@ impl App {
                     attachment_label: None,
                     image_jpeg_b64: None,
                 });
-                self.ui.ai_scroll.offset = self.ui.ai_scroll.max_offset() + 600.0;
+                self.ui
+                    .ai_scroll
+                    .set_immediate(self.ui.ai_scroll.max_offset() + 600.0);
                 self.redraw();
                 return;
             }

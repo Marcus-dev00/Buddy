@@ -194,19 +194,19 @@ pub fn sample_morph_keyframes(
     (dur_ms, samples)
 }
 
-/// Samples a liquid active tab pill slide `(duration_ms, Vec<(t, x, w)>)`.
-/// Always includes `(0.0, from_x, pill_w)` and `(1.0, to_x, pill_w)`.
-pub fn sample_tab_pill_keyframes(
+/// Samples a liquid variable-width pill slide `(duration_ms, Vec<(t, x, w)>)`.
+/// Always includes `(0.0, from_x, from_w)` and `(1.0, to_x, to_w)`.
+pub fn sample_pill_slide_keyframes(
     from_x: f32,
+    from_w: f32,
     to_x: f32,
-    pill_w: f32,
+    to_w: f32,
     profile: MotionProfile,
 ) -> (u32, Vec<(f32, f32, f32)>) {
-    if profile == MotionProfile::Reduced || (to_x - from_x).abs() < 0.5 {
-        return (
-            1,
-            vec![(0.0, from_x, pill_w), (1.0, to_x, pill_w)],
-        );
+    if profile == MotionProfile::Reduced
+        || ((to_x - from_x).abs() < 0.5 && (to_w - from_w).abs() < 0.5)
+    {
+        return (1, vec![(0.0, from_x, from_w), (1.0, to_x, to_w)]);
     }
 
     let (dur_ms, count, omega, zeta) = match profile {
@@ -216,35 +216,48 @@ pub fn sample_tab_pill_keyframes(
     };
 
     let dt = (dur_ms as f32 / 1000.0) / count as f32;
-    let center_from = from_x + pill_w * 0.5;
-    let center_to = to_x + pill_w * 0.5;
-    let mut cx = Spring::new(center_from);
-    cx.set_target(center_to);
+    let mut cx = Spring::new(from_x + from_w * 0.5);
+    cx.set_target(to_x + to_w * 0.5);
+    let mut bw = Spring::new(from_w);
+    bw.set_target(to_w);
 
     let min_x = from_x.min(to_x) - 4.0;
-    let max_right = from_x.max(to_x) + pill_w + 4.0;
+    let max_right = (from_x + from_w).max(to_x + to_w) + 4.0;
 
     let mut out = Vec::with_capacity(count + 1);
-    out.push((0.0, from_x, pill_w));
+    out.push((0.0, from_x, from_w));
 
     for i in 1..=count {
         let t = (i as f32 / count as f32).clamp(0.0, 1.0);
         if i == count {
-            out.push((1.0, to_x, pill_w));
+            out.push((1.0, to_x, to_w));
             break;
         }
         cx.step(dt, omega, zeta);
+        bw.step(dt, omega, zeta);
         let stretch = if profile == MotionProfile::Bouncy {
             (cx.vel.abs() * 0.015).min(18.0)
         } else {
             0.0
         };
-        let w = (pill_w + stretch).min(max_right - min_x);
+        let w = (bw.pos.max(8.0) + stretch).min(max_right - min_x);
         let x = (cx.pos - w * 0.5).clamp(min_x, max_right - w);
         out.push((t, x, w));
     }
 
     (dur_ms, out)
+}
+
+/// Samples a liquid active tab pill slide `(duration_ms, Vec<(t, x, w)>)`.
+/// Always includes `(0.0, from_x, pill_w)` and `(1.0, to_x, pill_w)`.
+#[allow(dead_code)]
+pub fn sample_tab_pill_keyframes(
+    from_x: f32,
+    to_x: f32,
+    pill_w: f32,
+    profile: MotionProfile,
+) -> (u32, Vec<(f32, f32, f32)>) {
+    sample_pill_slide_keyframes(from_x, pill_w, to_x, pill_w, profile)
 }
 
 /// Samples a crisp damped horizontal shake `(duration_ms, Vec<(t, dx)>)` for Mute / Error OSD.
@@ -371,5 +384,19 @@ mod tests {
         assert!(s_dur >= 200);
         assert_eq!(s_samples[0], (0.0, 0.0));
         assert_eq!(s_samples.last().unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn pill_slide_morphs_variable_width_smoothly() {
+        for profile in [MotionProfile::Bouncy, MotionProfile::Smooth] {
+            let (dur, samples) =
+                sample_pill_slide_keyframes(2.0, 76.0, 82.0, 84.0, profile);
+            assert!(dur >= 200);
+            assert_eq!(samples[0], (0.0, 2.0, 76.0));
+            assert_eq!(*samples.last().unwrap(), (1.0, 82.0, 84.0));
+            assert!(samples.iter().all(|s| s.2 >= 8.0));
+            let mid = &samples[samples.len() / 2];
+            assert!(mid.1 > 2.0 && mid.1 < 86.0);
+        }
     }
 }

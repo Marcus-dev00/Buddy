@@ -4,11 +4,36 @@
 
 use std::collections::HashMap;
 
-use crate::config::{Config, Rgba, Theme};
+use crate::config::{Config, Lang, Rgba, Theme};
 use crate::i18n;
 use crate::memory::{now_ms, BgraImage, MemoryFilter, MemoryItem};
 use crate::presence::RectF;
 use crate::ui::{icons, Action, Painter, TextAlign, TextField};
+
+/// Shared relative chip slot geometry `(track_w, [(filter, rel_x, chip_w); 4])`
+/// so D2D text and GPU `sub_pill_visual` stay pixel-locked across ZH & EN.
+pub fn memory_filter_slots(lang: Lang) -> (f32, [(MemoryFilter, f32, f32); 4]) {
+    match lang {
+        Lang::Zh => (
+            210.0,
+            [
+                (MemoryFilter::All, 2.0, 50.0),
+                (MemoryFilter::Text, 54.0, 50.0),
+                (MemoryFilter::Image, 106.0, 50.0),
+                (MemoryFilter::Starred, 158.0, 50.0),
+            ],
+        ),
+        Lang::En => (
+            226.0,
+            [
+                (MemoryFilter::All, 2.0, 44.0),
+                (MemoryFilter::Text, 48.0, 48.0),
+                (MemoryFilter::Image, 98.0, 60.0),
+                (MemoryFilter::Starred, 160.0, 64.0),
+            ],
+        ),
+    }
+}
 
 pub(crate) fn collapse_single_line_preview(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -60,6 +85,9 @@ pub fn draw_memory_panel(
     scroll_y: f32,
     hovered_row_id: Option<i64>,
     expanded_memory_id: Option<i64>,
+    list_reveal: f32,
+    list_reveal_dir: f32,
+    expand_t: f32,
     out_row_rects: &mut Vec<(i64, RectF)>,
 ) -> f32 {
     let s = i18n::strings(cfg.language);
@@ -148,36 +176,41 @@ pub fn draw_memory_panel(
         },
     );
 
-    // Filter chips
-    let fy = area.y + 40.0;
-    let filters = [
-        (MemoryFilter::All, s.memory_filter_all),
-        (MemoryFilter::Text, s.memory_filter_text),
-        (MemoryFilter::Image, s.memory_filter_image),
-        (MemoryFilter::Starred, s.memory_filter_star),
-    ];
-    let mut fx = area.x;
-    for (f, label) in filters {
+    // Bordered segmented filter bar — active pill glides at 180Hz on GPU `sub_pill_visual`!
+    let fy = area.y + 38.0;
+    let (seg_w, slots) = memory_filter_slots(cfg.language);
+    let seg = RectF::new(area.x, fy, seg_w, 26.0);
+    p.stroke_round_rect(seg, 13.0, 1.0, theme.border);
+    for (f, rx, rw) in slots {
+        let label = match f {
+            MemoryFilter::All => s.memory_filter_all,
+            MemoryFilter::Text => s.memory_filter_text,
+            MemoryFilter::Image => s.memory_filter_image,
+            MemoryFilter::Starred => s.memory_filter_star,
+        };
+        let pr = RectF::new(seg.x + rx, seg.y + 2.0, rw, 22.0);
         let active = f == filter;
-        let pw = (p.measure_text_width(label, 11.0, 550) + 20.0).max(46.0);
-        let pr = RectF::new(fx, fy, pw, 22.0);
-        p.pill_button(
+        let act = Action::SetMemoryFilter(f.code());
+        let hov = p.is_hovered(act);
+        p.text(
             pr,
             label,
+            11.0,
+            if active { 600 } else { 500 },
             if active {
-                Rgba::rgba8(255, 255, 255, 0.14)
+                white
+            } else if hov {
+                theme.text_secondary
             } else {
-                transparent
+                theme.text_muted
             },
-            if active { white } else { theme.text_muted },
-            None,
-            Action::SetMemoryFilter(f.code()),
+            TextAlign::Center,
         );
-        fx += pw + 4.0;
+        p.hit(pr, act);
     }
 
     p.text(
-        RectF::new(area.x + area.w - 88.0, fy, 80.0, 22.0),
+        RectF::new(area.x + area.w - 88.0, fy + 2.0, 80.0, 22.0),
         &format!("{}", items.len()),
         10.5,
         500,
@@ -185,51 +218,78 @@ pub fn draw_memory_panel(
         TextAlign::Right,
     );
 
-    // Borderless list viewport
-    let list_r = RectF::new(area.x, fy + 28.0, area.w, (area.h - 68.0).max(40.0));
+    // Borderless list viewport with directional slide-fade reveal on filter switch
+    let list_r = RectF::new(area.x, fy + 30.0, area.w, (area.h - 68.0).max(40.0));
+    let rev = list_reveal.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - rev).powi(3);
+    let x_shift = if rev < 0.999 {
+        (1.0 - ease) * 14.0 * list_reveal_dir
+    } else {
+        0.0
+    };
+    let reveal_alpha = if rev < 0.999 {
+        0.15 + 0.85 * ease
+    } else {
+        1.0
+    };
+
     if items.is_empty() {
         let msg = if search_field.text.trim().is_empty() {
             s.memory_empty_hint
         } else {
             s.memory_empty
         };
+        p.push_clip(list_r);
+        p.set_alpha(reveal_alpha);
         p.text_wrap(
-            RectF::new(list_r.x + 28.0, list_r.y + list_r.h * 0.36, list_r.w - 56.0, 60.0),
+            RectF::new(
+                list_r.x + 28.0 + x_shift,
+                list_r.y + list_r.h * 0.36,
+                list_r.w - 56.0,
+                60.0,
+            ),
             msg,
             12.0,
             450,
             theme.text_muted,
             TextAlign::Center,
         );
+        p.set_alpha(1.0);
+        p.pop_clip();
         return 0.0;
     }
 
     p.push_clip(list_r);
+    p.set_alpha(reveal_alpha);
     let gap = 4.0;
+    let row_x = list_r.x + x_shift;
     let mut y = list_r.y - scroll_y;
     let mut total_h = 0.0f32;
 
     for item in items.iter().take(50) {
         let is_img = item.kind == "screenshot" || item.kind == "clipboard_image";
-        let is_expanded = !is_img && expanded_memory_id == Some(item.id);
+        let is_expanded = !is_img && expanded_memory_id == Some(item.id) && expand_t > 0.01;
         let is_hov = hovered_row_id == Some(item.id);
 
         if is_expanded {
+            let k = expand_t.clamp(0.0, 1.0);
             let full_text = normalize_multiline(item.content_text.as_deref().unwrap_or(""));
-            let text_x = list_r.x + 12.0;
+            let text_x = row_x + 12.0;
             let text_w = (list_r.w - 24.0).max(60.0);
             let measured_h = p.measure_wrapped_text_height(&full_text, text_w, 12.0, 450);
             let body_h = measured_h.clamp(22.0, 168.0);
-            let row_h = (body_h + 44.0).max(68.0);
-            let rr = RectF::new(list_r.x, y, list_r.w, row_h);
+            let full_row_h = (body_h + 44.0).max(68.0);
+            let row_h = 54.0 + (full_row_h - 54.0) * k;
+            let rr = RectF::new(row_x, y, list_r.w, row_h);
 
             if let Some(vis) = intersect_rect(rr, list_r) {
                 out_row_rects.push((item.id, vis));
-                p.fill_round_rect(rr, 12.0, Rgba::rgba8(255, 255, 255, 0.08));
-                p.stroke_round_rect(rr, 12.0, 1.0, Rgba::rgba8(255, 255, 255, 0.12));
+                p.fill_round_rect(rr, 12.0, Rgba::rgba8(255, 255, 255, 0.08 * k));
+                p.stroke_round_rect(rr, 12.0, 1.0, Rgba::rgba8(255, 255, 255, 0.12 * k));
                 // Register row click hit BEFORE footer action buttons so buttons take priority.
                 p.hit(vis, Action::MemoryOpen(item.id));
 
+                p.push_clip(rr);
                 let body_r = RectF::new(text_x, rr.y + 10.0, text_w, body_h);
                 p.push_clip(body_r);
                 p.text_wrap_top(
@@ -252,17 +312,22 @@ pub fn draw_memory_panel(
                     item.app_name,
                     format_relative_time(item.updated_at, cfg.language)
                 );
-                p.text(
-                    RectF::new(text_x, footer_y + 4.0, (rr.w - 180.0).max(60.0), 16.0),
-                    &meta,
-                    10.5,
-                    450,
-                    theme.text_muted,
-                    TextAlign::Left,
-                );
+                if k > 0.35 {
+                    p.text(
+                        RectF::new(text_x, footer_y + 4.0, (rr.w - 180.0).max(60.0), 16.0),
+                        &meta,
+                        10.5,
+                        450,
+                        theme.text_muted,
+                        TextAlign::Left,
+                    );
+                }
 
-                // Always-visible compact action bar at bottom right of expanded card
-                if footer_y >= list_r.y - 4.0 && footer_y + 24.0 <= list_r.y + list_r.h + 4.0 {
+                // Compact action bar at bottom right of expanded card
+                if k > 0.35
+                    && footer_y >= list_r.y - 4.0
+                    && footer_y + 24.0 <= list_r.y + list_r.h + 4.0
+                {
                     let bsz = 24.0;
                     let mut bx = rr.x + rr.w - 8.0;
 
@@ -358,13 +423,14 @@ pub fn draw_memory_panel(
                         },
                     );
                 }
+                p.pop_clip();
             }
 
             y += row_h + gap;
             total_h += row_h + gap;
         } else {
             let row_h = 54.0;
-            let rr = RectF::new(list_r.x, y, list_r.w, row_h);
+            let rr = RectF::new(row_x, y, list_r.w, row_h);
             if let Some(vis) = intersect_rect(rr, list_r) {
                 out_row_rects.push((item.id, vis));
 
@@ -556,6 +622,7 @@ pub fn draw_memory_panel(
         }
     }
 
+    p.set_alpha(1.0);
     p.pop_clip();
     total_h
 }
@@ -595,5 +662,19 @@ mod tests {
         assert_eq!(inter.y, 25.0);
         assert_eq!(inter.h, 25.0);
         assert!(intersect_rect(a, RectF::new(0.0, 100.0, 100.0, 20.0)).is_none());
+    }
+
+    #[test]
+    fn memory_filter_slots_fit_within_track_both_locales() {
+        for lang in [Lang::Zh, Lang::En] {
+            let (track_w, slots) = memory_filter_slots(lang);
+            let mut prev_end = 0.0f32;
+            for (_, rx, rw) in slots {
+                assert!(rx >= prev_end);
+                assert!(rw >= 40.0);
+                assert!(rx + rw <= track_w - 2.0 + 0.001);
+                prev_end = rx + rw;
+            }
+        }
     }
 }

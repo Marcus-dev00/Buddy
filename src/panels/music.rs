@@ -34,6 +34,7 @@ pub fn draw_compact_music_strip(
     lyrics: &[LyricLine],
     lyrics_loading: bool,
     lyric_roll: &LyricRollState,
+    lyrics_btn_t: f32,
     anim_phase: f32,
     out_rects: &mut MusicHitRects,
 ) -> f32 {
@@ -149,28 +150,22 @@ pub fn draw_compact_music_strip(
             );
         },
     );
+    let lt = lyrics_btn_t.clamp(0.0, 1.0);
+    let lyr_col = Rgba {
+        r: theme.text_muted.r + (white.r - theme.text_muted.r) * lt,
+        g: theme.text_muted.g + (white.g - theme.text_muted.g) * lt,
+        b: theme.text_muted.b + (white.b - theme.text_muted.b) * lt,
+        a: theme.text_muted.a + (white.a - theme.text_muted.a) * lt,
+    };
     p.icon_button(
         lyr_btn,
         12.0,
-        if cfg.synced_lyrics {
-            Rgba::rgba8(255, 255, 255, 0.14)
-        } else {
-            transparent
-        },
+        Rgba::rgba8(255, 255, 255, 0.14 * lt),
         ghost_hov,
         None,
         Action::ToggleSyncedLyrics,
         |p, br, _| {
-            p.fluent_icon(
-                br,
-                icons::LYRICS,
-                11.5,
-                if cfg.synced_lyrics {
-                    white
-                } else {
-                    theme.text_muted
-                },
-            );
+            p.fluent_icon(br, icons::LYRICS, 11.5, lyr_col);
         },
     );
 

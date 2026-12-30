@@ -1,5 +1,7 @@
 //! Pure-Rust UI widgets (`TextField`, `ScrollView`) testable without Win32.
 
+use crate::config::MotionProfile;
+
 #[derive(Clone, Debug, Default)]
 pub struct TextField {
     pub text: String,
@@ -98,6 +100,7 @@ impl TextField {
 #[allow(dead_code)]
 pub struct ScrollView {
     pub offset: f32,
+    pub target: f32,
     pub content_h: f32,
     pub view_h: f32,
 }
@@ -110,6 +113,44 @@ impl ScrollView {
 
     pub fn wheel(&mut self, delta: f32) {
         self.offset = (self.offset - delta).clamp(0.0, self.max_offset());
+        self.target = self.offset;
+    }
+
+    pub fn set_immediate(&mut self, val: f32) {
+        let v = val.max(0.0);
+        self.offset = v;
+        self.target = v;
+    }
+
+    pub fn clamp_bounds(&mut self) {
+        let m = self.max_offset();
+        self.offset = self.offset.clamp(0.0, m);
+        self.target = self.target.clamp(0.0, m);
+    }
+
+    pub fn wheel_smooth(&mut self, delta: f32, profile: MotionProfile) {
+        self.target = (self.target - delta).clamp(0.0, self.max_offset());
+        if profile == MotionProfile::Reduced {
+            self.offset = self.target;
+        }
+    }
+
+    pub fn is_animating(&self) -> bool {
+        (self.offset - self.target).abs() > 0.35
+    }
+
+    pub fn step_smooth(&mut self, dt: f32, profile: MotionProfile) {
+        if profile == MotionProfile::Reduced {
+            self.offset = self.target;
+            return;
+        }
+        let diff = self.target - self.offset;
+        if diff.abs() <= 0.35 {
+            self.offset = self.target;
+        } else {
+            let k = 1.0 - (-dt.clamp(0.0, 0.05) * 18.0).exp();
+            self.offset += diff * k;
+        }
     }
 }
 
@@ -138,14 +179,40 @@ mod tests {
     fn scroll_view_clamps_bounds() {
         let mut sv = ScrollView {
             offset: 0.0,
+            target: 0.0,
             content_h: 500.0,
             view_h: 200.0,
         };
         sv.wheel(50.0);
         assert_eq!(sv.offset, 0.0);
+        assert_eq!(sv.target, 0.0);
         sv.wheel(-120.0);
         assert_eq!(sv.offset, 120.0);
+        assert_eq!(sv.target, 120.0);
         sv.wheel(-1000.0);
         assert_eq!(sv.offset, 300.0);
+        assert_eq!(sv.target, 300.0);
+    }
+
+    #[test]
+    fn scroll_view_smooth_converges_and_clamps() {
+        let mut sv = ScrollView {
+            content_h: 600.0,
+            view_h: 200.0,
+            ..Default::default()
+        };
+        sv.wheel_smooth(-150.0, MotionProfile::Bouncy);
+        assert!(sv.is_animating());
+        assert_eq!(sv.target, 150.0);
+        for _ in 0..80 {
+            sv.step_smooth(1.0 / 60.0, MotionProfile::Bouncy);
+        }
+        assert!(!sv.is_animating());
+        assert_eq!(sv.offset, 150.0);
+
+        sv.set_immediate(900.0);
+        sv.clamp_bounds();
+        assert_eq!(sv.offset, 400.0);
+        assert_eq!(sv.target, 400.0);
     }
 }
