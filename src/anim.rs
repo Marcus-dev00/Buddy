@@ -86,16 +86,30 @@ pub fn sample_morph_keyframes(
 
     let expanding = to.rect.h > from.rect.h + 80.0;
     let collapsing = from.rect.h > to.rect.h + 80.0;
+    let to_thin = to.rect.h <= 12.0;
+    let from_thin = from.rect.h <= 12.0;
 
-    let (dur_ms, count, omega, zeta) = match profile {
-        MotionProfile::Smooth => (260u32, 18usize, 24.0f32, 0.94f32),
+    let (dur_ms, count, omega_w, zeta_w, omega_h, zeta_h) = match profile {
+        MotionProfile::Smooth => {
+            if to_thin {
+                (250u32, 18usize, 24.0f32, 0.94f32, 24.0f32, 0.96f32)
+            } else {
+                (260u32, 18usize, 24.0f32, 0.94f32, 24.0f32, 0.94f32)
+            }
+        }
         MotionProfile::Bouncy => {
             if expanding {
-                (380u32, 22usize, 21.0f32, 0.62f32)
+                (380u32, 22usize, 21.0f32, 0.62f32, 21.0f32, 0.62f32)
+            } else if collapsing && to_thin {
+                (290u32, 20usize, 22.0f32, 0.78f32, 24.0f32, 0.92f32)
             } else if collapsing {
-                (300u32, 20usize, 22.0f32, 0.66f32)
+                (300u32, 20usize, 22.0f32, 0.66f32, 22.0f32, 0.66f32)
+            } else if to_thin {
+                (230u32, 18usize, 23.0f32, 0.78f32, 24.0f32, 0.92f32)
+            } else if from_thin {
+                (280u32, 18usize, 22.0f32, 0.66f32, 22.0f32, 0.64f32)
             } else {
-                (280u32, 18usize, 23.0f32, 0.68f32)
+                (280u32, 18usize, 23.0f32, 0.68f32, 23.0f32, 0.68f32)
             }
         }
         MotionProfile::Reduced => unreachable!(),
@@ -112,17 +126,31 @@ pub fn sample_morph_keyframes(
     let (crouch_until_s, mut launched) = match profile {
         MotionProfile::Bouncy if expanding => {
             sw.set_target(from.rect.w + 8.0);
-            sh.set_target((from.rect.h - 2.0).max(8.0));
+            sh.set_target((from.rect.h - 2.0).max(from.rect.h * 0.72));
             sr.set_target(from.radius);
             se.set_target(from.ear_radius);
             (0.034f32, false)
         }
         MotionProfile::Bouncy if collapsing => {
             sw.set_target(from.rect.w + 6.0);
-            sh.set_target((from.rect.h - 4.0).max(8.0));
+            sh.set_target((from.rect.h - 5.0).max(from.rect.h * 0.72));
+            sr.set_target(from.radius);
+            se.set_target(from.ear_radius);
+            (0.028f32, false)
+        }
+        MotionProfile::Bouncy if from_thin && !expanding => {
+            sw.set_target(from.rect.w + 6.0);
+            sh.set_target(from.rect.h);
             sr.set_target(from.radius);
             se.set_target(from.ear_radius);
             (0.022f32, false)
+        }
+        MotionProfile::Bouncy if to_thin && !collapsing => {
+            sw.set_target(from.rect.w + 4.0);
+            sh.set_target((from.rect.h - 2.0).max(from.rect.h * 0.72));
+            sr.set_target(from.radius);
+            se.set_target(from.ear_radius);
+            (0.020f32, false)
         }
         _ => {
             sw.set_target(to.rect.w);
@@ -159,27 +187,30 @@ pub fn sample_morph_keyframes(
             if expanding {
                 sw.impulse(140.0);
                 sh.impulse(210.0);
+            } else if from_thin && !to_thin {
+                sh.impulse(120.0);
             }
         }
 
-        sw.step(dt, omega, zeta);
-        sh.step(dt, omega, zeta);
-        sr.step(dt, omega, zeta);
-        se.step(dt, omega, zeta);
+        sw.step(dt, omega_w, zeta_w);
+        sh.step(dt, omega_h, zeta_h);
+        sr.step(dt, omega_h, zeta_h);
+        se.step(dt, omega_h, zeta_h);
 
         let base_w = sw.pos.max(20.0);
         let base_h = sh.pos.max(2.0);
-        let stretch = if profile == MotionProfile::Bouncy && base_h >= 12.0 {
-            (-sh.vel * 0.011).clamp(-10.0, 10.0)
+        let h_factor = ((base_h - 6.0) / 36.0).clamp(0.0, 1.0);
+        let stretch = if profile == MotionProfile::Bouncy {
+            (-sh.vel * 0.011 * h_factor).clamp(-10.0, 10.0)
         } else {
             0.0
         };
-        let ear = se.pos.clamp(0.0, (base_h * 0.45).max(0.0));
+        let r = sr.pos.clamp(1.0, (base_h * 0.5).max(1.0));
+        let ear = se.pos.clamp(0.0, (base_h * 0.34).min((base_h - r).max(0.0)));
         let max_w = (canvas_w - ear * 2.0 - 4.0).max(20.0);
         let w = (base_w + stretch).clamp(20.0, max_w);
         let h = base_h;
         let x = (canvas_w - w) * 0.5;
-        let r = sr.pos.clamp(1.0, (h * 0.5).max(1.0));
 
         samples.push(MorphSample {
             t,
@@ -400,5 +431,110 @@ mod tests {
             let mid = &samples[samples.len() / 2];
             assert!(mid.1 > 2.0 && mid.1 < 86.0);
         }
+    }
+
+    #[test]
+    fn expanded_to_slim_morph_is_monotonic_and_smooth_without_floor_bounce() {
+        let expanded = target_shape(
+            IslandMode::Expanded,
+            IdleFace::Tool,
+            false,
+            false,
+            crate::config::PillWidget::None,
+            false,
+            false,
+            PanelId::Home,
+            None,
+            false,
+            0,
+            CANVAS_W,
+        );
+        let slim = target_shape(
+            IslandMode::Slim,
+            IdleFace::Tool,
+            false,
+            false,
+            crate::config::PillWidget::None,
+            false,
+            false,
+            PanelId::Home,
+            None,
+            false,
+            0,
+            CANVAS_W,
+        );
+
+        for profile in [MotionProfile::Bouncy, MotionProfile::Smooth] {
+            let (dur, samples) =
+                sample_morph_keyframes(expanded, slim, CANVAS_W, profile, false);
+            assert!(dur >= 230);
+            assert_eq!(samples[0].shape, expanded);
+            assert_eq!(samples.last().unwrap().shape, slim);
+            for s in &samples {
+                assert!(
+                    s.shape.rect.h >= slim.rect.h - 0.5,
+                    "height bounced below slim target ({profile:?}): {}",
+                    s.shape.rect.h
+                );
+                assert!(s.shape.ear_radius <= s.shape.rect.h * 0.36 + 0.05);
+            }
+        }
+    }
+
+    #[test]
+    fn slim_to_expanded_and_slim_to_collapsed_morph_cleanly() {
+        let slim = target_shape(
+            IslandMode::Slim,
+            IdleFace::Tool,
+            false,
+            false,
+            crate::config::PillWidget::None,
+            false,
+            false,
+            PanelId::Home,
+            None,
+            false,
+            0,
+            CANVAS_W,
+        );
+        let collapsed = target_shape(
+            IslandMode::Collapsed,
+            IdleFace::Tool,
+            false,
+            false,
+            crate::config::PillWidget::None,
+            false,
+            false,
+            PanelId::Home,
+            None,
+            false,
+            0,
+            CANVAS_W,
+        );
+        let expanded = target_shape(
+            IslandMode::Expanded,
+            IdleFace::Tool,
+            false,
+            false,
+            crate::config::PillWidget::None,
+            false,
+            false,
+            PanelId::Ai,
+            None,
+            false,
+            0,
+            CANVAS_W,
+        );
+
+        let (d1, s1) = sample_morph_keyframes(slim, expanded, CANVAS_W, MotionProfile::Bouncy, false);
+        assert!(d1 >= 300);
+        assert_eq!(s1[0].shape, slim);
+        assert_eq!(s1.last().unwrap().shape, expanded);
+        assert!(s1[1].shape.rect.h <= slim.rect.h + 0.1, "crouch from slim must not pop upward");
+
+        let (d2, s2) = sample_morph_keyframes(slim, collapsed, CANVAS_W, MotionProfile::Bouncy, false);
+        assert!(d2 >= 240);
+        assert_eq!(s2[0].shape, slim);
+        assert_eq!(s2.last().unwrap().shape, collapsed);
     }
 }

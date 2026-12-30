@@ -80,6 +80,9 @@ pub enum Action {
     SettingsAiSave,
     SettingsAiTest,
     SettingsAiOpenPrompts,
+    SettingsAiPreset(u8),
+    SettingsAiOpenKeyUrl,
+    SettingsAiDetectOllama,
     SettingsCheckUpdate,
     SettingsInstallUpdate,
     SettingsOpenReleases,
@@ -126,6 +129,8 @@ pub enum Action {
     MemoryDelete(i64),
     // AI & App Pilot
     AiOpenConfig,
+    AiQuickPickPreset(u8),
+    AiQuickConnectOllama,
     AiSend,
     AiStopStream,
     AiClearChat,

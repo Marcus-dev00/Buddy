@@ -6,4 +6,4 @@ pub mod island;
 
 pub use acrylic::create_frosted_backdrop_brush;
 pub use device::RenderDevice;
-pub use island::IslandVisual;
+pub use island::{ContentTransition, IslandVisual};

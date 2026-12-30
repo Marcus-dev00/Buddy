@@ -32,13 +32,190 @@ fn normalize_base(cfg: &AiConfig) -> String {
     cfg.base_url.trim().trim_end_matches('/').to_string()
 }
 
+fn has_versioned_api_suffix(base: &str) -> bool {
+    let last = base.rsplit('/').next().unwrap_or("");
+    let mut chars = last.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first != 'v' && first != 'V' {
+        return false;
+    }
+    let rest: String = chars.collect();
+    !rest.is_empty()
+        && rest.starts_with(|c: char| c.is_ascii_digit())
+        && rest.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AiPreset {
+    pub id: u8,
+    pub label_zh: &'static str,
+    pub label_en: &'static str,
+    pub badge_zh: &'static str,
+    pub badge_en: &'static str,
+    pub short_tag_zh: &'static str,
+    pub short_tag_en: &'static str,
+    pub is_free: bool,
+    pub provider: AiProvider,
+    pub base_url: &'static str,
+    pub model: &'static str,
+    pub key_url: &'static str,
+    pub match_host: &'static str,
+}
+
+pub const AI_PRESETS: &[AiPreset] = &[
+    AiPreset {
+        id: 0,
+        label_zh: "智谱 GLM",
+        label_en: "Zhipu GLM",
+        badge_zh: "免费·直连",
+        badge_en: "Free",
+        short_tag_zh: "免费",
+        short_tag_en: "Free",
+        is_free: true,
+        provider: AiProvider::OpenAi,
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        model: "glm-4-flash",
+        key_url: "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+        match_host: "open.bigmodel.cn",
+    },
+    AiPreset {
+        id: 1,
+        label_zh: "硅基流动",
+        label_en: "SiliconFlow",
+        badge_zh: "免费·直连",
+        badge_en: "Free",
+        short_tag_zh: "免费",
+        short_tag_en: "Free",
+        is_free: true,
+        provider: AiProvider::OpenAi,
+        base_url: "https://api.siliconflow.cn/v1",
+        model: "Qwen/Qwen2.5-7B-Instruct",
+        key_url: "https://cloud.siliconflow.cn/account/ak",
+        match_host: "api.siliconflow.cn",
+    },
+    AiPreset {
+        id: 2,
+        label_zh: "Gemini",
+        label_en: "Gemini",
+        badge_zh: "免费·识图",
+        badge_en: "Free",
+        short_tag_zh: "免费",
+        short_tag_en: "Free",
+        is_free: true,
+        provider: AiProvider::Gemini,
+        base_url: "https://generativelanguage.googleapis.com",
+        model: "gemini-2.5-flash",
+        key_url: "https://aistudio.google.com/apikey",
+        match_host: "generativelanguage.googleapis.com",
+    },
+    AiPreset {
+        id: 3,
+        label_zh: "OpenRouter",
+        label_en: "OpenRouter",
+        badge_zh: "免费·路由",
+        badge_en: "Free",
+        short_tag_zh: "免费",
+        short_tag_en: "Free",
+        is_free: true,
+        provider: AiProvider::OpenAi,
+        base_url: "https://openrouter.ai/api/v1",
+        model: "openrouter/free",
+        key_url: "https://openrouter.ai/keys",
+        match_host: "openrouter.ai",
+    },
+    AiPreset {
+        id: 4,
+        label_zh: "DeepSeek",
+        label_en: "DeepSeek",
+        badge_zh: "热门",
+        badge_en: "Popular",
+        short_tag_zh: "热门",
+        short_tag_en: "Hot",
+        is_free: false,
+        provider: AiProvider::OpenAi,
+        base_url: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+        key_url: "https://platform.deepseek.com/api_keys",
+        match_host: "api.deepseek.com",
+    },
+    AiPreset {
+        id: 5,
+        label_zh: "本地 Ollama",
+        label_en: "Local Ollama",
+        badge_zh: "离线免Key",
+        badge_en: "Offline",
+        short_tag_zh: "离线",
+        short_tag_en: "Local",
+        is_free: true,
+        provider: AiProvider::Ollama,
+        base_url: "http://127.0.0.1:11434/v1",
+        model: "qwen2.5:7b",
+        key_url: "https://ollama.com/download",
+        match_host: "127.0.0.1:11434",
+    },
+];
+
+pub fn preset_by_id(id: u8) -> Option<&'static AiPreset> {
+    AI_PRESETS.iter().find(|p| p.id == id)
+}
+
+pub fn match_preset(provider: AiProvider, base_url: &str) -> Option<&'static AiPreset> {
+    let norm = base_url.trim().to_ascii_lowercase();
+    AI_PRESETS
+        .iter()
+        .find(|p| p.provider == provider && norm.contains(p.match_host))
+}
+
+pub fn key_url_for(provider: AiProvider, base_url: &str) -> &'static str {
+    if let Some(p) = match_preset(provider, base_url) {
+        return p.key_url;
+    }
+    match provider {
+        AiProvider::OpenAi => "https://platform.openai.com/api-keys",
+        AiProvider::Anthropic => "https://console.anthropic.com/settings/keys",
+        AiProvider::Gemini => "https://aistudio.google.com/apikey",
+        AiProvider::Ollama => "https://ollama.com/download",
+    }
+}
+
+pub fn parse_ollama_tags(body: &[u8]) -> Vec<String> {
+    let Ok(val) = serde_json::from_slice::<Value>(body) else {
+        return Vec::new();
+    };
+    val.get("models")
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    item.get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn detect_ollama_async(bus: EventBus) {
+    std::thread::spawn(move || {
+        let models = match http_get_url("http://127.0.0.1:11434/api/tags", &[], 64 * 1024) {
+            Ok((200, bytes)) => parse_ollama_tags(&bytes),
+            _ => Vec::new(),
+        };
+        bus.send(AppEvent::OllamaDetected(models));
+    });
+}
+
 fn chat_endpoint(cfg: &AiConfig) -> String {
     let base = normalize_base(cfg);
     match cfg.provider {
         AiProvider::OpenAi | AiProvider::Ollama => {
             if base.ends_with("/chat/completions") {
                 base
-            } else if base.ends_with("/v1") {
+            } else if has_versioned_api_suffix(&base) {
                 format!("{base}/chat/completions")
             } else {
                 format!("{base}/v1/chat/completions")
@@ -463,7 +640,7 @@ pub fn test_connection(cfg: &AiConfig) -> Result<u64, String> {
             let _ = http_post_json(&url, &auth_refs, &body, &cancel)?;
         }
         AiProvider::OpenAi | AiProvider::Ollama => {
-            let models_url = if base.ends_with("/v1") {
+            let models_url = if has_versioned_api_suffix(&base) {
                 format!("{base}/models")
             } else {
                 format!("{base}/v1/models")
@@ -502,5 +679,62 @@ mod tests {
 
         let gm = r#"{"candidates":[{"content":{"parts":[{"text":"plan","thought":true},{"text":"done"}]}}]}"#;
         assert_eq!(parse_sse_delta(AiProvider::Gemini, gm), ("plan".into(), "done".into()));
+    }
+
+    #[test]
+    fn versioned_base_urls_build_correct_endpoints() {
+        let mk = |provider, base_url: &str, model: &str| AiConfig {
+            provider,
+            base_url: base_url.into(),
+            api_key: "k".into(),
+            model: model.into(),
+            web_search: false,
+            thinking_enabled: false,
+        };
+        assert_eq!(
+            chat_endpoint(&mk(AiProvider::OpenAi, "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash")),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(
+            chat_endpoint(&mk(AiProvider::OpenAi, "https://api.siliconflow.cn/v1/", "Qwen/Qwen2.5-7B-Instruct")),
+            "https://api.siliconflow.cn/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_endpoint(&mk(AiProvider::OpenAi, "https://openrouter.ai/api/v1", "openrouter/free")),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_endpoint(&mk(AiProvider::OpenAi, "https://example.com", "m")),
+            "https://example.com/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_endpoint(&mk(AiProvider::Gemini, "https://generativelanguage.googleapis.com", "gemini-2.5-flash")),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+        );
+    }
+
+    #[test]
+    fn matches_curated_presets_and_key_urls() {
+        let zp = match_preset(AiProvider::OpenAi, "https://open.bigmodel.cn/api/paas/v4/").unwrap();
+        assert_eq!(zp.id, 0);
+        assert!(zp.is_free);
+        assert_eq!(
+            key_url_for(AiProvider::OpenAi, "https://open.bigmodel.cn/api/paas/v4"),
+            "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"
+        );
+        let ol = match_preset(AiProvider::Ollama, "http://127.0.0.1:11434/v1").unwrap();
+        assert_eq!(ol.id, 5);
+        assert_eq!(
+            key_url_for(AiProvider::Anthropic, "https://api.anthropic.com"),
+            "https://console.anthropic.com/settings/keys"
+        );
+        assert!(match_preset(AiProvider::OpenAi, "https://custom.local/v1").is_none());
+    }
+
+    #[test]
+    fn parses_ollama_tags_json() {
+        let body = br#"{"models":[{"name":"qwen2.5:7b"},{"name":"llama3.2:3b"},{"name":""}]}"#;
+        assert_eq!(parse_ollama_tags(body), vec!["qwen2.5:7b", "llama3.2:3b"]);
+        assert!(parse_ollama_tags(b"invalid").is_empty());
     }
 }

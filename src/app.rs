@@ -19,12 +19,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, PCWSTR};
 
 use crate::ai::{
-    append_memory_entry, clear_chat_history, compose_chat_system_prompt, ensure_default_prompts,
-    extract_code_block_by_index, list_skills, load_chat_history, parse_slash_command, prompts_dir,
-    save_chat_history, stream_chat_turn, test_connection, ChatMessage, SlashCommand,
+    append_memory_entry, clear_chat_history, compose_chat_system_prompt, detect_ollama_async,
+    ensure_default_prompts, extract_code_block_by_index, key_url_for, list_skills,
+    load_chat_history, parse_slash_command, preset_by_id, prompts_dir, save_chat_history,
+    stream_chat_turn, test_connection, ChatMessage, SlashCommand,
 };
 use crate::anim::Spring;
-use crate::config::{self, AccentMode, Config, IdleFace, MotionProfile, OpenTrigger, Rgba, Theme};
+use crate::config::{
+    self, AccentMode, AiConfig, AiProvider, Config, IdleFace, MotionProfile, OpenTrigger, Rgba,
+    Theme,
+};
 use crate::controls::{ControlsAction, ControlsService, ControlsSnapshot};
 use crate::events::{AppCommand, AppEvent, EventBus};
 use crate::i18n;
@@ -57,7 +61,7 @@ use crate::presence::{
     decide_idle_mode, detect_active_game, is_foreground_maximized, primary_monitor_metrics,
     system_idle_ms, target_shape, IslandMode, MonitorMetrics, RectF, CANVAS_H, CANVAS_W,
 };
-use crate::render::{IslandVisual, RenderDevice};
+use crate::render::{ContentTransition, IslandVisual, RenderDevice};
 use crate::shelf::dragout::start_file_drag_out;
 use crate::shelf::drop::{register_drop_target, revoke_drop_target};
 use crate::shelf::ShelfStore;
@@ -164,6 +168,9 @@ pub struct App {
     ai_cancel: Arc<AtomicBool>,
     ai_attachment: Option<AiAttachment>,
     ai_slash_dismissed: bool,
+    ollama_models: Vec<String>,
+    ollama_probed: bool,
+    ollama_detect_manual: bool,
     pilot_ctrl: PilotController,
     pilot_status: PilotStatus,
 
@@ -235,7 +242,7 @@ impl App {
             shape,
             &theme,
         )?;
-        visual.set_eyes_visible(&device, cfg.idle_face == IdleFace::Eyes);
+        visual.set_eyes_visible(&device, cfg.idle_face == IdleFace::Eyes, MotionProfile::Reduced, false);
         let tray = TrayIcon::add(hwnd);
         let _ = register_drop_target(hwnd, bus.clone());
 
@@ -317,6 +324,9 @@ impl App {
             ai_cancel: Arc::new(AtomicBool::new(false)),
             ai_attachment: None,
             ai_slash_dismissed: false,
+            ollama_models: Vec::new(),
+            ollama_probed: false,
+            ollama_detect_manual: false,
             pilot_ctrl: PilotController::default(),
             pilot_status: PilotStatus::Idle,
             timer: FocusTimer::default(),
@@ -647,11 +657,16 @@ impl App {
     }
 
     fn sync_eyes_visibility(&mut self) {
+        self.sync_eyes_visibility_ex(false);
+    }
+
+    fn sync_eyes_visibility_ex(&mut self, delayed_enter: bool) {
         let show = self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Eyes
             && !self.ui.is_sleeping
             && !self.timer.is_live();
-        self.visual.set_eyes_visible(&self.device, show);
+        self.visual
+            .set_eyes_visible(&self.device, show, self.cfg.motion, delayed_enter);
     }
 
     pub fn on_timer(&mut self, id: usize) {
@@ -803,7 +818,7 @@ impl App {
                     self.hover_leave_ticks = self.hover_leave_ticks.saturating_add(1);
                     if self.hover_leave_ticks >= 14 {
                         self.hover_leave_ticks = 0;
-                        self.set_mode(IslandMode::Collapsed, true);
+                        self.collapse_to_idle(true);
                     }
                 } else {
                     self.hover_leave_ticks = 0;
@@ -894,6 +909,23 @@ impl App {
         }
     }
 
+    fn idle_mode_target(&mut self) -> IslandMode {
+        self.maximized_fg = is_foreground_maximized(self.own_pid);
+        decide_idle_mode(
+            self.in_game,
+            self.cfg.hide_in_games,
+            self.maximized_fg && !self.timer.is_live(),
+            self.cfg.slim_on_maximize,
+            self.cfg.oled_hide,
+            self.cursor_near_top,
+        )
+    }
+
+    fn collapse_to_idle(&mut self, animate: bool) {
+        let next = self.idle_mode_target();
+        self.set_mode(next, animate);
+    }
+
     fn sync_idle_mode(&mut self, animate: bool) {
         let next = decide_idle_mode(
             self.in_game,
@@ -929,6 +961,11 @@ impl App {
             set_activatable(self.hwnd, true);
             if !self.ui.settings.open && self.ui.active_tab == PanelId::Home {
                 self.controls_svc.send(ControlsAction::Refresh);
+            } else if !self.ui.settings.open
+                && self.ui.active_tab == PanelId::Ai
+                && !self.cfg.ai.is_ready()
+            {
+                self.maybe_probe_ollama(false);
             }
         } else {
             self.ui.ai_input.focused = false;
@@ -943,7 +980,7 @@ impl App {
         }
         self.sync_rhythm_flag();
         self.sync_lyrics_timer();
-        self.sync_eyes_visibility();
+        self.sync_eyes_visibility_ex(prev_mode == IslandMode::Expanded);
         if next == IslandMode::Expanded {
             self.sync_panel_anim_targets(false);
         }
@@ -961,6 +998,21 @@ impl App {
         );
         self.sync_sub_pill(false);
         self.redraw();
+        let transition = if next == IslandMode::Expanded && prev_mode != IslandMode::Expanded {
+            ContentTransition::EnterExpanded
+        } else if prev_mode == IslandMode::Expanded && matches!(next, IslandMode::Slim | IslandMode::Hidden) {
+            ContentTransition::CollapseToThin
+        } else if prev_mode == IslandMode::Expanded {
+            ContentTransition::CollapseToPill
+        } else if matches!(prev_mode, IslandMode::Slim | IslandMode::Hidden) && next == IslandMode::Collapsed {
+            ContentTransition::WakeFromThin
+        } else if matches!(next, IslandMode::Osd | IslandMode::TimerBar) {
+            ContentTransition::PopOverlay
+        } else if matches!(next, IslandMode::Slim | IslandMode::Hidden) {
+            ContentTransition::CollapseToThin
+        } else {
+            ContentTransition::None
+        };
         let _ = self.visual.animate_to_shape(
             &self.device,
             shape,
@@ -970,8 +1022,7 @@ impl App {
             self.cfg.motion,
             animate,
             next == IslandMode::Osd,
-            next == IslandMode::Expanded && prev_mode != IslandMode::Expanded,
-            prev_mode == IslandMode::Expanded && next != IslandMode::Expanded,
+            transition,
         );
         self.sync_ambient_timer();
     }
@@ -1109,7 +1160,7 @@ impl App {
         {
             self.set_mode(IslandMode::TimerBar, true);
         } else if self.mode == IslandMode::TimerBar && !self.timer.is_finished() {
-            self.set_mode(IslandMode::Collapsed, true);
+            self.collapse_to_idle(true);
         }
     }
 
@@ -1278,9 +1329,10 @@ impl App {
     fn handle_action(&mut self, action: Action, x: f32, y: f32) {
         match action {
             Action::OpenIsland => self.set_mode(IslandMode::Expanded, true),
-            Action::CollapseIsland => self.set_mode(IslandMode::Collapsed, true),
+            Action::CollapseIsland => self.collapse_to_idle(true),
             Action::SwitchTab(tab) => {
                 let was_settings = self.ui.settings.open;
+                let prev_tab_idx = self.active_tab_index();
                 if !was_settings && self.ui.active_tab == tab {
                     return;
                 }
@@ -1288,11 +1340,19 @@ impl App {
                 self.ui.settings.focused_ai = None;
                 self.ui.settings.focused_weather_city = false;
                 self.ui.active_tab = tab;
+                let new_tab_idx = self.active_tab_index();
+                let slide_dir = if was_settings {
+                    -1.0
+                } else if new_tab_idx >= prev_tab_idx {
+                    1.0
+                } else {
+                    -1.0
+                };
                 self.ui.hovered_action = None;
                 self.ui.hovered_memory_id = None;
                 self.ui.hovered_shelf_idx = None;
                 let shape = self.current_shape();
-                let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
+                let pill_r = tab_pill_canvas_rect(shape, new_tab_idx);
                 let _ = self.visual.set_tab_pill(
                     &self.device,
                     self.mode == IslandMode::Expanded,
@@ -1304,6 +1364,8 @@ impl App {
                 self.sync_sub_pill(false);
                 if tab == PanelId::Home {
                     self.controls_svc.send(ControlsAction::Refresh);
+                } else if tab == PanelId::Ai && !self.cfg.ai.is_ready() {
+                    self.maybe_probe_ollama(false);
                 } else if tab == PanelId::Memory {
                     self.ui.memory_list_reveal = 1.0;
                     self.reload_memories();
@@ -1321,8 +1383,7 @@ impl App {
                     self.cfg.motion,
                     true,
                     false,
-                    false,
-                    false,
+                    ContentTransition::SlideTab(slide_dir),
                 );
             }
             Action::FocusAiInput => {
@@ -1429,6 +1490,7 @@ impl App {
                     SettingsTab::General
                 };
                 if self.ui.settings.tab != next {
+                    let slide_dir = if next == SettingsTab::Ai { 1.0 } else { -1.0 };
                     self.ui.settings.tab = next;
                     self.ui.settings.scroll.offset = 0.0;
                     self.ui.settings.scroll_target = 0.0;
@@ -1449,8 +1511,7 @@ impl App {
                         self.cfg.motion,
                         true,
                         false,
-                        false,
-                        false,
+                        ContentTransition::SlideTab(slide_dir),
                     );
                 }
             }
@@ -1659,6 +1720,67 @@ impl App {
                 }
             }
             Action::SettingsAiOpenPrompts => self.open_prompts_folder(),
+            Action::SettingsAiPreset(id) => {
+                self.apply_ai_preset_to_settings(id);
+                self.redraw();
+            }
+            Action::SettingsAiOpenKeyUrl => {
+                let url = key_url_for(self.cfg.ai.provider, &self.ui.settings.url_field.text);
+                self.open_url(url);
+            }
+            Action::SettingsAiDetectOllama => {
+                self.ollama_detect_manual = true;
+                self.ui.settings.ai_status = Some((
+                    true,
+                    i18n::strings(self.cfg.language).settings_checking_update.to_string(),
+                ));
+                self.maybe_probe_ollama(true);
+                self.redraw();
+            }
+            Action::AiQuickPickPreset(id) => {
+                self.open_settings(SettingsTab::Ai);
+                self.apply_ai_preset_to_settings(id);
+                self.redraw();
+            }
+            Action::AiQuickConnectOllama => {
+                let model = self
+                    .ollama_models
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "qwen2.5:7b".into());
+                let mut next = self.cfg.clone();
+                next.ai = AiConfig {
+                    provider: AiProvider::Ollama,
+                    base_url: "http://127.0.0.1:11434/v1".into(),
+                    api_key: String::new(),
+                    model: model.clone(),
+                    web_search: self.cfg.ai.web_search,
+                    thinking_enabled: self.cfg.ai.thinking_enabled,
+                };
+                self.ui.settings.sync_ai_fields(&next.ai);
+                self.ui.settings.open = false;
+                self.ui.settings.focused_ai = None;
+                self.ui.active_tab = PanelId::Ai;
+                self.ui.ai_input.focused = true;
+                self.ui.caret_visible = true;
+                self.apply_config(next);
+                let shape = self.current_shape();
+                let pill_r = tab_pill_canvas_rect(shape, self.active_tab_index());
+                let _ = self.visual.set_tab_pill(
+                    &self.device,
+                    self.mode == IslandMode::Expanded,
+                    pill_r,
+                    self.metrics.scale(),
+                    self.cfg.motion,
+                    false,
+                );
+                self.sync_sub_pill(false);
+                self.show_osd(OsdKind::Toast {
+                    title: "Ollama".into(),
+                    subtitle: model,
+                });
+                self.redraw();
+            }
             Action::SettingsOpenReleases => self.open_url(RELEASES_PAGE_URL),
             Action::SettingsCheckUpdate => {
                 if !matches!(
@@ -1819,11 +1941,11 @@ impl App {
             }
             Action::TimerCancel => {
                 self.timer.cancel();
-                self.set_mode(IslandMode::Collapsed, true);
+                self.collapse_to_idle(true);
             }
             Action::TimerDismiss => {
                 self.timer.dismiss_finished();
-                self.set_mode(IslandMode::Collapsed, true);
+                self.collapse_to_idle(true);
             }
             Action::TimerRestartLast => {
                 let mins = self.timer.last_focus_mins.max(1);
@@ -1831,7 +1953,7 @@ impl App {
                 self.set_mode(IslandMode::Collapsed, true);
             }
             Action::CloseTimerBar => {
-                self.set_mode(IslandMode::Collapsed, true);
+                self.collapse_to_idle(true);
             }
             Action::PilotApprove => {
                 if let PilotStatus::AwaitingApproval(plan) = self.pilot_status.clone() {
@@ -2039,8 +2161,7 @@ impl App {
                         self.cfg.motion,
                         true,
                         false,
-                        false,
-                        false,
+                        ContentTransition::SlideTab(-1.0),
                     );
                     self.redraw();
                 }
@@ -2088,8 +2209,7 @@ impl App {
                         self.cfg.motion,
                         true,
                         false,
-                        false,
-                        false,
+                        ContentTransition::SlideTab(dir as f32),
                     );
                 }
             }
@@ -2321,12 +2441,11 @@ impl App {
                     .show_menu(&self.bus, self.cfg.language, self.mode == IslandMode::Expanded);
             }
             WM_LBUTTONDBLCLK => {
-                let next = if self.mode == IslandMode::Expanded {
-                    IslandMode::Collapsed
+                if self.mode == IslandMode::Expanded {
+                    self.collapse_to_idle(true);
                 } else {
-                    IslandMode::Expanded
-                };
-                self.set_mode(next, true);
+                    self.set_mode(IslandMode::Expanded, true);
+                }
             }
             _ => {}
         }
@@ -2389,8 +2508,7 @@ impl App {
                             self.cfg.motion,
                             true,
                             false,
-                            false,
-                            false,
+                            ContentTransition::None,
                         );
                     }
                     self.sync_ambient_timer();
@@ -2464,8 +2582,7 @@ impl App {
                                 self.cfg.motion,
                                 true,
                                 false,
-                                false,
-                                false,
+                                ContentTransition::None,
                             );
                         }
                         self.redraw();
@@ -2512,9 +2629,8 @@ impl App {
                             self.metrics.scale(),
                             self.cfg.motion,
                             true,
-                            false,
-                            false,
-                            false,
+                            true,
+                            ContentTransition::SlideTab(1.0),
                         );
                         self.redraw();
                     }
@@ -2680,6 +2796,36 @@ impl App {
                         self.redraw();
                     }
                 }
+                AppEvent::OllamaDetected(models) => {
+                    let manual = self.ollama_detect_manual;
+                    self.ollama_detect_manual = false;
+                    self.ollama_models = models;
+                    let s = i18n::strings(self.cfg.language);
+                    if self.ui.settings.open
+                        && self.ui.settings.tab == SettingsTab::Ai
+                        && self.cfg.ai.provider == AiProvider::Ollama
+                    {
+                        if let Some(first) = self.ollama_models.first() {
+                            if self.ui.settings.model_field.text.trim().is_empty()
+                                || self.ui.settings.model_field.text.trim() == "qwen2.5:7b"
+                            {
+                                self.ui.settings.model_field.set_text(first);
+                            }
+                            self.ui.settings.ai_status = Some((
+                                true,
+                                format!("{}: {first}", s.settings_ai_ollama_ready),
+                            ));
+                        } else if manual {
+                            self.ui.settings.ai_status =
+                                Some((false, s.settings_ai_ollama_missing.to_string()));
+                        }
+                    }
+                    if self.mode == IslandMode::Expanded
+                        && (self.ui.active_tab == PanelId::Ai || self.ui.settings.open)
+                    {
+                        self.redraw();
+                    }
+                }
                 AppEvent::PilotStatusChanged(status) => {
                     self.pilot_status = status;
                     self.sync_ambient_timer();
@@ -2762,14 +2908,13 @@ impl App {
                 }
                 self.set_mode(IslandMode::Expanded, true);
             }
-            AppCommand::CloseIsland => self.set_mode(IslandMode::Collapsed, true),
+            AppCommand::CloseIsland => self.collapse_to_idle(true),
             AppCommand::ToggleIsland => {
-                let next = if self.mode == IslandMode::Expanded {
-                    IslandMode::Collapsed
+                if self.mode == IslandMode::Expanded {
+                    self.collapse_to_idle(true);
                 } else {
-                    IslandMode::Expanded
-                };
-                self.set_mode(next, true);
+                    self.set_mode(IslandMode::Expanded, true);
+                }
             }
             AppCommand::SwitchTab(tab) => {
                 self.ui.active_tab = tab;
@@ -2845,8 +2990,7 @@ impl App {
                 self.cfg.motion,
                 true,
                 false,
-                false,
-                false,
+                ContentTransition::None,
             );
         }
         self.sync_ambient_timer();
@@ -2891,6 +3035,9 @@ impl App {
         self.ui.hovered_action = None;
         self.ui.hovered_memory_id = None;
         self.ui.hovered_shelf_idx = None;
+        if tab == SettingsTab::Ai {
+            self.maybe_probe_ollama(false);
+        }
         if self.mode != IslandMode::Expanded {
             self.set_mode(IslandMode::Expanded, true);
         } else {
@@ -2916,8 +3063,7 @@ impl App {
                 self.cfg.motion,
                 true,
                 false,
-                false,
-                false,
+                ContentTransition::SlideTab(1.0),
             );
         }
     }
@@ -2952,8 +3098,7 @@ impl App {
             self.cfg.motion,
             true,
             false,
-            false,
-            false,
+            ContentTransition::SlideTab(-1.0),
         );
     }
 
@@ -2962,6 +3107,46 @@ impl App {
         if config::export_backup(&self.cfg, &out).is_ok() {
             self.ui.settings.backup_note = true;
             self.redraw();
+        }
+    }
+
+    fn maybe_probe_ollama(&mut self, force: bool) {
+        if force || !self.ollama_probed {
+            self.ollama_probed = true;
+            detect_ollama_async(self.bus.clone());
+        }
+    }
+
+    fn apply_ai_preset_to_settings(&mut self, id: u8) {
+        let Some(preset) = preset_by_id(id) else {
+            return;
+        };
+        self.cfg.ai.provider = preset.provider;
+        self.ui.settings.url_field.set_text(preset.base_url);
+        let model = if preset.provider == AiProvider::Ollama {
+            self.ollama_models
+                .first()
+                .map(|s| s.as_str())
+                .unwrap_or(preset.model)
+        } else {
+            preset.model
+        };
+        self.ui.settings.model_field.set_text(model);
+        self.ui.settings.ai_status = None;
+        self.ui
+            .settings
+            .sync_anim_targets(&self.cfg, self.cfg.motion == MotionProfile::Reduced);
+        self.sync_ui_anim_timer();
+        if preset.provider == AiProvider::Ollama {
+            self.ui.settings.focused_ai = None;
+            self.ollama_detect_manual = true;
+            self.maybe_probe_ollama(true);
+        } else {
+            self.ui.settings.focused_ai = Some(SettingsAiField::ApiKey);
+            self.ui.caret_visible = true;
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
         }
     }
 
@@ -3018,7 +3203,7 @@ impl App {
             return;
         }
         if self.mode == IslandMode::Expanded {
-            self.set_mode(IslandMode::Collapsed, true);
+            self.collapse_to_idle(true);
         }
         if let Ok(qs) = QuickSearchWindow::open(
             &self.device,
@@ -3036,7 +3221,7 @@ impl App {
 
     fn start_snip(&mut self) {
         if self.mode == IslandMode::Expanded {
-            self.set_mode(IslandMode::Collapsed, false);
+            self.collapse_to_idle(false);
         }
         self.quick_search = None;
         snip::start_region_snip(
@@ -3123,7 +3308,7 @@ impl App {
         if is_img {
             if let Some(path) = self.resolve_memory_image_path(&item) {
                 if self.mode == IslandMode::Expanded {
-                    self.set_mode(IslandMode::Collapsed, true);
+                    self.collapse_to_idle(true);
                 }
                 self.quicklook = None;
                 match QuickLookWindow::open(
@@ -3196,7 +3381,7 @@ impl App {
             config::Lang::En => format!("{} chars", text.chars().count()),
         };
         if self.mode == IslandMode::Expanded {
-            self.set_mode(IslandMode::Collapsed, true);
+            self.collapse_to_idle(true);
         }
         self.quicklook = None;
         if let Ok(ql) = QuickLookWindow::open_text(
@@ -3340,8 +3525,7 @@ impl App {
             self.cfg.motion,
             true,
             false,
-            false,
-            false,
+            ContentTransition::SlideTab(1.0),
         );
         self.redraw();
     }
@@ -3601,6 +3785,7 @@ impl App {
             ai_streaming: self.ai_streaming,
             ai_attachment_label: self.ai_attachment.as_ref().map(|a| a.label()),
             pilot_status: &self.pilot_status,
+            ollama_models: &self.ollama_models,
             vitals: &self.vitals,
             weather: self.weather.as_ref(),
             weather_loading: self.weather_loading,

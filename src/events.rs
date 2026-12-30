@@ -67,6 +67,7 @@ pub enum AppEvent {
     AiStreamDelta { stream_id: u64, thought: String, text: String },
     AiStreamDone { stream_id: u64, error: Option<String>, memories: Vec<String> },
     AiTestResult(Result<u64, String>),
+    OllamaDetected(Vec<String>),
     PilotStatusChanged(PilotStatus),
     WeatherUpdated(Result<WeatherSnapshot, String>),
     UpdateChecked(Result<UpdateCheckOutcome, String>),

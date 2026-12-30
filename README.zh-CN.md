@@ -1,12 +1,12 @@
 # Buddy v2
 
 [![官网](https://img.shields.io/badge/官网-buddy--companion.workers.dev-38bdf8?style=flat-square)](https://buddy-companion.expense-app.workers.dev)
-[![Release](https://img.shields.io/badge/Release-v2.0.1-ffffff?style=flat-square)](https://github.com/Marcus-dev00/Buddy/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v2.0.2-ffffff?style=flat-square)](https://github.com/Marcus-dev00/Buddy/releases/latest)
 [![平台](https://img.shields.io/badge/Windows-11%20%26%2010-0078d4?style=flat-square)](#编译与打包)
 [![Rust](https://img.shields.io/badge/100%25%20纯%20Rust-零%20WebView2-dea584?style=flat-square)](#核心亮点)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-[English](README.md) | **简体中文** · [官方网站](https://buddy-companion.expense-app.workers.dev) · [下载 v2.0.1](https://github.com/Marcus-dev00/Buddy/releases/latest) · [更新日志](CHANGELOG.md)
+[English](README.md) | **简体中文** · [官方网站](https://buddy-companion.expense-app.workers.dev) · [下载 v2.0.2](https://github.com/Marcus-dev00/Buddy/releases/latest) · [更新日志](CHANGELOG.md)
 
 轻量级 **100% 纯 Rust 原生 Windows 顶吸毛玻璃灵动岛**（支持 Windows 11 & 10）—— 基于 `Direct2D`、`DirectWrite`、`Windows.UI.Composition` 与 Win32/WinRT 原生 API 构建，**零 WebView2、零 Electron、零 Node/JS 运行时**。
 
@@ -26,14 +26,14 @@
 ## 4 大精简核心页 + 内嵌设置
 
 1. **主页（Home）**：紧凑 SMTC 音乐条（专辑封面、多播放器切换、实时进度拖拽、`AA` 歌词开关、动态频谱）+ 低延迟主音量 / DDC/CI 屏幕亮度胶囊滑块 + 6 个快捷磁贴（Wi-Fi、蓝牙、夜间模式、勿扰模式、防休眠、区域截图）。
-2. **AI + App Pilot**：多协议 SSE 流式对话（**OpenAI 兼容 / Anthropic Claude / Google Gemini / Ollama**），流式安全 **Markdown 渲染**（标题、粗斜体、行内代码胶囊、深色等宽代码块 + 一键复制按钮），**热重载 `.md` 提示词体系**（`%LOCALAPPDATA%\Buddy\prompts\` 下的 `SOUL.md`、`USER.md`、`AGENTS.md`、`MEMORY.md` 与 `skills/*.md`），输入框 **`/` 斜杠技能自动补全**，本地单会话历史持久化（`chat_history.json`），DuckDuckGo 轻量联网检索，一键引用剪贴板/截图/暂存文件，以及 **App Pilot**（一次性授权短时 UIA/视觉接管，`Esc`/移动鼠标秒级急停）。
+2. **AI + App Pilot**：多协议 SSE 流式对话（**OpenAI 兼容 / Anthropic Claude / Google Gemini / Ollama**），内置 **6 个一键预设**（智谱免费 GLM-4-Flash、硅基流动免费、Gemini 2.5 Flash、OpenRouter `openrouter/free`、DeepSeek、本地 Ollama 自动探测与一键连接）及 **`获取免费 Key ↗`** 直达引导，新手 30 秒即可上手；流式安全 **Markdown 渲染**、**热重载 `.md` 提示词体系**（`SOUL.md`、`USER.md`、`AGENTS.md`、`MEMORY.md`、`skills/*.md`）、输入框 **`/` 斜杠技能自动补全**、本地会话持久化（`chat_history.json`）、DuckDuckGo 轻量联网检索、一键引用剪贴板/截图/暂存文件，以及 **App Pilot**（`Esc`/移动鼠标秒级急停）。
 3. **记忆（Memory）**：7 天 SQLite FTS5 剪贴板与截图仓库，带 GPU 滑动胶囊动画的 `全部 / 文本 / 图片 / 收藏` 筛选、中文子串搜索兜底、离线 `Windows.Media.Ocr`、贴图置顶、密码管理器自动过滤与过期自动清理。
 4. **暂存（Shelf）**：零拷贝纯路径文件暂存架，支持 OLE 拖拽的**复制拖出 / 移动拖出**、全部拖出与一键发送到 AI。
 - **内嵌设置与自动更新**：`常规` 与 `AI 模型` 设置直接内嵌在灵动岛面板中（不再弹出独立设置窗口），带平滑自适应宽度胶囊切换动效；底部内置 **版本与更新** 卡片，显示当前版本号、`Check Updates` 检查更新、下载进度条与一键安装（便携版自动打开发行页）。
 
 ## 从旧版 Buddy v0.x 无缝升级
 
-正在使用旧版 Tauri v0.x 的用户会通过已签名的 `latest.json` 清单自动收到 **Buddy v2.x** 更新提示，点击更新即可通过 NSIS 安装包（`Buddy_2.0.1_x64-setup.exe`）无感覆盖并迁移开机自启，完整保留 `%LOCALAPPDATA%\Buddy` 中的所有本地数据。每个版本同时继续提供免安装便携包（`Buddy-v2.0.1-win64-portable.zip`）。
+正在使用旧版 Tauri v0.x 的用户会通过已签名的 `latest.json` 清单自动收到 **Buddy v2.x** 更新提示，点击更新即可通过 NSIS 安装包（`Buddy_2.0.2_x64-setup.exe`）无感覆盖并迁移开机自启，完整保留 `%LOCALAPPDATA%\Buddy` 中的所有本地数据。每个版本同时继续提供免安装便携包（`Buddy-v2.0.2-win64-portable.zip`）。
 
 ## 4 项桌面级效率工具
 
@@ -53,7 +53,7 @@
 | `Space`（资源管理器内） | QuickLook 文件快速预览 |
 | `Esc` / 移动鼠标（App Pilot 接管中） | 立即急停 |
 
-## 实测体量（v2.0.1 Release）
+## 实测体量（v2.0.2 Release）
 
 Windows 11 Build 26300（`x64` Release，`opt-level = "z"`，LTO，已剥离符号）：
 

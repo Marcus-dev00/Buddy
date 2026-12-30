@@ -2,6 +2,17 @@
 
 All notable changes to **Buddy** are documented in this file.
 
+## [2.0.2] - 2026-12-30
+
+### Fixed & Improved (Disney 12-Principles Motion Overhaul)
+- **Eliminated `Expanded → Slim` hard-cut**: Unified collapse routing via `collapse_to_idle()` (checking live `maximized_fg` state to morph straight into `Slim` with zero double-step jump), fixed Frame-0 GPU material animation cancellation (`SetOpacity`/`SetColor` before `StartAnimation` with explicit `0.0 → prev` keyframes across `backdrop`, `border_visual`, and `tint_brush`), tuned `Slim` ear radius (`2.0`) and critically-damped height spring with continuous squash-stretch taper, and added smooth `120ms` content fade-out into the slim bezel bar.
+- **Smooth mid-flight interruptions & choreography**: Added live morph interpolation (`live_shape()`), Buddy Eyes centered scale+opacity enter/exit with eased hover scale, directional `Offset.X` slide transitions across tabs/Settings/micro-widget wheel cycling, fade-in reveal for `tab_pill_visual`/`sub_pill_visual`, `PopOverlay` drop-in follow-through on OSD/TimerBar, and a 180 Hz GPU entrance animation for `Alt+Space` Quick Search.
+
+### Added (Zero-Friction AI Beginner Onboarding)
+- **Versioned API endpoints**: Fixed OpenAI-compatible path normalization to recognize `/v1`, `/v3`, `/v4`, etc. (e.g., Zhipu `/api/paas/v4` no longer doubles `/v1`).
+- **6 Curated Free/Popular Presets + Local Ollama Auto-Detect**: Added one-click presets for Zhipu GLM-4-Flash (free), SiliconFlow Qwen2.5 (free), Gemini 2.5 Flash (free), OpenRouter `openrouter/free`, DeepSeek, and Local Ollama (`127.0.0.1:11434/api/tags` background probe with 1-click connect).
+- **30-Second Quick Setup UI**: Upgraded the unconfigured AI empty state into a 2×2 free provider grid + Ollama quick-connect bar, and added a 2×3 preset pill bar, 3-step setup guide banner, and direct **`Get Free Key ↗`** / **`Detect Local`** buttons inside **Settings → AI Model**.
+
 ## [2.0.1] - 2026-12-30
 
 ### Added

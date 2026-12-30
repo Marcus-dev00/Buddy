@@ -13,6 +13,7 @@
 //!                 │     └── right_eye (SpriteVisual)
 //!                 └── border_visual (ShapeVisual: whisper-thin inner edge across collapsed/OSD/expanded)
 
+use std::time::Instant;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
 use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -36,7 +37,9 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
 use windows_core::{h, implement, Interface, Result};
 use windows_numerics::{Vector2, Vector3};
 
-use crate::anim::{sample_morph_keyframes, sample_pill_slide_keyframes, sample_shake_keyframes};
+use crate::anim::{
+    sample_morph_keyframes, sample_pill_slide_keyframes, sample_shake_keyframes, MorphSample,
+};
 use crate::config::{MotionProfile, Theme};
 use crate::presence::{IslandMode, IslandShape, RectF, CANVAS_W};
 use crate::render::acrylic::create_frosted_backdrop_brush;
@@ -59,6 +62,56 @@ fn uses_glass_surface(mode: IslandMode) -> bool {
         mode,
         IslandMode::Collapsed | IslandMode::Osd | IslandMode::TimerBar | IslandMode::Expanded
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ContentTransition {
+    None,
+    EnterExpanded,
+    CollapseToPill,
+    CollapseToThin,
+    WakeFromThin,
+    PopOverlay,
+    SlideTab(f32),
+}
+
+fn lerp_shape(a: IslandShape, b: IslandShape, t: f32) -> IslandShape {
+    let k = t.clamp(0.0, 1.0);
+    let lerp = |u: f32, v: f32| u + (v - u) * k;
+    IslandShape {
+        rect: RectF::new(
+            lerp(a.rect.x, b.rect.x),
+            lerp(a.rect.y, b.rect.y),
+            lerp(a.rect.w, b.rect.w),
+            lerp(a.rect.h, b.rect.h),
+        ),
+        radius: lerp(a.radius, b.radius),
+        ear_radius: lerp(a.ear_radius, b.ear_radius),
+    }
+}
+
+fn sample_active_morph(samples: &[MorphSample], t: f32) -> IslandShape {
+    if samples.is_empty() {
+        return IslandShape {
+            rect: RectF::default(),
+            radius: 1.0,
+            ear_radius: 0.0,
+        };
+    }
+    if t <= 0.0 {
+        return samples[0].shape;
+    }
+    if t >= 1.0 {
+        return samples[samples.len() - 1].shape;
+    }
+    for w in samples.windows(2) {
+        if t >= w[0].t && t <= w[1].t {
+            let span = (w[1].t - w[0].t).max(0.0001);
+            let local = (t - w[0].t) / span;
+            return lerp_shape(w[0].shape, w[1].shape, local);
+        }
+    }
+    samples[samples.len() - 1].shape
 }
 
 fn ts_ms(ms: u32) -> TimeSpan {
@@ -317,6 +370,10 @@ pub struct IslandVisual {
     current_mode: IslandMode,
     current_shape: IslandShape,
     current_scale: f32,
+    cur_blur_op: f32,
+    cur_border_op: f32,
+    cur_tint: windows::UI::Color,
+    active_morph: Option<(Instant, u32, Vec<MorphSample>)>,
     surface_w_dip: f32,
     surface_h_dip: f32,
     last_eyes_visible: bool,
@@ -399,11 +456,18 @@ impl IslandVisual {
 
         // Pure-white GPU Buddy Eyes rig (no neon cyan aura!)
         let eyes_layer = c.CreateContainerVisual()?;
-        eyes_layer.SetSize(Vector2 {
+        let eyes_sz = Vector2 {
             X: root_sz.X,
             Y: (EYE_NOTCH_H_DIP * scale).round(),
+        };
+        eyes_layer.SetSize(eyes_sz)?;
+        eyes_layer.SetCenterPoint(Vector3 {
+            X: eyes_sz.X * 0.5,
+            Y: eyes_sz.Y * 0.5,
+            Z: 0.0,
         })?;
         eyes_layer.SetIsVisible(false)?;
+        eyes_layer.SetOpacity(0.0)?;
 
         let eye_surface = device.create_surface(EYE_TEX_W as f32, EYE_TEX_H as f32)?;
         let _ = device.upload_bgra_surface(
@@ -530,6 +594,10 @@ impl IslandVisual {
             current_mode: IslandMode::Collapsed,
             current_shape: initial_shape,
             current_scale: scale,
+            cur_blur_op: 0.0,
+            cur_border_op: 0.0,
+            cur_tint: to_winrt_color(theme.tint),
+            active_morph: None,
             surface_w_dip: canvas_w_dip,
             surface_h_dip: canvas_h_dip,
             last_eyes_visible: false,
@@ -558,9 +626,15 @@ impl IslandVisual {
         self.surface = device.create_surface(w_px, h_px)?;
         self.content_brush.SetSurface(&self.surface)?;
         self.content_visual.SetSize(sz)?;
-        self.eyes_layer.SetSize(Vector2 {
+        let eyes_sz = Vector2 {
             X: w_px,
             Y: (EYE_NOTCH_H_DIP * scale).round(),
+        };
+        self.eyes_layer.SetSize(eyes_sz)?;
+        self.eyes_layer.SetCenterPoint(Vector3 {
+            X: eyes_sz.X * 0.5,
+            Y: eyes_sz.Y * 0.5,
+            Z: 0.0,
         })?;
         let _ = device.upload_bgra_surface(
             &self.eye_surface,
@@ -610,18 +684,22 @@ impl IslandVisual {
         self.current_mode = mode;
 
         let has_glass = uses_glass_surface(mode);
-        let _ = self.tint_brush.StopAnimation(h!("Color"));
-        self.tint_brush.SetColor(if has_glass {
+        let blur_op = if has_glass && theme.use_host_blur { 1.0 } else { 0.0 };
+        let border_op = if has_glass { 1.0 } else { 0.0 };
+        let tint_col = if has_glass {
             self.expanded_tint
         } else {
             self.slim_tint
-        })?;
+        };
+        self.cur_blur_op = blur_op;
+        self.cur_border_op = border_op;
+        self.cur_tint = tint_col;
+        let _ = self.tint_brush.StopAnimation(h!("Color"));
+        self.tint_brush.SetColor(tint_col)?;
         let _ = self.backdrop.StopAnimation(h!("Opacity"));
-        self.backdrop
-            .SetOpacity(if has_glass && theme.use_host_blur { 1.0 } else { 0.0 })?;
+        self.backdrop.SetOpacity(blur_op)?;
         let _ = self.border_visual.StopAnimation(h!("Opacity"));
-        self.border_visual
-            .SetOpacity(if has_glass { 1.0 } else { 0.0 })?;
+        self.border_visual.SetOpacity(border_op)?;
         update_border_stops(
             &self.border_stop_top,
             &self.border_stop_ear,
@@ -636,6 +714,17 @@ impl IslandVisual {
         Ok(())
     }
 
+    pub fn live_shape(&self) -> IslandShape {
+        if let Some((start, dur_ms, ref samples)) = self.active_morph {
+            let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
+            if elapsed_ms < dur_ms as f32 {
+                let t = (elapsed_ms / dur_ms.max(1) as f32).clamp(0.0, 1.0);
+                return sample_active_morph(samples, t);
+            }
+        }
+        self.current_shape
+    }
+
     pub fn set_shape_immediate(
         &mut self,
         device: &RenderDevice,
@@ -644,6 +733,7 @@ impl IslandVisual {
     ) -> Result<()> {
         self.current_shape = shape;
         self.current_scale = scale;
+        self.active_morph = None;
         let path = build_notch_path(device.d2d_factory(), shape, scale)?;
         let border_path = build_notch_border_path(device.d2d_factory(), shape, scale)?;
         let _ = self.clip_geom.StopAnimation(h!("Path"));
@@ -653,8 +743,8 @@ impl IslandVisual {
         Ok(())
     }
 
-    /// Smoothly morphs the true concave-ear notch silhouette, material transition
-    /// (pitch-black collapsed <-> frosted smoked glass expanded), and content fade at 180Hz.
+    /// Smoothly morphs the true concave-ear notch silhouette (starting from live in-flight shape!),
+    /// material transition (frosted glass <-> slim bar), and choreographed content follow-through at 180Hz.
     #[allow(clippy::too_many_arguments)]
     pub fn animate_to_shape(
         &mut self,
@@ -666,10 +756,13 @@ impl IslandVisual {
         profile: MotionProfile,
         animate: bool,
         is_osd_pop: bool,
-        entering_expanded: bool,
-        collapsing_from_expanded: bool,
+        transition: ContentTransition,
     ) -> Result<()> {
-        let from = self.current_shape;
+        let from = self.live_shape();
+        let prev_blur_op = self.cur_blur_op;
+        let prev_border_op = self.cur_border_op;
+        let prev_tint = self.cur_tint;
+
         self.current_shape = to;
         self.current_mode = mode;
         self.current_scale = scale;
@@ -684,6 +777,15 @@ impl IslandVisual {
         } else {
             self.slim_tint
         };
+        let target_content_op = if matches!(mode, IslandMode::Slim | IslandMode::Hidden) {
+            0.0
+        } else {
+            1.0
+        };
+
+        self.cur_blur_op = target_blur_op;
+        self.cur_border_op = target_border_op;
+        self.cur_tint = target_tint;
 
         if !animate || profile == MotionProfile::Reduced {
             self.set_shape_immediate(device, to, scale)?;
@@ -694,7 +796,7 @@ impl IslandVisual {
             let _ = self.tint_brush.StopAnimation(h!("Color"));
             self.tint_brush.SetColor(target_tint)?;
             let _ = self.content_visual.StopAnimation(h!("Opacity"));
-            self.content_visual.SetOpacity(1.0)?;
+            self.content_visual.SetOpacity(target_content_op)?;
             let _ = self.content_visual.StopAnimation(h!("Offset"));
             self.content_visual
                 .SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
@@ -704,6 +806,10 @@ impl IslandVisual {
         let (dur_ms, samples) = sample_morph_keyframes(from, to, CANVAS_W, profile, is_osd_pop);
         let c = &device.compositor;
         let lin = c.CreateLinearEasingFunction()?;
+        let ease_out = c.CreateCubicBezierEasingFunction(
+            Vector2 { X: 0.22, Y: 1.0 },
+            Vector2 { X: 0.36, Y: 1.0 },
+        )?;
         let path_anim = c.CreatePathKeyFrameAnimation()?;
         let border_path_anim = c.CreatePathKeyFrameAnimation()?;
         path_anim.SetDuration(ts_ms(dur_ms))?;
@@ -722,79 +828,143 @@ impl IslandVisual {
         self.border_geom.SetPath(&end_border_path)?;
         self.clip_geom.StartAnimation(h!("Path"), &path_anim)?;
         self.border_geom.StartAnimation(h!("Path"), &border_path_anim)?;
+        self.active_morph = Some((Instant::now(), dur_ms, samples));
 
-        // Smooth GPU material transitions (slim bar <-> frosted glass)
-        let mat_ms = if mode == IslandMode::Expanded { 240 } else { 180 };
-        if let Ok(op_anim) = c.CreateScalarKeyFrameAnimation() {
-            let _ = op_anim.SetDuration(ts_ms(mat_ms));
-            let _ = op_anim.InsertKeyFrame(1.0, target_blur_op);
-            let _ = self.backdrop.StartAnimation(h!("Opacity"), &op_anim);
-        }
+        // Smooth GPU material transitions: ALWAYS set final value BEFORE StartAnimation so it never cancels!
+        let mat_ms = dur_ms.clamp(160, 260);
         self.backdrop.SetOpacity(target_blur_op)?;
-
-        if let Ok(b_anim) = c.CreateScalarKeyFrameAnimation() {
-            let _ = b_anim.SetDuration(ts_ms(mat_ms));
-            let _ = b_anim.InsertKeyFrame(1.0, target_border_op);
-            let _ = self.border_visual.StartAnimation(h!("Opacity"), &b_anim);
+        if (prev_blur_op - target_blur_op).abs() > 0.001 {
+            if let Ok(op_anim) = c.CreateScalarKeyFrameAnimation() {
+                let _ = op_anim.SetDuration(ts_ms(mat_ms));
+                let _ = op_anim.InsertKeyFrame(0.0, prev_blur_op);
+                let _ = op_anim.InsertKeyFrameWithEasingFunction(1.0, target_blur_op, &ease_out);
+                let _ = self.backdrop.StartAnimation(h!("Opacity"), &op_anim);
+            }
         }
+
         self.border_visual.SetOpacity(target_border_op)?;
-
-        if let Ok(col_anim) = c.CreateColorKeyFrameAnimation() {
-            let _ = col_anim.SetDuration(ts_ms(mat_ms));
-            let _ = col_anim.InsertKeyFrame(1.0, target_tint);
-            let _ = self.tint_brush.StartAnimation(h!("Color"), &col_anim);
+        if (prev_border_op - target_border_op).abs() > 0.001 {
+            if let Ok(b_anim) = c.CreateScalarKeyFrameAnimation() {
+                let _ = b_anim.SetDuration(ts_ms(mat_ms));
+                let _ = b_anim.InsertKeyFrame(0.0, prev_border_op);
+                let _ = b_anim.InsertKeyFrameWithEasingFunction(1.0, target_border_op, &ease_out);
+                let _ = self.border_visual.StartAnimation(h!("Opacity"), &b_anim);
+            }
         }
+
         self.tint_brush.SetColor(target_tint)?;
+        if prev_tint != target_tint {
+            if let Ok(col_anim) = c.CreateColorKeyFrameAnimation() {
+                let _ = col_anim.SetDuration(ts_ms(mat_ms));
+                let _ = col_anim.InsertKeyFrame(0.0, prev_tint);
+                let _ = col_anim.InsertKeyFrameWithEasingFunction(1.0, target_tint, &ease_out);
+                let _ = self.tint_brush.StartAnimation(h!("Color"), &col_anim);
+            }
+        }
 
-        // Subtle follow-through on content (always canvas Offset=(0,0) when settled!)
-        if entering_expanded {
-            let ease_out = c.CreateCubicBezierEasingFunction(
-                Vector2 { X: 0.16, Y: 1.0 },
-                Vector2 { X: 0.30, Y: 1.0 },
-            )?;
-            let op_anim = c.CreateScalarKeyFrameAnimation()?;
-            op_anim.SetDuration(ts_ms(220))?;
-            op_anim.SetDelayTime(ts_ms(30))?;
-            op_anim.InsertKeyFrame(0.0, 0.0)?;
-            op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease_out)?;
-            self.content_visual.SetOpacity(1.0)?;
-            self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
+        // Choreographed follow-through on content (always settles at Offset=(0,0,0) for crisp 125% DPI text!)
+        let zero = Vector3 { X: 0.0, Y: 0.0, Z: 0.0 };
+        let soft_ease = c.CreateCubicBezierEasingFunction(
+            Vector2 { X: 0.16, Y: 1.0 },
+            Vector2 { X: 0.30, Y: 1.0 },
+        )?;
+        match transition {
+            ContentTransition::EnterExpanded => {
+                let op_anim = c.CreateScalarKeyFrameAnimation()?;
+                op_anim.SetDuration(ts_ms(220))?;
+                op_anim.SetDelayTime(ts_ms(30))?;
+                op_anim.InsertKeyFrame(0.0, 0.0)?;
+                op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &soft_ease)?;
+                self.content_visual.SetOpacity(1.0)?;
+                self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
 
-            let dy_anim = c.CreateVector3KeyFrameAnimation()?;
-            dy_anim.SetDuration(ts_ms(240))?;
-            dy_anim.SetDelayTime(ts_ms(20))?;
-            dy_anim.InsertKeyFrame(
-                0.0,
-                Vector3 {
-                    X: 0.0,
-                    Y: -6.0 * scale,
-                    Z: 0.0,
-                },
-            )?;
-            dy_anim.InsertKeyFrameWithEasingFunction(
-                1.0,
-                Vector3 { X: 0.0, Y: 0.0, Z: 0.0 },
-                &ease_out,
-            )?;
-            self.content_visual
-                .SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
-            self.content_visual.StartAnimation(h!("Offset"), &dy_anim)?;
-        } else if collapsing_from_expanded {
-            let op_anim = c.CreateScalarKeyFrameAnimation()?;
-            op_anim.SetDuration(ts_ms(160))?;
-            op_anim.InsertKeyFrame(0.0, 0.0)?;
-            op_anim.InsertKeyFrame(0.42, 0.0)?;
-            op_anim.InsertKeyFrame(1.0, 1.0)?;
-            self.content_visual.SetOpacity(1.0)?;
-            self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
-        } else {
-            // Smooth cross-fade when switching between adaptive-height tabs
-            let op_anim = c.CreateScalarKeyFrameAnimation()?;
-            op_anim.SetDuration(ts_ms(160))?;
-            op_anim.InsertKeyFrame(0.0, 0.35)?;
-            op_anim.InsertKeyFrame(1.0, 1.0)?;
-            self.content_visual.SetOpacity(1.0)?;
-            self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
+                let dy_anim = c.CreateVector3KeyFrameAnimation()?;
+                dy_anim.SetDuration(ts_ms(250))?;
+                dy_anim.SetDelayTime(ts_ms(20))?;
+                dy_anim.InsertKeyFrame(0.0, Vector3 { X: 0.0, Y: -8.0 * scale, Z: 0.0 })?;
+                dy_anim.InsertKeyFrameWithEasingFunction(1.0, zero, &soft_ease)?;
+                self.content_visual.SetOffset(zero)?;
+                self.content_visual.StartAnimation(h!("Offset"), &dy_anim)?;
+            }
+            ContentTransition::CollapseToPill => {
+                let op_anim = c.CreateScalarKeyFrameAnimation()?;
+                op_anim.SetDuration(ts_ms(220))?;
+                op_anim.InsertKeyFrame(0.0, 0.0)?;
+                op_anim.InsertKeyFrame(0.38, 0.0)?;
+                op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease_out)?;
+                self.content_visual.SetOpacity(1.0)?;
+                self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
+
+                let dy_anim = c.CreateVector3KeyFrameAnimation()?;
+                dy_anim.SetDuration(ts_ms(220))?;
+                dy_anim.SetDelayTime(ts_ms(60))?;
+                dy_anim.InsertKeyFrame(0.0, Vector3 { X: 0.0, Y: -5.0 * scale, Z: 0.0 })?;
+                dy_anim.InsertKeyFrameWithEasingFunction(1.0, zero, &ease_out)?;
+                self.content_visual.SetOffset(zero)?;
+                self.content_visual.StartAnimation(h!("Offset"), &dy_anim)?;
+            }
+            ContentTransition::CollapseToThin => {
+                let op_anim = c.CreateScalarKeyFrameAnimation()?;
+                op_anim.SetDuration(ts_ms(120))?;
+                op_anim.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease_out)?;
+                self.content_visual.SetOpacity(0.0)?;
+                self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
+                let _ = self.content_visual.StopAnimation(h!("Offset"));
+                self.content_visual.SetOffset(zero)?;
+            }
+            ContentTransition::WakeFromThin => {
+                let op_anim = c.CreateScalarKeyFrameAnimation()?;
+                op_anim.SetDuration(ts_ms(200))?;
+                op_anim.SetDelayTime(ts_ms(45))?;
+                op_anim.InsertKeyFrame(0.0, 0.0)?;
+                op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease_out)?;
+                self.content_visual.SetOpacity(1.0)?;
+                self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
+
+                let dy_anim = c.CreateVector3KeyFrameAnimation()?;
+                dy_anim.SetDuration(ts_ms(210))?;
+                dy_anim.SetDelayTime(ts_ms(35))?;
+                dy_anim.InsertKeyFrame(0.0, Vector3 { X: 0.0, Y: -4.0 * scale, Z: 0.0 })?;
+                dy_anim.InsertKeyFrameWithEasingFunction(1.0, zero, &ease_out)?;
+                self.content_visual.SetOffset(zero)?;
+                self.content_visual.StartAnimation(h!("Offset"), &dy_anim)?;
+            }
+            ContentTransition::PopOverlay => {
+                let op_anim = c.CreateScalarKeyFrameAnimation()?;
+                op_anim.SetDuration(ts_ms(180))?;
+                op_anim.InsertKeyFrame(0.0, 0.0)?;
+                op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease_out)?;
+                self.content_visual.SetOpacity(1.0)?;
+                self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
+
+                let dy_anim = c.CreateVector3KeyFrameAnimation()?;
+                dy_anim.SetDuration(ts_ms(200))?;
+                dy_anim.InsertKeyFrame(0.0, Vector3 { X: 0.0, Y: -5.0 * scale, Z: 0.0 })?;
+                dy_anim.InsertKeyFrameWithEasingFunction(1.0, zero, &ease_out)?;
+                self.content_visual.SetOffset(zero)?;
+                self.content_visual.StartAnimation(h!("Offset"), &dy_anim)?;
+            }
+            ContentTransition::SlideTab(dir) => {
+                let op_anim = c.CreateScalarKeyFrameAnimation()?;
+                op_anim.SetDuration(ts_ms(180))?;
+                op_anim.InsertKeyFrame(0.0, 0.0)?;
+                op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease_out)?;
+                self.content_visual.SetOpacity(1.0)?;
+                self.content_visual.StartAnimation(h!("Opacity"), &op_anim)?;
+
+                let dx_anim = c.CreateVector3KeyFrameAnimation()?;
+                dx_anim.SetDuration(ts_ms(210))?;
+                dx_anim.InsertKeyFrame(0.0, Vector3 { X: dir * 16.0 * scale, Y: 0.0, Z: 0.0 })?;
+                dx_anim.InsertKeyFrameWithEasingFunction(1.0, zero, &ease_out)?;
+                self.content_visual.SetOffset(zero)?;
+                self.content_visual.StartAnimation(h!("Offset"), &dx_anim)?;
+            }
+            ContentTransition::None => {
+                let _ = self.content_visual.StopAnimation(h!("Opacity"));
+                self.content_visual.SetOpacity(target_content_op)?;
+                let _ = self.content_visual.StopAnimation(h!("Offset"));
+                self.content_visual.SetOffset(zero)?;
+            }
         }
         Ok(())
     }
@@ -810,15 +980,37 @@ impl IslandVisual {
         profile: MotionProfile,
         animate: bool,
     ) -> Result<()> {
+        let was_visible = self.last_tab_rect.is_some();
         self.tab_pill_visual.SetIsVisible(visible)?;
         if !visible {
+            let _ = self.tab_pill_visual.StopAnimation(h!("Opacity"));
+            let _ = self.tab_pill_visual.SetOpacity(0.0);
             self.last_tab_rect = None;
             return Ok(());
         }
 
+        let c = &device.compositor;
+        if !was_visible {
+            self.tab_pill_visual.SetOpacity(1.0)?;
+            if profile != MotionProfile::Reduced {
+                if let (Ok(ease), Ok(op_anim)) = (
+                    c.CreateCubicBezierEasingFunction(
+                        Vector2 { X: 0.22, Y: 1.0 },
+                        Vector2 { X: 0.36, Y: 1.0 },
+                    ),
+                    c.CreateScalarKeyFrameAnimation(),
+                ) {
+                    let _ = op_anim.SetDuration(ts_ms(180));
+                    let _ = op_anim.SetDelayTime(ts_ms(25));
+                    let _ = op_anim.InsertKeyFrame(0.0, 0.0);
+                    let _ = op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease);
+                    let _ = self.tab_pill_visual.StartAnimation(h!("Opacity"), &op_anim);
+                }
+            }
+        }
+
         let prev_r = self.last_tab_rect.unwrap_or(to_r);
         self.last_tab_rect = Some(to_r);
-        let c = &device.compositor;
         let rad = to_r.h * 0.5 * scale;
 
         let end_off = Vector3 {
@@ -897,15 +1089,37 @@ impl IslandVisual {
         profile: MotionProfile,
         animate: bool,
     ) -> Result<()> {
+        let was_visible = self.last_sub_rect.is_some();
         self.sub_pill_visual.SetIsVisible(visible)?;
         if !visible {
+            let _ = self.sub_pill_visual.StopAnimation(h!("Opacity"));
+            let _ = self.sub_pill_visual.SetOpacity(0.0);
             self.last_sub_rect = None;
             return Ok(());
         }
 
+        let c = &device.compositor;
+        if !was_visible {
+            self.sub_pill_visual.SetOpacity(1.0)?;
+            if profile != MotionProfile::Reduced {
+                if let (Ok(ease), Ok(op_anim)) = (
+                    c.CreateCubicBezierEasingFunction(
+                        Vector2 { X: 0.22, Y: 1.0 },
+                        Vector2 { X: 0.36, Y: 1.0 },
+                    ),
+                    c.CreateScalarKeyFrameAnimation(),
+                ) {
+                    let _ = op_anim.SetDuration(ts_ms(180));
+                    let _ = op_anim.SetDelayTime(ts_ms(25));
+                    let _ = op_anim.InsertKeyFrame(0.0, 0.0);
+                    let _ = op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease);
+                    let _ = self.sub_pill_visual.StartAnimation(h!("Opacity"), &op_anim);
+                }
+            }
+        }
+
         let prev_r = self.last_sub_rect.unwrap_or(to_r);
         self.last_sub_rect = Some(to_r);
-        let c = &device.compositor;
         let rad = to_r.h * 0.5 * scale;
 
         let end_off = Vector3 {
@@ -975,13 +1189,95 @@ impl IslandVisual {
         Ok(())
     }
 
-    pub fn set_eyes_visible(&mut self, device: &RenderDevice, visible: bool) {
+    pub fn set_eyes_visible(
+        &mut self,
+        device: &RenderDevice,
+        visible: bool,
+        profile: MotionProfile,
+        delayed_enter: bool,
+    ) {
         let was = self.last_eyes_visible;
+        if visible == was {
+            return;
+        }
         self.last_eyes_visible = visible;
-        let _ = self.eyes_layer.SetIsVisible(visible);
-        if visible && !was {
+        let c = &device.compositor;
+        if visible {
+            let _ = self.eyes_layer.SetIsVisible(true);
             self.eye_hovered = false;
             self.spring_eyes_offset(device, 0.0, 0.0, MotionProfile::Reduced);
+            let _ = self.eyes_layer.StopAnimation(h!("Opacity"));
+            let _ = self.eyes_layer.StopAnimation(h!("Scale"));
+            let _ = self.eyes_layer.SetOpacity(1.0);
+            let _ = self.eyes_layer.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 });
+            if profile != MotionProfile::Reduced {
+                let delay = if delayed_enter { 70 } else { 0 };
+                if let (Ok(ease), Ok(op), Ok(sc)) = (
+                    c.CreateCubicBezierEasingFunction(
+                        Vector2 { X: 0.22, Y: 1.0 },
+                        Vector2 { X: 0.36, Y: 1.0 },
+                    ),
+                    c.CreateScalarKeyFrameAnimation(),
+                    c.CreateVector3KeyFrameAnimation(),
+                ) {
+                    let _ = op.SetDuration(ts_ms(180));
+                    let _ = op.SetDelayTime(ts_ms(delay));
+                    let _ = op.InsertKeyFrame(0.0, 0.0);
+                    let _ = op.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease);
+                    let _ = self.eyes_layer.StartAnimation(h!("Opacity"), &op);
+
+                    let _ = sc.SetDuration(ts_ms(if profile == MotionProfile::Bouncy { 240 } else { 190 }));
+                    let _ = sc.SetDelayTime(ts_ms(delay));
+                    if profile == MotionProfile::Bouncy {
+                        let _ = sc.InsertKeyFrame(0.0, Vector3 { X: 0.72, Y: 0.72, Z: 1.0 });
+                        let _ = sc.InsertKeyFrameWithEasingFunction(
+                            0.68,
+                            Vector3 { X: 1.04, Y: 1.04, Z: 1.0 },
+                            &ease,
+                        );
+                    } else {
+                        let _ = sc.InsertKeyFrame(0.0, Vector3 { X: 0.82, Y: 0.82, Z: 1.0 });
+                    }
+                    let _ = sc.InsertKeyFrameWithEasingFunction(
+                        1.0,
+                        Vector3 { X: 1.0, Y: 1.0, Z: 1.0 },
+                        &ease,
+                    );
+                    let _ = self.eyes_layer.StartAnimation(h!("Scale"), &sc);
+                }
+            }
+        } else {
+            let _ = self.eyes_layer.StopAnimation(h!("Opacity"));
+            let _ = self.eyes_layer.StopAnimation(h!("Scale"));
+            if profile == MotionProfile::Reduced {
+                let _ = self.eyes_layer.SetOpacity(0.0);
+                let _ = self.eyes_layer.SetIsVisible(false);
+            } else {
+                let _ = self.eyes_layer.SetOpacity(0.0);
+                let _ = self.eyes_layer.SetScale(Vector3 { X: 0.78, Y: 0.78, Z: 1.0 });
+                if let (Ok(ease), Ok(op), Ok(sc)) = (
+                    c.CreateCubicBezierEasingFunction(
+                        Vector2 { X: 0.22, Y: 1.0 },
+                        Vector2 { X: 0.36, Y: 1.0 },
+                    ),
+                    c.CreateScalarKeyFrameAnimation(),
+                    c.CreateVector3KeyFrameAnimation(),
+                ) {
+                    let _ = op.SetDuration(ts_ms(100));
+                    let _ = op.InsertKeyFrame(0.0, 1.0);
+                    let _ = op.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease);
+                    let _ = self.eyes_layer.StartAnimation(h!("Opacity"), &op);
+
+                    let _ = sc.SetDuration(ts_ms(100));
+                    let _ = sc.InsertKeyFrame(0.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 });
+                    let _ = sc.InsertKeyFrameWithEasingFunction(
+                        1.0,
+                        Vector3 { X: 0.78, Y: 0.78, Z: 1.0 },
+                        &ease,
+                    );
+                    let _ = self.eyes_layer.StartAnimation(h!("Scale"), &sc);
+                }
+            }
         }
     }
 
@@ -1034,11 +1330,22 @@ impl IslandVisual {
         if hovered != self.eye_hovered {
             self.eye_hovered = hovered;
             let s = if hovered { 1.10 } else { 1.0 };
-            if let Ok(sc) = device.compositor.CreateVector3KeyFrameAnimation() {
-                let _ = sc.SetDuration(ts_ms(160));
-                let _ = sc.InsertKeyFrame(1.0, Vector3 { X: s, Y: s, Z: 1.0 });
-                let _ = self.left_eye.StartAnimation(h!("Scale"), &sc);
-                let _ = self.right_eye.StartAnimation(h!("Scale"), &sc);
+            let target = Vector3 { X: s, Y: s, Z: 1.0 };
+            let _ = self.left_eye.SetScale(target);
+            let _ = self.right_eye.SetScale(target);
+            if profile != MotionProfile::Reduced {
+                if let (Ok(ease), Ok(sc)) = (
+                    device.compositor.CreateCubicBezierEasingFunction(
+                        Vector2 { X: 0.22, Y: 1.0 },
+                        Vector2 { X: 0.36, Y: 1.0 },
+                    ),
+                    device.compositor.CreateVector3KeyFrameAnimation(),
+                ) {
+                    let _ = sc.SetDuration(ts_ms(160));
+                    let _ = sc.InsertKeyFrameWithEasingFunction(1.0, target, &ease);
+                    let _ = self.left_eye.StartAnimation(h!("Scale"), &sc);
+                    let _ = self.right_eye.StartAnimation(h!("Scale"), &sc);
+                }
             }
         }
     }

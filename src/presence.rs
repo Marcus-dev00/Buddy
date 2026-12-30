@@ -97,7 +97,7 @@ pub fn target_shape(
 ) -> IslandShape {
     let (w, h, r, ear) = match mode {
         IslandMode::Hidden => (160.0, 2.0, 2.0, 0.0),
-        IslandMode::Slim => (144.0, 6.0, 3.0, 4.0),
+        IslandMode::Slim => (144.0, 6.0, 3.0, 2.0),
         IslandMode::Osd => (348.0, 52.0, 22.0, 9.0),
         IslandMode::TimerBar => (384.0, 96.0, 24.0, 10.0),
         IslandMode::Collapsed => {

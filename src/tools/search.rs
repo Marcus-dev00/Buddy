@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use windows::Foundation::TimeSpan;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionBitmapInterpolationMode, CompositionBrush, CompositionColorBrush,
@@ -29,10 +30,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows_core::{w, Interface, PCWSTR};
-use windows_numerics::Vector2;
+use windows_core::{h, w, Interface, PCWSTR};
+use windows_numerics::{Vector2, Vector3};
 
-use crate::config::{Config, Rgba, Theme};
+use crate::config::{Config, MotionProfile, Rgba, Theme};
 use crate::events::{AppEvent, EventBus};
 use crate::i18n;
 use crate::memory::db::{MemoryDb, MemoryFilter};
@@ -367,6 +368,11 @@ impl QuickSearchWindow {
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
         let root = c.CreateContainerVisual()?;
         root.SetSize(Vector2 { X: surf_w, Y: surf_h })?;
+        root.SetCenterPoint(Vector3 {
+            X: surf_w * 0.5,
+            Y: surf_h * 0.35,
+            Z: 0.0,
+        })?;
         target.SetRoot(&root)?;
 
         let clip_geom: CompositionRoundedRectangleGeometry = c.CreateRoundedRectangleGeometry()?;
@@ -431,6 +437,59 @@ impl QuickSearchWindow {
         });
         ctx.refresh_results();
         ctx.redraw();
+
+        if ctx.cfg.motion != MotionProfile::Reduced {
+            let ms = |m: i64| TimeSpan { Duration: m * 10_000 };
+            let _ = root.SetOpacity(1.0);
+            let _ = root.SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 });
+            let _ = root.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 });
+            if let Ok(ease) = c.CreateCubicBezierEasingFunction(
+                Vector2 { X: 0.16, Y: 1.0 },
+                Vector2 { X: 0.30, Y: 1.0 },
+            ) {
+                if let Ok(op) = c.CreateScalarKeyFrameAnimation() {
+                    let _ = op.SetDuration(ms(170));
+                    let _ = op.InsertKeyFrame(0.0, 0.0);
+                    let _ = op.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease);
+                    let _ = root.StartAnimation(h!("Opacity"), &op);
+                }
+                if let Ok(off) = c.CreateVector3KeyFrameAnimation() {
+                    let _ = off.SetDuration(ms(220));
+                    let _ = off.InsertKeyFrame(
+                        0.0,
+                        Vector3 {
+                            X: 0.0,
+                            Y: -10.0 * actual_scale,
+                            Z: 0.0,
+                        },
+                    );
+                    let _ = off.InsertKeyFrameWithEasingFunction(
+                        1.0,
+                        Vector3 { X: 0.0, Y: 0.0, Z: 0.0 },
+                        &ease,
+                    );
+                    let _ = root.StartAnimation(h!("Offset"), &off);
+                }
+                if let Ok(sc) = c.CreateVector3KeyFrameAnimation() {
+                    let is_bouncy = ctx.cfg.motion == MotionProfile::Bouncy;
+                    let _ = sc.SetDuration(ms(if is_bouncy { 250 } else { 200 }));
+                    let _ = sc.InsertKeyFrame(0.0, Vector3 { X: 0.94, Y: 0.94, Z: 1.0 });
+                    if is_bouncy {
+                        let _ = sc.InsertKeyFrameWithEasingFunction(
+                            0.68,
+                            Vector3 { X: 1.012, Y: 1.012, Z: 1.0 },
+                            &ease,
+                        );
+                    }
+                    let _ = sc.InsertKeyFrameWithEasingFunction(
+                        1.0,
+                        Vector3 { X: 1.0, Y: 1.0, Z: 1.0 },
+                        &ease,
+                    );
+                    let _ = root.StartAnimation(h!("Scale"), &sc);
+                }
+            }
+        }
 
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *ctx as *mut SearchCtx as isize);

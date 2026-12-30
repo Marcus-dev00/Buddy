@@ -518,6 +518,7 @@ pub struct IslandRenderData<'a> {
     pub ai_streaming: bool,
     pub ai_attachment_label: Option<&'a str>,
     pub pilot_status: &'a PilotStatus,
+    pub ollama_models: &'a [String],
     pub vitals: &'a SystemVitals,
     pub weather: Option<&'a WeatherSnapshot>,
     pub weather_loading: bool,
@@ -1864,6 +1865,7 @@ fn draw_expanded(
             theme,
             &mut ui.settings,
             ui.caret_visible,
+            data.ollama_models,
         );
         ui.settings.scroll.view_h = (content.h - 38.0).max(40.0);
         ui.settings.scroll.content_h = total_h;
@@ -1940,6 +1942,7 @@ fn draw_expanded(
                     &ui.ai_slash_candidates,
                     ui.ai_slash_selected,
                     ui.ai_slash_spring.pos,
+                    data.ollama_models,
                 );
                 ui.ai_scroll.content_h = total_h;
                 ui.ai_scroll.clamp_bounds();

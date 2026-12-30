@@ -1,8 +1,8 @@
 //! AI Assistant + App Pilot tab (`532×388`): Apple minimalist borderless bubbles,
 //! ghost Fluent toolbar, restrained App Pilot banners, and floating pill composer.
 
-use crate::ai::{parse_markdown, ChatMessage, MdBlock};
-use crate::config::{Config, Rgba, Theme};
+use crate::ai::{parse_markdown, ChatMessage, MdBlock, AI_PRESETS};
+use crate::config::{Config, Lang, Rgba, Theme};
 use crate::i18n;
 use crate::pilot::PilotStatus;
 use crate::presence::RectF;
@@ -74,6 +74,7 @@ pub fn draw_ai_panel(
     slash_candidates: &[SlashCandidate],
     slash_selected: usize,
     slash_t: f32,
+    ollama_models: &[String],
 ) -> f32 {
     let s = i18n::strings(cfg.language);
     let white = Rgba::rgba8(245, 245, 247, 0.96);
@@ -402,7 +403,177 @@ pub fn draw_ai_panel(
     let feed_r = RectF::new(area.x, feed_top, area.w, feed_h);
 
     let mut total_h = 0.0f32;
-    if messages.is_empty() {
+    if messages.is_empty() && !cfg.ai.is_ready() {
+        let is_zh = cfg.language == Lang::Zh;
+        let block_h = 200.0;
+        let mut oy = feed_r.y + ((feed_r.h - block_h) * 0.5).max(4.0);
+
+        p.text(
+            RectF::new(feed_r.x, oy, feed_r.w, 22.0),
+            s.ai_onboard_title,
+            14.0,
+            650,
+            white,
+            TextAlign::Center,
+        );
+        oy += 22.0;
+        p.text(
+            RectF::new(feed_r.x + 12.0, oy, feed_r.w - 24.0, 18.0),
+            s.ai_onboard_sub,
+            10.5,
+            450,
+            theme.text_muted,
+            TextAlign::Center,
+        );
+        oy += 28.0;
+
+        // 2×2 grid of curated free providers
+        let gap_x = 10.0;
+        let gap_y = 8.0;
+        let cw = (feed_r.w - gap_x) * 0.5;
+        let ch = 48.0;
+        for (idx, preset) in AI_PRESETS.iter().take(4).enumerate() {
+            let col = (idx % 2) as f32;
+            let row = (idx / 2) as f32;
+            let cr = RectF::new(
+                feed_r.x + col * (cw + gap_x),
+                oy + row * (ch + gap_y),
+                cw,
+                ch,
+            );
+            let act = Action::AiQuickPickPreset(preset.id);
+            let hov = p.is_hovered(act);
+            p.fill_round_rect(
+                cr,
+                12.0,
+                if hov {
+                    Rgba::rgba8(56, 189, 248, 0.14)
+                } else {
+                    Rgba::rgba8(255, 255, 255, 0.05)
+                },
+            );
+            p.stroke_round_rect(
+                cr,
+                12.0,
+                1.0,
+                if hov {
+                    Rgba::rgba8(56, 189, 248, 0.48)
+                } else {
+                    theme.border
+                },
+            );
+
+            let label = if is_zh { preset.label_zh } else { preset.label_en };
+            let badge = if is_zh { preset.badge_zh } else { preset.badge_en };
+            let badge_w = (p.measure_text_width(badge, 9.5, 600) + 12.0).max(36.0);
+            let badge_r = RectF::new(cr.x + cr.w - 10.0 - badge_w, cr.y + 8.0, badge_w, 16.0);
+            p.fill_round_rect(badge_r, 8.0, Rgba::rgba8(56, 189, 248, 0.16));
+            p.text(
+                badge_r,
+                badge,
+                9.5,
+                600,
+                Rgba::rgba8(125, 211, 252, 0.96),
+                TextAlign::Center,
+            );
+
+            p.text(
+                RectF::new(cr.x + 12.0, cr.y + 6.0, cr.w - badge_w - 28.0, 20.0),
+                label,
+                12.0,
+                600,
+                white,
+                TextAlign::Left,
+            );
+            p.text(
+                RectF::new(cr.x + 12.0, cr.y + 26.0, cr.w - 24.0, 16.0),
+                preset.model,
+                10.0,
+                450,
+                theme.text_muted,
+                TextAlign::Left,
+            );
+            p.hit(cr, act);
+        }
+        oy += ch * 2.0 + gap_y + 12.0;
+
+        // Bottom row: Local Ollama (highlighted emerald if detected!) + More/Custom
+        let more_w = (p.measure_text_width(s.ai_onboard_more, 11.0, 500) + 26.0).max(112.0);
+        let more_r = RectF::new(feed_r.x + feed_r.w - more_w, oy, more_w, 28.0);
+        let left_w = (feed_r.w - more_w - 10.0).max(160.0);
+        let left_r = RectF::new(feed_r.x, oy, left_w, 28.0);
+
+        if let Some(first_model) = ollama_models.first() {
+            let act = Action::AiQuickConnectOllama;
+            let hov = p.is_hovered(act);
+            p.fill_round_rect(
+                left_r,
+                14.0,
+                if hov {
+                    Rgba::rgba8(52, 211, 153, 0.28)
+                } else {
+                    Rgba::rgba8(52, 211, 153, 0.16)
+                },
+            );
+            p.stroke_round_rect(left_r, 14.0, 1.0, Rgba::rgba8(52, 211, 153, 0.45));
+            let short_model: String = first_model.chars().take(18).collect();
+            let txt = format!(
+                "{} ({short_model}) · {}",
+                s.ai_onboard_ollama_found, s.ai_onboard_ollama_use
+            );
+            p.text(
+                RectF::new(left_r.x + 12.0, left_r.y, left_r.w - 24.0, left_r.h),
+                &txt,
+                11.0,
+                550,
+                Rgba::rgba8(167, 243, 208, 0.98),
+                TextAlign::Center,
+            );
+            p.hit(left_r, act);
+        } else {
+            let act = Action::AiQuickPickPreset(5);
+            let hov = p.is_hovered(act);
+            p.fill_round_rect(
+                left_r,
+                14.0,
+                if hov {
+                    Rgba::rgba8(255, 255, 255, 0.12)
+                } else {
+                    theme.surface_elevated
+                },
+            );
+            p.stroke_round_rect(left_r, 14.0, 1.0, theme.border);
+            p.text(
+                RectF::new(left_r.x + 12.0, left_r.y, left_r.w - 24.0, left_r.h),
+                s.ai_onboard_ollama_local,
+                11.0,
+                500,
+                theme.text_secondary,
+                TextAlign::Center,
+            );
+            p.hit(left_r, act);
+        }
+
+        let more_hov = p.is_hovered(Action::AiOpenConfig);
+        p.fill_round_rect(
+            more_r,
+            14.0,
+            if more_hov {
+                Rgba::rgba8(255, 255, 255, 0.14)
+            } else {
+                theme.surface_elevated
+            },
+        );
+        p.text(
+            more_r,
+            s.ai_onboard_more,
+            11.0,
+            500,
+            theme.text_secondary,
+            TextAlign::Center,
+        );
+        p.hit(more_r, Action::AiOpenConfig);
+    } else if messages.is_empty() {
         let cx = feed_r.x + feed_r.w * 0.5;
         let cy = feed_r.y + feed_r.h * 0.36;
         p.fill_ellipse(cx, cy, 20.0, 20.0, theme.surface_elevated);
@@ -413,14 +584,9 @@ pub fn draw_ai_panel(
             15.0,
             white,
         );
-        let hint = if !cfg.ai.is_ready() {
-            s.ai_config_needed
-        } else {
-            s.ai_empty_hint
-        };
         p.text_wrap(
             RectF::new(feed_r.x + 36.0, cy + 26.0, feed_r.w - 72.0, 48.0),
-            hint,
+            s.ai_empty_hint,
             11.5,
             450,
             theme.text_muted,

@@ -1,12 +1,12 @@
 # Buddy v2
 
 [![Official Website](https://img.shields.io/badge/Website-buddy--companion.workers.dev-38bdf8?style=flat-square)](https://buddy-companion.expense-app.workers.dev)
-[![Release](https://img.shields.io/badge/Release-v2.0.1-ffffff?style=flat-square)](https://github.com/Marcus-dev00/Buddy/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v2.0.2-ffffff?style=flat-square)](https://github.com/Marcus-dev00/Buddy/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-11%20%26%2010-0078d4?style=flat-square)](#build--package)
 [![Rust](https://img.shields.io/badge/100%25%20Pure%20Rust-Zero%20WebView2-dea584?style=flat-square)](#highlights)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-**English** | [简体中文](README.zh-CN.md) · [Official Website](https://buddy-companion.expense-app.workers.dev) · [Download v2.0.1](https://github.com/Marcus-dev00/Buddy/releases/latest) · [Changelog](CHANGELOG.md)
+**English** | [简体中文](README.zh-CN.md) · [Official Website](https://buddy-companion.expense-app.workers.dev) · [Download v2.0.2](https://github.com/Marcus-dev00/Buddy/releases/latest) · [Changelog](CHANGELOG.md)
 
 A lightweight, **100% pure-Rust native Dynamic Island for Windows 11 & 10** — built directly on `Direct2D`, `DirectWrite`, `Windows.UI.Composition`, and Win32/WinRT APIs (zero WebView2, zero Electron, zero Node/JS runtime).
 
@@ -26,14 +26,14 @@ A lightweight, **100% pure-Rust native Dynamic Island for Windows 11 & 10** — 
 ## 4 Streamlined Core Tabs + Embedded Settings
 
 1. **Home (`主页`)**: Compact SMTC Music Strip (album art, multi-player switcher, real-time seek bar, `AA` lyrics toggle, live equalizer) paired with low-latency Master Volume & DDC/CI Display Brightness capsule sliders and 6 quick tiles (`Wi-Fi`, `Bluetooth`, `Night Light`, `Do Not Disturb`, `Keep Awake`, `Region Snip`).
-2. **AI + App Pilot**: Multi-protocol SSE streaming (**OpenAI-compatible / Anthropic Claude / Google Gemini / Ollama**), streaming-safe **Markdown rendering** (headings, bold/italic, inline code pills, dark monospace fenced code cards with per-block Copy button), **hot-reloaded `.md` prompt system** (`%LOCALAPPDATA%\Buddy\prompts\` with `SOUL.md`, `USER.md`, `AGENTS.md`, `MEMORY.md`, and `skills/*.md`), floating **`/` Slash Skill Autocomplete**, single-session local history persistence (`chat_history.json`), DuckDuckGo lightweight web search, one-click context attach (Clipboard / Latest Screenshot / Shelf file), and **App Pilot** (1-time approved short UIA/vision takeover with instant `Esc`/mouse-move E-Stop).
+2. **AI + App Pilot**: Multi-protocol SSE streaming (**OpenAI-compatible / Anthropic Claude / Google Gemini / Ollama**), **6 one-click presets** (free Zhipu GLM-4-Flash, SiliconFlow, Gemini 2.5 Flash, OpenRouter `openrouter/free`, DeepSeek, Local Ollama with auto-detect & 1-click connect) plus direct **Get Free Key ↗** links for 30-second setup, streaming-safe **Markdown rendering**, **hot-reloaded `.md` prompt system** (`SOUL.md`, `USER.md`, `AGENTS.md`, `MEMORY.md`, `skills/*.md`), floating **`/` Slash Skill Autocomplete**, local history persistence (`chat_history.json`), DuckDuckGo web search, one-click context attach, and **App Pilot** with instant `Esc`/mouse-move E-Stop.
 3. **Memory (`记忆`)**: 7-day SQLite FTS5 clipboard & screenshot vault with animated `All / Text / Image / Starred` filters, CJK substring search fallback, offline `Windows.Media.Ocr`, Pin-to-Screen, password-manager exclusion, starring, and automatic 7-day cleanup.
 4. **Shelf (`暂存`)**: Zero-copy path-only file staging shelf supporting OLE drag-and-drop in **Copy** or **Move** mode, Drag All, and Send-to-AI.
 - **Embedded Settings & Self-Updater**: Inline `General` & `AI Model` tabs directly inside the island (no separate window, animated variable-width sliding pill), featuring a **Version & Updates** card with current version badge, **Check Updates**, live download progress bar, and one-click install (portable builds open the Releases page).
 
 ## Seamless Upgrade from Buddy v0.x
 
-Existing Tauri v0.x installations automatically detect **Buddy v2.x** via the signed `latest.json` manifest and upgrade cleanly using the per-user NSIS installer (`Buddy_2.0.1_x64-setup.exe`), preserving all local data in `%LOCALAPPDATA%\Buddy`. Portable ZIP builds (`Buddy-v2.0.1-win64-portable.zip`) remain available on every release.
+Existing Tauri v0.x installations automatically detect **Buddy v2.x** via the signed `latest.json` manifest and upgrade cleanly using the per-user NSIS installer (`Buddy_2.0.2_x64-setup.exe`), preserving all local data in `%LOCALAPPDATA%\Buddy`. Portable ZIP builds (`Buddy-v2.0.2-win64-portable.zip`) remain available on every release.
 
 ## 4 Desktop Capabilities
 
@@ -53,7 +53,7 @@ Existing Tauri v0.x installations automatically detect **Buddy v2.x** via the si
 | `Space` (in File Explorer) | QuickLook Preview |
 | `Esc` / Move Mouse (during App Pilot takeover) | Instant E-Stop |
 
-## Measured Footprint (v2.0.1 Release)
+## Measured Footprint (v2.0.2 Release)
 
 Measured on Windows 11 Build 26300 (`x64` release build, `opt-level = "z"`, LTO, stripped):
 
