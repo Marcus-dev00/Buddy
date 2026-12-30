@@ -18,13 +18,15 @@ use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionBitmapInterpolationMode, CompositionBrush, CompositionColorBrush,
-    CompositionDrawingSurface, CompositionGeometricClip, CompositionPath,
-    CompositionPathGeometry, CompositionRoundedRectangleGeometry, CompositionStretch,
+    CompositionColorGradientStop, CompositionDrawingSurface, CompositionGeometricClip,
+    CompositionGradientExtendMode, CompositionLinearGradientBrush, CompositionMappingMode,
+    CompositionPath, CompositionPathGeometry, CompositionRoundedRectangleGeometry,
+    CompositionSpriteShape, CompositionStretch, CompositionStrokeCap, CompositionStrokeLineJoin,
     CompositionSurfaceBrush, ContainerVisual, ShapeVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{ID2D1Factory, ID2D1Factory1, ID2D1Geometry};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
@@ -47,6 +49,10 @@ const EYE_BASE_H_DIP: f32 = 25.6;
 const EYE_GAP_DIP: f32 = 26.0;
 const EYE_NOTCH_H_DIP: f32 = 48.0;
 const BEZIER_K: f32 = 0.552_284_8;
+const EAR_H_HANDLE: f32 = 0.48;
+const EAR_V_HANDLE: f32 = 0.46;
+const EAR_Y_RATIO: f32 = 1.28;
+const BORDER_FADE_END_DIP: f32 = 22.0;
 
 fn uses_glass_surface(mode: IslandMode) -> bool {
     matches!(
@@ -79,87 +85,163 @@ impl IGeometrySource2DInterop_Impl for D2DPathSource_Impl {
     }
 }
 
-/// Builds a flush-top macOS notch silhouette with outward concave top ears
-/// and large rounded bottom corners. Always emits identical 7-segment topology
-/// so `PathKeyFrameAnimation` interpolates seamlessly at 180Hz.
-fn build_notch_path(factory: &ID2D1Factory1, shape: IslandShape, scale: f32) -> Result<CompositionPath> {
+#[derive(Clone, Copy, Debug)]
+struct NotchGeometryMetrics {
+    x0: f32,
+    x_left: f32,
+    x_right: f32,
+    x1: f32,
+    y1: f32,
+    r: f32,
+    e: f32,
+    ey: f32,
+}
+
+fn compute_notch_metrics(shape: IslandShape, scale: f32) -> NotchGeometryMetrics {
     let x_left = shape.rect.x * scale;
     let x_right = (shape.rect.x + shape.rect.w) * scale;
     let y1 = (shape.rect.h * scale).max(1.0);
     let r = (shape.radius * scale).clamp(0.5, (y1 * 0.5).min(shape.rect.w * scale * 0.48));
-    let e = (shape.ear_radius * scale).clamp(0.0, (y1 - r).max(0.0).min(y1 * 0.48).max(shape.ear_radius * scale * 0.0 + (y1 * 0.45).min(shape.ear_radius * scale)));
-    let x0 = x_left - e;
-    let x1 = x_right + e;
+    let avail_y = (y1 - r).max(0.0);
+    let e = (shape.ear_radius * scale).clamp(0.0, (y1 * 0.36).min(avail_y));
+    let ey = (e * EAR_Y_RATIO).min(avail_y);
+    NotchGeometryMetrics {
+        x0: x_left - e,
+        x_left,
+        x_right,
+        x1: x_right + e,
+        y1,
+        r,
+        e,
+        ey,
+    }
+}
+
+/// Builds a flush-top macOS notch silhouette with smooth outward concave top ears
+/// and large rounded bottom corners. Always emits identical 7-segment topology
+/// so `PathKeyFrameAnimation` interpolates seamlessly at 180Hz.
+fn build_notch_path_inner(
+    factory: &ID2D1Factory1,
+    shape: IslandShape,
+    scale: f32,
+    closed: bool,
+) -> Result<CompositionPath> {
+    let m = compute_notch_metrics(shape, scale);
     let k = BEZIER_K;
 
     let path = unsafe { factory.CreatePathGeometry()? };
     let sink = unsafe { path.Open()? };
     unsafe {
-        sink.BeginFigure(Vector2 { X: x0, Y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
-        // Top-left concave outward ear
+        sink.BeginFigure(Vector2 { X: m.x0, Y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
+        // Top-left concave outward ear (soft glide from top screen edge into vertical wall)
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: Vector2 { X: x0 + e * k, Y: 0.0 },
-            point2: Vector2 { X: x_left, Y: e * (1.0 - k) },
-            point3: Vector2 { X: x_left, Y: e },
+            point1: Vector2 {
+                X: m.x0 + m.e * EAR_H_HANDLE,
+                Y: 0.0,
+            },
+            point2: Vector2 {
+                X: m.x_left,
+                Y: m.ey * EAR_V_HANDLE,
+            },
+            point3: Vector2 {
+                X: m.x_left,
+                Y: m.ey,
+            },
         });
         // Left vertical edge
         sink.AddLine(Vector2 {
-            X: x_left,
-            Y: (y1 - r).max(e),
+            X: m.x_left,
+            Y: m.y1 - m.r,
         });
         // Bottom-left convex corner
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
             point1: Vector2 {
-                X: x_left,
-                Y: y1 - r * (1.0 - k),
+                X: m.x_left,
+                Y: m.y1 - m.r * (1.0 - k),
             },
             point2: Vector2 {
-                X: x_left + r * (1.0 - k),
-                Y: y1,
+                X: m.x_left + m.r * (1.0 - k),
+                Y: m.y1,
             },
             point3: Vector2 {
-                X: x_left + r,
-                Y: y1,
+                X: m.x_left + m.r,
+                Y: m.y1,
             },
         });
         // Bottom edge
         sink.AddLine(Vector2 {
-            X: x_right - r,
-            Y: y1,
+            X: m.x_right - m.r,
+            Y: m.y1,
         });
         // Bottom-right convex corner
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
             point1: Vector2 {
-                X: x_right - r * (1.0 - k),
-                Y: y1,
+                X: m.x_right - m.r * (1.0 - k),
+                Y: m.y1,
             },
             point2: Vector2 {
-                X: x_right,
-                Y: y1 - r * (1.0 - k),
+                X: m.x_right,
+                Y: m.y1 - m.r * (1.0 - k),
             },
             point3: Vector2 {
-                X: x_right,
-                Y: y1 - r,
+                X: m.x_right,
+                Y: m.y1 - m.r,
             },
         });
         // Right vertical edge
         sink.AddLine(Vector2 {
-            X: x_right,
-            Y: e,
+            X: m.x_right,
+            Y: m.ey,
         });
         // Top-right concave outward ear
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: Vector2 { X: x_right, Y: e * (1.0 - k) },
-            point2: Vector2 { X: x1 - e * k, Y: 0.0 },
-            point3: Vector2 { X: x1, Y: 0.0 },
+            point1: Vector2 {
+                X: m.x_right,
+                Y: m.ey * EAR_V_HANDLE,
+            },
+            point2: Vector2 {
+                X: m.x1 - m.e * EAR_H_HANDLE,
+                Y: 0.0,
+            },
+            point3: Vector2 { X: m.x1, Y: 0.0 },
         });
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.EndFigure(if closed {
+            D2D1_FIGURE_END_CLOSED
+        } else {
+            D2D1_FIGURE_END_OPEN
+        });
         sink.Close()?;
     }
 
     let geom: ID2D1Geometry = path.cast()?;
     let source: IGeometrySource2D = D2DPathSource(geom).into();
     CompositionPath::Create(&source)
+}
+
+fn build_notch_path(factory: &ID2D1Factory1, shape: IslandShape, scale: f32) -> Result<CompositionPath> {
+    build_notch_path_inner(factory, shape, scale, true)
+}
+
+fn build_notch_border_path(
+    factory: &ID2D1Factory1,
+    shape: IslandShape,
+    scale: f32,
+) -> Result<CompositionPath> {
+    build_notch_path_inner(factory, shape, scale, false)
+}
+
+fn update_border_stops(
+    top: &CompositionColorGradientStop,
+    ear: &CompositionColorGradientStop,
+    mid: &CompositionColorGradientStop,
+    bot: &CompositionColorGradientStop,
+    col: crate::config::Rgba,
+) -> Result<()> {
+    top.SetColor(to_winrt_color(col.with_alpha(0.0)))?;
+    ear.SetColor(to_winrt_color(col.with_alpha(col.a * 0.06)))?;
+    mid.SetColor(to_winrt_color(col.with_alpha(col.a * 0.55)))?;
+    bot.SetColor(to_winrt_color(col))?;
+    Ok(())
 }
 
 /// Generates a pure soft-white subpixel-antialiased SDF capsule eye sprite (zero neon aura!).
@@ -205,7 +287,13 @@ pub struct IslandVisual {
     backdrop: SpriteVisual,
     tint_brush: CompositionColorBrush,
     border_visual: ShapeVisual,
-    border_brush: CompositionColorBrush,
+    border_geom: CompositionPathGeometry,
+    border_shape: CompositionSpriteShape,
+    border_brush: CompositionLinearGradientBrush,
+    border_stop_top: CompositionColorGradientStop,
+    border_stop_ear: CompositionColorGradientStop,
+    border_stop_mid: CompositionColorGradientStop,
+    border_stop_bot: CompositionColorGradientStop,
     tab_pill_visual: SpriteVisual,
     tab_pill_geom: CompositionRoundedRectangleGeometry,
     tab_pill_brush: CompositionColorBrush,
@@ -353,10 +441,43 @@ impl IslandVisual {
         eye_kids.InsertAtTop(&left_eye)?;
         eye_kids.InsertAtTop(&right_eye)?;
 
-        // Whisper-thin inner rim sharing `clip_geom` (visible on Collapsed, Osd, and Expanded)
-        let border_brush = c.CreateColorBrushWithColor(to_winrt_color(theme.border))?;
-        let border_shape = c.CreateSpriteShapeWithGeometry(&clip_geom)?;
+        // Whisper-thin open inner rim (dissolves smoothly to alpha 0 at top ear tips!)
+        let init_border_path = build_notch_border_path(device.d2d_factory(), initial_shape, scale)?;
+        let border_geom = c.CreatePathGeometryWithPath(&init_border_path)?;
+        let border_brush = c.CreateLinearGradientBrush()?;
+        border_brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+        border_brush.SetExtendMode(CompositionGradientExtendMode::Clamp)?;
+        border_brush.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+        border_brush.SetEndPoint(Vector2 {
+            X: 0.0,
+            Y: BORDER_FADE_END_DIP * scale,
+        })?;
+        let border_stop_top = c.CreateColorGradientStopWithOffsetAndColor(
+            0.0,
+            to_winrt_color(theme.border_bottom.with_alpha(0.0)),
+        )?;
+        let border_stop_ear = c.CreateColorGradientStopWithOffsetAndColor(
+            0.18,
+            to_winrt_color(theme.border_bottom.with_alpha(theme.border_bottom.a * 0.06)),
+        )?;
+        let border_stop_mid = c.CreateColorGradientStopWithOffsetAndColor(
+            0.55,
+            to_winrt_color(theme.border_bottom.with_alpha(theme.border_bottom.a * 0.55)),
+        )?;
+        let border_stop_bot = c.CreateColorGradientStopWithOffsetAndColor(
+            1.0,
+            to_winrt_color(theme.border_bottom),
+        )?;
+        let stops = border_brush.ColorStops()?;
+        stops.Append(&border_stop_top)?;
+        stops.Append(&border_stop_ear)?;
+        stops.Append(&border_stop_mid)?;
+        stops.Append(&border_stop_bot)?;
+        let border_shape = c.CreateSpriteShapeWithGeometry(&border_geom)?;
         border_shape.SetStrokeThickness((1.6 * scale).max(1.2))?;
+        border_shape.SetStrokeStartCap(CompositionStrokeCap::Flat)?;
+        border_shape.SetStrokeEndCap(CompositionStrokeCap::Flat)?;
+        border_shape.SetStrokeLineJoin(CompositionStrokeLineJoin::Round)?;
         border_shape.SetStrokeBrush(&border_brush)?;
         let border_visual = c.CreateShapeVisual()?;
         border_visual.SetSize(root_sz)?;
@@ -382,7 +503,13 @@ impl IslandVisual {
             backdrop,
             tint_brush,
             border_visual,
+            border_geom,
+            border_shape,
             border_brush,
+            border_stop_top,
+            border_stop_ear,
+            border_stop_mid,
+            border_stop_bot,
             tab_pill_visual,
             tab_pill_geom,
             tab_pill_brush,
@@ -422,6 +549,12 @@ impl IslandVisual {
         self._root.SetSize(sz)?;
         self.shell.SetSize(sz)?;
         self.border_visual.SetSize(sz)?;
+        self.border_brush.SetEndPoint(Vector2 {
+            X: 0.0,
+            Y: BORDER_FADE_END_DIP * scale,
+        })?;
+        self.border_shape
+            .SetStrokeThickness((1.6 * scale).max(1.2))?;
         self.surface = device.create_surface(w_px, h_px)?;
         self.content_brush.SetSurface(&self.surface)?;
         self.content_visual.SetSize(sz)?;
@@ -489,8 +622,13 @@ impl IslandVisual {
         let _ = self.border_visual.StopAnimation(h!("Opacity"));
         self.border_visual
             .SetOpacity(if has_glass { 1.0 } else { 0.0 })?;
-        self.border_brush
-            .SetColor(to_winrt_color(theme.border_bottom))?;
+        update_border_stops(
+            &self.border_stop_top,
+            &self.border_stop_ear,
+            &self.border_stop_mid,
+            &self.border_stop_bot,
+            theme.border_bottom,
+        )?;
         self.tab_pill_brush
             .SetColor(to_winrt_color(theme.pill_active))?;
         self.sub_pill_brush
@@ -507,8 +645,11 @@ impl IslandVisual {
         self.current_shape = shape;
         self.current_scale = scale;
         let path = build_notch_path(device.d2d_factory(), shape, scale)?;
+        let border_path = build_notch_border_path(device.d2d_factory(), shape, scale)?;
         let _ = self.clip_geom.StopAnimation(h!("Path"));
         self.clip_geom.SetPath(&path)?;
+        let _ = self.border_geom.StopAnimation(h!("Path"));
+        self.border_geom.SetPath(&border_path)?;
         Ok(())
     }
 
@@ -564,16 +705,23 @@ impl IslandVisual {
         let c = &device.compositor;
         let lin = c.CreateLinearEasingFunction()?;
         let path_anim = c.CreatePathKeyFrameAnimation()?;
+        let border_path_anim = c.CreatePathKeyFrameAnimation()?;
         path_anim.SetDuration(ts_ms(dur_ms))?;
+        border_path_anim.SetDuration(ts_ms(dur_ms))?;
 
         for s in &samples {
             let p = build_notch_path(device.d2d_factory(), s.shape, scale)?;
+            let bp = build_notch_border_path(device.d2d_factory(), s.shape, scale)?;
             path_anim.InsertKeyFrameWithEasingFunction(s.t, &p, &lin)?;
+            border_path_anim.InsertKeyFrameWithEasingFunction(s.t, &bp, &lin)?;
         }
 
         let end_path = build_notch_path(device.d2d_factory(), to, scale)?;
+        let end_border_path = build_notch_border_path(device.d2d_factory(), to, scale)?;
         self.clip_geom.SetPath(&end_path)?;
+        self.border_geom.SetPath(&end_border_path)?;
         self.clip_geom.StartAnimation(h!("Path"), &path_anim)?;
+        self.border_geom.StartAnimation(h!("Path"), &border_path_anim)?;
 
         // Smooth GPU material transitions (slim bar <-> frosted glass)
         let mat_ms = if mode == IslandMode::Expanded { 240 } else { 180 };
@@ -964,6 +1112,10 @@ impl IslandVisual {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{IdleFace, PillWidget};
+    use crate::panels::SettingsTab;
+    use crate::presence::target_shape;
+    use crate::ui::PanelId;
 
     #[test]
     fn uses_glass_surface_covers_collapsed_osd_and_expanded() {
@@ -972,5 +1124,29 @@ mod tests {
         assert!(uses_glass_surface(IslandMode::Expanded));
         assert!(!uses_glass_surface(IslandMode::Slim));
         assert!(!uses_glass_surface(IslandMode::Hidden));
+    }
+
+    #[test]
+    fn notch_geometry_metrics_never_invert_across_all_modes() {
+        let shapes = [
+            target_shape(IslandMode::Hidden, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Slim, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, PanelId::Home, None, true, 0, CANVAS_W),
+            target_shape(IslandMode::Osd, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, true, 2, CANVAS_W),
+            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W),
+        ];
+        for scale in [1.0f32, 1.25f32] {
+            for shape in shapes {
+                let m = compute_notch_metrics(shape, scale);
+                assert!(m.x0 <= m.x_left);
+                assert!(m.x1 >= m.x_right);
+                assert!(m.e >= 0.0);
+                assert!(m.ey >= 0.0);
+                assert!(m.ey <= m.y1 - m.r + 0.001);
+                assert!(m.r > 0.0);
+            }
+        }
     }
 }

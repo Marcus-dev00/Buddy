@@ -96,9 +96,9 @@ pub fn target_shape(
     let (w, h, r, ear) = match mode {
         IslandMode::Hidden => (160.0, 2.0, 2.0, 0.0),
         IslandMode::Slim => (144.0, 6.0, 3.0, 4.0),
-        IslandMode::Osd => (348.0, 52.0, 22.0, 14.0),
+        IslandMode::Osd => (348.0, 52.0, 22.0, 9.0),
         IslandMode::Collapsed => match face {
-            IdleFace::Tool if has_live_media => (420.0, 52.0, 24.0, 14.0),
+            IdleFace::Tool if has_live_media => (420.0, 52.0, 24.0, 9.0),
             IdleFace::Tool => {
                 let width = match (pill_widget != PillWidget::None, show_date, show_seconds) {
                     (false, false, false) => 248.0,
@@ -110,24 +110,24 @@ pub fn target_shape(
                     (true, true, false) => 384.0,
                     (true, true, true) => 408.0,
                 };
-                (width, 48.0, 22.0, 14.0)
+                (width, 48.0, 22.0, 9.0)
             }
-            IdleFace::Eyes => (248.0, 48.0, 22.0, 14.0),
+            IdleFace::Eyes => (248.0, 48.0, 22.0, 9.0),
         },
         // Unified expanded width (536px) keeps header tabs anchored at exact pixel X = 52!
         IslandMode::Expanded => match settings_tab {
-            Some(SettingsTab::General) => (536.0, 416.0, 26.0, 14.0),
-            Some(SettingsTab::Ai) => (536.0, 392.0, 26.0, 14.0),
+            Some(SettingsTab::General) => (536.0, 416.0, 26.0, 11.0),
+            Some(SettingsTab::Ai) => (536.0, 392.0, 26.0, 11.0),
             None => match active_tab {
                 PanelId::Home => (
                     536.0,
                     home_expanded_height(home_has_music, home_mixer_apps),
                     26.0,
-                    14.0,
+                    11.0,
                 ),
-                PanelId::Shelf => (536.0, 216.0, 26.0, 14.0),
-                PanelId::Memory => (536.0, 388.0, 26.0, 14.0),
-                PanelId::Ai => (536.0, 392.0, 26.0, 14.0),
+                PanelId::Shelf => (536.0, 216.0, 26.0, 11.0),
+                PanelId::Memory => (536.0, 388.0, 26.0, 11.0),
+                PanelId::Ai => (536.0, 392.0, 26.0, 11.0),
             },
         },
     };
@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(s.rect.y, 0.0);
         assert_eq!(s.rect.w, 248.0);
         assert_eq!(s.rect.h, 48.0);
-        assert_eq!(s.ear_radius, 14.0);
+        assert_eq!(s.ear_radius, 9.0);
         let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(date.rect.w, 308.0);
         assert_eq!(date.rect.h, 48.0);
@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(exp_ai.rect.h, 392.0);
         assert_eq!(exp_set_g.rect.h, 416.0);
         assert_eq!(exp_set_ai.rect.h, 392.0);
-        assert_eq!(exp_h0.ear_radius, 14.0);
+        assert_eq!(exp_h0.ear_radius, 11.0);
     }
 
     #[test]
