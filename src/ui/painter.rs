@@ -6,24 +6,27 @@ use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, ID2D1DeviceContext, ID2D1Factory1, ID2D1Layer, ID2D1RenderTarget,
     ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::DirectWrite::{
+    IDWriteTextLayout, DWRITE_FONT_WEIGHT_BOLD, DWRITE_HIT_TEST_METRICS,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_RANGE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows_core::Interface;
+use windows_core::{w, Interface};
 use windows_numerics::{Matrix3x2, Vector2};
+
+use crate::ai::{InlineStyle, StyledText};
 
 use crate::config::{
     AccentMode, AiProvider, Backdrop, ClockFont, IdleFace, Lang, MotionProfile, OpenTrigger,
@@ -130,7 +133,19 @@ pub enum Action {
     AiTogglePilotMode,
     AiToggleThought(usize),
     AiCopyMessage(usize),
-    AiCopyCode(usize),
+    AiCopyCodeBlock(usize, usize),
+    AiPickSlash(usize),
+    // Live Activities Focus Timer
+    TimerStartPreset(u32),
+    TimerStartBreak(u32),
+    TimerStartCustom,
+    TimerCustomStep(i8),
+    TimerTogglePause,
+    TimerAddMinute,
+    TimerCancel,
+    TimerDismiss,
+    TimerRestartLast,
+    CloseTimerBar,
     PilotApprove,
     PilotCancel,
     PilotStop,
@@ -1184,6 +1199,249 @@ impl<'a> Painter<'a> {
             metrics.height
         } else {
             0.0
+        }
+    }
+
+    pub fn measure_mono_wrapped_height(&self, value: &str, max_w: f32, size: f32) -> f32 {
+        if value.is_empty() {
+            return size * 1.35;
+        }
+        let Some(fmt) = self
+            .device
+            .get_text_format_aligned(size, 400, 0, true, true, true)
+        else {
+            return size * 1.35;
+        };
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let Ok(layout) = (unsafe {
+            self.device
+                .dwrite
+                .CreateTextLayout(&utf16, &fmt, max_w.max(20.0), 8000.0)
+        }) else {
+            return size * 1.35;
+        };
+        let mut metrics = Default::default();
+        if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+            metrics.height.max(size * 1.35)
+        } else {
+            size * 1.35
+        }
+    }
+
+    pub fn text_mono_wrap_top(&self, rect: RectF, value: &str, size: f32, color: Rgba) {
+        self.text_inner_aligned(rect, value, size, 400, color, TextAlign::Left, true, true, true);
+    }
+
+    fn build_styled_layout(
+        &self,
+        styled: &StyledText,
+        max_w: f32,
+        max_h: f32,
+        size: f32,
+        base_weight: u16,
+    ) -> Option<IDWriteTextLayout> {
+        let fmt = self
+            .device
+            .get_text_format_aligned(size, base_weight, 0, true, false, true)?;
+        let utf16: Vec<u16> = styled.plain.encode_utf16().collect();
+        let layout = unsafe {
+            self.device
+                .dwrite
+                .CreateTextLayout(&utf16, &fmt, max_w.max(20.0), max_h.max(20.0))
+                .ok()?
+        };
+        let code_size = (size * 0.92).max(9.0);
+        for span in &styled.spans {
+            if span.len_utf16 == 0 {
+                continue;
+            }
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: span.start_utf16,
+                length: span.len_utf16,
+            };
+            unsafe {
+                match span.style {
+                    InlineStyle::Bold => {
+                        let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+                    }
+                    InlineStyle::Code => {
+                        let _ = layout.SetFontFamilyName(w!("Consolas"), range);
+                        let _ = layout.SetFontSize(code_size, range);
+                    }
+                }
+            }
+        }
+        Some(layout)
+    }
+
+    pub fn measure_styled_text_height(
+        &self,
+        styled: &StyledText,
+        max_w: f32,
+        size: f32,
+        base_weight: u16,
+    ) -> f32 {
+        if styled.plain.is_empty() {
+            return 0.0;
+        }
+        let Some(layout) = self.build_styled_layout(styled, max_w, 8000.0, size, base_weight)
+        else {
+            return size * 1.4;
+        };
+        let mut metrics = Default::default();
+        if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+            metrics.height.max(size * 1.35)
+        } else {
+            size * 1.4
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled_text(
+        &self,
+        rect: RectF,
+        styled: &StyledText,
+        size: f32,
+        base_weight: u16,
+        color: Rgba,
+        code_bg: Rgba,
+    ) {
+        if styled.plain.is_empty() || color.a <= 0.001 || rect.w <= 1.0 || rect.h <= 1.0 {
+            return;
+        }
+        let Some(layout) = self.build_styled_layout(styled, rect.w, rect.h, size, base_weight)
+        else {
+            return;
+        };
+        let ox = self.snap(rect.x);
+        let oy = self.snap(rect.y);
+
+        // Draw subtle rounded background pills behind inline `code` spans before rendering text
+        for span in &styled.spans {
+            if span.style != InlineStyle::Code || span.len_utf16 == 0 {
+                continue;
+            }
+            let mut stack_buf = [DWRITE_HIT_TEST_METRICS::default(); 8];
+            let mut actual = 0u32;
+            let ok = unsafe {
+                layout.HitTestTextRange(
+                    span.start_utf16,
+                    span.len_utf16,
+                    ox,
+                    oy,
+                    Some(&mut stack_buf),
+                    &mut actual,
+                )
+            };
+            if ok.is_ok() {
+                for m in &stack_buf[..(actual as usize).min(stack_buf.len())] {
+                    if m.width > 0.5 && m.height > 0.5 {
+                        self.fill_round_rect(
+                            RectF::new(m.left - 2.0, m.top + 0.5, m.width + 4.0, (m.height - 1.0).max(4.0)),
+                            4.0,
+                            code_bg,
+                        );
+                    }
+                }
+            } else if actual > stack_buf.len() as u32 {
+                let mut heap_buf = vec![DWRITE_HIT_TEST_METRICS::default(); actual as usize];
+                let mut actual2 = 0u32;
+                if unsafe {
+                    layout.HitTestTextRange(
+                        span.start_utf16,
+                        span.len_utf16,
+                        ox,
+                        oy,
+                        Some(&mut heap_buf),
+                        &mut actual2,
+                    )
+                }
+                .is_ok()
+                {
+                    for m in &heap_buf[..(actual2 as usize).min(heap_buf.len())] {
+                        if m.width > 0.5 && m.height > 0.5 {
+                            self.fill_round_rect(
+                                RectF::new(m.left - 2.0, m.top + 0.5, m.width + 4.0, (m.height - 1.0).max(4.0)),
+                                4.0,
+                                code_bg,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some(b) = self.set_brush(color) else {
+            return;
+        };
+        unsafe {
+            self.dc
+                .DrawTextLayout(Vector2 { X: ox, Y: oy }, &layout, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn progress_ring(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        stroke_w: f32,
+        fraction: f32,
+        track_col: Rgba,
+        arc_col: Rgba,
+    ) {
+        if radius <= 1.0 {
+            return;
+        }
+        self.stroke_ellipse(cx, cy, radius, radius, stroke_w, track_col);
+        let f = fraction.clamp(0.0, 1.0);
+        if f <= 0.005 || arc_col.a <= 0.001 {
+            return;
+        }
+        if f >= 0.998 {
+            self.stroke_ellipse(cx, cy, radius, radius, stroke_w, arc_col);
+            return;
+        }
+        let Ok(path) = (unsafe { self.device.d2d_factory().CreatePathGeometry() }) else {
+            return;
+        };
+        let Ok(sink) = (unsafe { path.Open() }) else {
+            return;
+        };
+        let start_a = -std::f32::consts::FRAC_PI_2;
+        let end_a = start_a + f * std::f32::consts::TAU;
+        let sx = cx + radius * start_a.cos();
+        let sy = cy + radius * start_a.sin();
+        let ex = cx + radius * end_a.cos();
+        let ey = cy + radius * end_a.sin();
+        unsafe {
+            sink.BeginFigure(Vector2 { X: sx, Y: sy }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: Vector2 { X: ex, Y: ey },
+                size: D2D_SIZE_F {
+                    width: radius,
+                    height: radius,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if f > 0.5 {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            if sink.Close().is_err() {
+                return;
+            }
+        }
+        let Some(b) = self.set_brush(arc_col) else {
+            return;
+        };
+        unsafe {
+            self.dc
+                .DrawGeometry(&path, b, stroke_w, Some(self.device.round_stroke()));
         }
     }
 

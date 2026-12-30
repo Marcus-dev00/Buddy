@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, WNDCLASSW, WM_CAPTURECHANGED, WM_CHAR, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_core::{w, PCWSTR};
@@ -188,6 +188,12 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             WM_LBUTTONUP => {
                 app.on_mouse_up();
+                return LRESULT(0);
+            }
+            WM_RBUTTONUP => {
+                let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+                let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                app.on_right_click(x_px, y_px);
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED => {

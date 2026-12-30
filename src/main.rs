@@ -18,6 +18,7 @@ mod pilot;
 mod presence;
 mod render;
 mod shelf;
+mod timer;
 mod tools;
 mod ui;
 mod vitals;

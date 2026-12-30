@@ -37,6 +37,7 @@ pub enum AppCommand {
     ExportBackup,
     OpenDataFolder,
     StartSnip,
+    OpenTimerBar,
     ToggleQuickSearch,
     CloseQuickLook,
     Quit,

@@ -35,6 +35,7 @@ pub enum IslandMode {
     Slim,
     Collapsed,
     Osd,
+    TimerBar,
     Expanded,
 }
 
@@ -87,6 +88,7 @@ pub fn target_shape(
     show_seconds: bool,
     pill_widget: PillWidget,
     has_live_media: bool,
+    has_live_timer: bool,
     active_tab: PanelId,
     settings_tab: Option<SettingsTab>,
     home_has_music: bool,
@@ -97,23 +99,32 @@ pub fn target_shape(
         IslandMode::Hidden => (160.0, 2.0, 2.0, 0.0),
         IslandMode::Slim => (144.0, 6.0, 3.0, 4.0),
         IslandMode::Osd => (348.0, 52.0, 22.0, 9.0),
-        IslandMode::Collapsed => match face {
-            IdleFace::Tool if has_live_media => (420.0, 52.0, 24.0, 9.0),
-            IdleFace::Tool => {
-                let width = match (pill_widget != PillWidget::None, show_date, show_seconds) {
-                    (false, false, false) => 248.0,
-                    (false, false, true) => 276.0,
-                    (false, true, false) => 308.0,
-                    (false, true, true) => 336.0,
-                    (true, false, false) => 320.0,
-                    (true, false, true) => 344.0,
-                    (true, true, false) => 384.0,
-                    (true, true, true) => 408.0,
-                };
-                (width, 48.0, 22.0, 9.0)
+        IslandMode::TimerBar => (384.0, 96.0, 24.0, 10.0),
+        IslandMode::Collapsed => {
+            if has_live_media && has_live_timer {
+                (488.0, 52.0, 24.0, 9.0)
+            } else if has_live_timer {
+                (272.0, 48.0, 22.0, 9.0)
+            } else {
+                match face {
+                    IdleFace::Tool if has_live_media => (420.0, 52.0, 24.0, 9.0),
+                    IdleFace::Tool => {
+                        let width = match (pill_widget != PillWidget::None, show_date, show_seconds) {
+                            (false, false, false) => 248.0,
+                            (false, false, true) => 276.0,
+                            (false, true, false) => 308.0,
+                            (false, true, true) => 336.0,
+                            (true, false, false) => 320.0,
+                            (true, false, true) => 344.0,
+                            (true, true, false) => 384.0,
+                            (true, true, true) => 408.0,
+                        };
+                        (width, 48.0, 22.0, 9.0)
+                    }
+                    IdleFace::Eyes => (248.0, 48.0, 22.0, 9.0),
+                }
             }
-            IdleFace::Eyes => (248.0, 48.0, 22.0, 9.0),
-        },
+        }
         // Unified expanded width (536px) keeps header tabs anchored at exact pixel X = 52!
         IslandMode::Expanded => match settings_tab {
             Some(SettingsTab::General) => (536.0, 416.0, 26.0, 11.0),
@@ -476,34 +487,44 @@ mod tests {
 
     #[test]
     fn target_shape_centers_horizontally() {
-        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
         assert_eq!(s.rect.y, 0.0);
         assert_eq!(s.rect.w, 248.0);
         assert_eq!(s.rect.h, 48.0);
         assert_eq!(s.ear_radius, 9.0);
-        let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(date.rect.w, 308.0);
         assert_eq!(date.rect.h, 48.0);
-        let date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(date_sec.rect.w, 336.0);
-        let w_only = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::System, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let w_only = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::System, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(w_only.rect.w, 320.0);
-        let w_date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::Weather, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let w_date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::Weather, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(w_date_sec.rect.w, 408.0);
-        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
         assert_eq!(eyes.rect.w, 248.0);
         assert_eq!(eyes.rect.h, 48.0);
-        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, PanelId::Home, None, true, 0, CANVAS_W);
+        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, false, PanelId::Home, None, true, 0, CANVAS_W);
         assert_eq!(live.rect.w, 420.0);
         assert_eq!(live.rect.h, 52.0);
         assert!(live.rect.w > date.rect.w);
+
+        let timer_only = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, false, true, PanelId::Home, None, false, 0, CANVAS_W);
+        assert_eq!(timer_only.rect.w, 272.0);
+        assert_eq!(timer_only.rect.h, 48.0);
+        let timer_media = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, true, PanelId::Home, None, true, 0, CANVAS_W);
+        assert_eq!(timer_media.rect.w, 488.0);
+        assert_eq!(timer_media.rect.h, 52.0);
+        let timer_bar = target_shape(IslandMode::TimerBar, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
+        assert_eq!(timer_bar.rect.w, 384.0);
+        assert_eq!(timer_bar.rect.h, 96.0);
 
         // Verify all collapsed widths are whole multiples of 4 DIPs for crisp 125% DPI.
         for show_date in [false, true] {
             for show_sec in [false, true] {
                 for w in PillWidget::ALL {
-                    let sh = target_shape(IslandMode::Collapsed, IdleFace::Tool, show_date, show_sec, w, false, PanelId::Home, None, false, 0, CANVAS_W);
+                    let sh = target_shape(IslandMode::Collapsed, IdleFace::Tool, show_date, show_sec, w, false, false, PanelId::Home, None, false, 0, CANVAS_W);
                     assert_eq!((sh.rect.w as i32) % 4, 0);
                     assert_eq!((sh.rect.h as i32) % 4, 0);
                 }
@@ -516,11 +537,11 @@ mod tests {
         assert_eq!(home_expanded_height(true, 3), 424.0);
         assert_eq!(home_expanded_height(true, 8), 424.0);
 
-        let exp_h0 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W);
-        let exp_h1 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, PanelId::Home, None, true, 3, CANVAS_W);
-        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, PanelId::Ai, None, false, 0, CANVAS_W);
-        let exp_set_g = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W);
-        let exp_set_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, PanelId::Home, Some(SettingsTab::Ai), false, 0, CANVAS_W);
+        let exp_h0 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let exp_h1 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, true, 3, CANVAS_W);
+        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Ai, None, false, 0, CANVAS_W);
+        let exp_set_g = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W);
+        let exp_set_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::Ai), false, 0, CANVAS_W);
         assert_eq!(exp_h0.rect.w, 536.0);
         assert_eq!(exp_h0.rect.h, 256.0);
         assert_eq!(exp_h1.rect.h, 424.0);

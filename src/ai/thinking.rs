@@ -137,6 +137,7 @@ fn trailing_tag_prefix_len(text: &str, tag: &str) -> usize {
 }
 
 /// Extracts the body of the first triple-backtick fenced code block (stripping its info string).
+#[allow(dead_code)]
 pub fn extract_first_code_block(text: &str) -> Option<String> {
     let start = text.find("```")?;
     let after = &text[start + 3..];

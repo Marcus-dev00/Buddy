@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -19,9 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{w, PCWSTR};
 
 use crate::ai::{
-    append_memory_entry, compose_chat_system_prompt, ensure_default_prompts,
-    extract_first_code_block, list_skills, parse_slash_command, prompts_dir, stream_chat_turn,
-    test_connection, ChatMessage, SlashCommand,
+    append_memory_entry, clear_chat_history, compose_chat_system_prompt, ensure_default_prompts,
+    extract_code_block_by_index, list_skills, load_chat_history, parse_slash_command, prompts_dir,
+    save_chat_history, stream_chat_turn, test_connection, ChatMessage, SlashCommand,
 };
 use crate::anim::Spring;
 use crate::config::{self, AccentMode, Config, IdleFace, MotionProfile, OpenTrigger, Rgba, Theme};
@@ -45,7 +45,7 @@ use crate::osd::{start_osd_watcher, OsdKind};
 use crate::panels::{
     draw_island, memory_filter_pill_canvas_rect, settings_sub_pill_canvas_rect,
     shelf_mode_pill_canvas_rect, tab_pill_canvas_rect, IslandRenderData, IslandUiState,
-    SettingsAiField, SettingsTab,
+    SettingsAiField, SettingsTab, SlashCandidate,
 };
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
@@ -57,6 +57,7 @@ use crate::render::{IslandVisual, RenderDevice};
 use crate::shelf::dragout::start_file_drag_out;
 use crate::shelf::drop::{register_drop_target, revoke_drop_target};
 use crate::shelf::ShelfStore;
+use crate::timer::{play_timer_chime, FocusTimer, TimerKind};
 use crate::tools::hotkeys::{
     register_hotkeys, unregister_hotkeys, HK_QUICK_SEARCH, HK_REGION_SNIP, HK_TOGGLE_ISLAND,
 };
@@ -158,8 +159,12 @@ pub struct App {
     ai_streaming: bool,
     ai_cancel: Arc<AtomicBool>,
     ai_attachment: Option<AiAttachment>,
+    ai_slash_dismissed: bool,
     pilot_ctrl: PilotController,
     pilot_status: PilotStatus,
+
+    // Live Activities Focus Timer
+    timer: FocusTimer,
 
     // Ambient D2D timer (60Hz rolling lyrics / 30Hz equalizer / 12Hz sleep or watch / 0 idle)
     ambient_timer_on: bool,
@@ -209,6 +214,7 @@ impl App {
             cfg.clock_show_date,
             cfg.clock_show_seconds,
             cfg.pill_widget,
+            false,
             false,
             PanelId::Home,
             None,
@@ -261,6 +267,7 @@ impl App {
         let memory_items = memory_db
             .list_memories(None, MemoryFilter::All, 50)
             .unwrap_or_default();
+        let ai_messages = load_chat_history(&data_dir);
         let mut vitals_sampler = VitalsSampler::new();
         let vitals = vitals_sampler.sample();
         let now = Local::now();
@@ -300,13 +307,15 @@ impl App {
             quick_search: None,
             quicklook_hook,
             quicklook: None,
-            ai_messages: Vec::new(),
+            ai_messages,
             ai_stream_id: 0,
             ai_streaming: false,
             ai_cancel: Arc::new(AtomicBool::new(false)),
             ai_attachment: None,
+            ai_slash_dismissed: false,
             pilot_ctrl: PilotController::default(),
             pilot_status: PilotStatus::Idle,
+            timer: FocusTimer::default(),
             ambient_timer_on: false,
             ambient_interval_ms: 0,
             last_ambient_tick: Instant::now(),
@@ -359,6 +368,7 @@ impl App {
             self.cfg.clock_show_seconds,
             self.cfg.pill_widget,
             self.has_live_media_pill(),
+            self.timer.is_live(),
             self.ui.active_tab,
             if self.ui.settings.open {
                 Some(self.ui.settings.tab)
@@ -499,9 +509,10 @@ impl App {
                 && self.mode == IslandMode::Expanded
                 && !self.ui.settings.open
                 && self.ui.active_tab == PanelId::Home);
+        let timer_alert = self.mode == IslandMode::TimerBar && self.timer.is_finished();
         let desired_ms = if rolling {
             16
-        } else if eq_visible {
+        } else if eq_visible || timer_alert {
             33
         } else if sleep_visible || watch_visible {
             85
@@ -634,7 +645,8 @@ impl App {
     fn sync_eyes_visibility(&mut self) {
         let show = self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Eyes
-            && !self.ui.is_sleeping;
+            && !self.ui.is_sleeping
+            && !self.timer.is_live();
         self.visual.set_eyes_visible(&self.device, show);
     }
 
@@ -716,7 +728,10 @@ impl App {
 
         if near_top != self.cursor_near_top {
             self.cursor_near_top = near_top;
-            if self.mode != IslandMode::Expanded && self.mode != IslandMode::Osd {
+            if !matches!(
+                self.mode,
+                IslandMode::Expanded | IslandMode::Osd | IslandMode::TimerBar
+            ) {
                 self.sync_idle_mode(true);
             }
         }
@@ -812,7 +827,10 @@ impl App {
             }
         }
 
-        if self.mode != IslandMode::Expanded && self.mode != IslandMode::Osd {
+        if self.mode != IslandMode::Expanded
+            && self.mode != IslandMode::Osd
+            && self.mode != IslandMode::TimerBar
+        {
             self.sync_idle_mode(true);
         } else if self.in_game && self.cfg.hide_in_games {
             self.set_mode(IslandMode::Hidden, true);
@@ -820,28 +838,40 @@ impl App {
     }
 
     fn poll_clock(&mut self) {
+        let (timer_sec, timer_done) = self.timer.tick(Instant::now());
+        if timer_done {
+            play_timer_chime();
+            self.set_mode(IslandMode::TimerBar, true);
+            self.sync_ambient_timer();
+            return;
+        }
         let sec = Local::now().second();
-        if sec != self.last_second {
+        let clock_sec = sec != self.last_second;
+        if clock_sec {
             self.last_second = sec;
-            if self.mode == IslandMode::Collapsed
-                && self.cfg.idle_face == IdleFace::Tool
-                && !self.has_live_media_pill()
+        }
+        if timer_sec && matches!(self.mode, IslandMode::Collapsed | IslandMode::TimerBar) {
+            self.redraw();
+        } else if clock_sec
+            && self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Tool
+            && !self.has_live_media_pill()
+            && !self.timer.is_live()
+        {
+            if sec % 2 == 0
+                && matches!(
+                    self.cfg.pill_widget,
+                    config::PillWidget::System
+                        | config::PillWidget::Network
+                        | config::PillWidget::Battery
+                )
             {
-                if sec % 2 == 0
-                    && matches!(
-                        self.cfg.pill_widget,
-                        config::PillWidget::System
-                            | config::PillWidget::Network
-                            | config::PillWidget::Battery
-                    )
-                {
-                    self.vitals = self.vitals_sampler.sample();
-                }
-                if self.cfg.pill_widget == config::PillWidget::Weather {
-                    self.ensure_weather_fresh(false);
-                }
-                self.redraw();
+                self.vitals = self.vitals_sampler.sample();
             }
+            if self.cfg.pill_widget == config::PillWidget::Weather {
+                self.ensure_weather_fresh(false);
+            }
+            self.redraw();
         }
     }
 
@@ -864,7 +894,7 @@ impl App {
         let next = decide_idle_mode(
             self.in_game,
             self.cfg.hide_in_games,
-            self.maximized_fg,
+            self.maximized_fg && !self.timer.is_live(),
             self.cfg.slim_on_maximize,
             self.cfg.oled_hide,
             self.cursor_near_top,
@@ -985,6 +1015,7 @@ impl App {
 
         if action != Action::FocusAiInput && self.ui.ai_input.focused {
             self.ui.ai_input.focused = false;
+            self.refresh_ai_slash_candidates();
         }
         if action != Action::FocusMemorySearch && self.ui.memory_search.focused {
             self.ui.memory_search.focused = false;
@@ -1061,6 +1092,86 @@ impl App {
                 self.ui.hovered_shelf_idx = new_shelf_hov;
                 self.redraw();
             }
+        }
+    }
+
+    pub fn on_right_click(&mut self, x_px: f32, y_px: f32) {
+        let scale = self.metrics.scale();
+        let x = x_px / scale;
+        let y = y_px / scale;
+        let shape = self.current_shape();
+        if matches!(self.mode, IslandMode::Collapsed | IslandMode::Slim)
+            && shape.rect.contains(x, y)
+        {
+            self.set_mode(IslandMode::TimerBar, true);
+        } else if self.mode == IslandMode::TimerBar && !self.timer.is_finished() {
+            self.set_mode(IslandMode::Collapsed, true);
+        }
+    }
+
+    fn refresh_ai_slash_candidates(&mut self) {
+        let text = self.ui.ai_input.text.as_str();
+        let show = self.ui.ai_input.focused
+            && !self.ai_slash_dismissed
+            && text.starts_with('/')
+            && !text.contains(' ');
+        if show {
+            let query = text[1..].to_lowercase();
+            let s = i18n::strings(self.cfg.language);
+            let mut all = Vec::new();
+            for (slug, summary) in list_skills(&self.data_dir) {
+                all.push(SlashCandidate {
+                    command: format!("/{slug}"),
+                    desc: summary,
+                    insert_text: format!("/{slug} "),
+                });
+            }
+            all.push(SlashCandidate {
+                command: "/remember".into(),
+                desc: s.slash_remember_desc.into(),
+                insert_text: "/remember ".into(),
+            });
+            all.push(SlashCandidate {
+                command: "/skills".into(),
+                desc: s.slash_skills_desc.into(),
+                insert_text: "/skills".into(),
+            });
+            all.push(SlashCandidate {
+                command: "/pilot".into(),
+                desc: s.slash_pilot_desc.into(),
+                insert_text: "/pilot ".into(),
+            });
+            let filtered: Vec<SlashCandidate> = all
+                .into_iter()
+                .filter(|c| query.is_empty() || c.command[1..].to_lowercase().contains(&query))
+                .collect();
+            let has_items = !filtered.is_empty();
+            self.ui.ai_slash_candidates = filtered;
+            if self.ui.ai_slash_selected >= self.ui.ai_slash_candidates.len() {
+                self.ui.ai_slash_selected = 0;
+            }
+            self.ui
+                .ai_slash_spring
+                .set_target(if has_items { 1.0 } else { 0.0 });
+        } else {
+            self.ui.ai_slash_candidates.clear();
+            self.ui.ai_slash_selected = 0;
+            self.ui.ai_slash_spring.set_target(0.0);
+        }
+        if self.cfg.motion == MotionProfile::Reduced {
+            self.ui.ai_slash_spring.snap();
+        }
+        self.sync_ui_anim_timer();
+    }
+
+    fn apply_slash_candidate(&mut self, idx: usize) {
+        if let Some(c) = self.ui.ai_slash_candidates.get(idx).cloned() {
+            self.ui.ai_input.set_text(&c.insert_text);
+            self.ai_slash_dismissed = false;
+            self.refresh_ai_slash_candidates();
+            self.ui.ai_input.focused = true;
+            self.ui.caret_visible = true;
+            self.redraw();
         }
     }
 
@@ -1214,6 +1325,8 @@ impl App {
                 self.ui.ai_input.focused = true;
                 self.ui.memory_search.focused = false;
                 self.ui.caret_visible = true;
+                self.ai_slash_dismissed = false;
+                self.refresh_ai_slash_candidates();
                 unsafe {
                     let _ = SetForegroundWindow(self.hwnd);
                 }
@@ -1553,6 +1666,7 @@ impl App {
                 self.ai_cancel.store(true, Ordering::Release);
                 self.ai_streaming = false;
                 self.ai_messages.clear();
+                clear_chat_history(&self.data_dir);
                 self.ai_attachment = None;
                 self.ui.ai_scroll.set_immediate(0.0);
                 self.redraw();
@@ -1630,10 +1744,10 @@ impl App {
                     }
                 }
             }
-            Action::AiCopyCode(idx) => {
+            Action::AiCopyCodeBlock(msg_idx, block_idx) => {
                 let s = i18n::strings(self.cfg.language);
-                if let Some(m) = self.ai_messages.get(idx) {
-                    if let Some(code) = extract_first_code_block(&m.text) {
+                if let Some(m) = self.ai_messages.get(msg_idx) {
+                    if let Some(code) = extract_code_block_by_index(&m.text, block_idx) {
                         if write_text_to_clipboard(&code, &self.self_copy_guard).is_ok() {
                             self.show_osd(OsdKind::Toast {
                                 title: s.ai_copy_code.to_string(),
@@ -1642,6 +1756,47 @@ impl App {
                         }
                     }
                 }
+            }
+            Action::AiPickSlash(idx) => self.apply_slash_candidate(idx),
+            Action::TimerStartPreset(mins) => {
+                self.timer.start(mins, TimerKind::Focus);
+                self.set_mode(IslandMode::Collapsed, true);
+            }
+            Action::TimerStartBreak(mins) => {
+                self.timer.start(mins, TimerKind::Break);
+                self.set_mode(IslandMode::Collapsed, true);
+            }
+            Action::TimerStartCustom => {
+                self.timer.start(self.timer.custom_mins, TimerKind::Focus);
+                self.set_mode(IslandMode::Collapsed, true);
+            }
+            Action::TimerCustomStep(dir) => {
+                self.timer.adjust_custom(dir as i32);
+                self.redraw();
+            }
+            Action::TimerTogglePause => {
+                self.timer.toggle_pause();
+                self.redraw();
+            }
+            Action::TimerAddMinute => {
+                self.timer.add_minute();
+                self.redraw();
+            }
+            Action::TimerCancel => {
+                self.timer.cancel();
+                self.set_mode(IslandMode::Collapsed, true);
+            }
+            Action::TimerDismiss => {
+                self.timer.dismiss_finished();
+                self.set_mode(IslandMode::Collapsed, true);
+            }
+            Action::TimerRestartLast => {
+                let mins = self.timer.last_focus_mins.max(1);
+                self.timer.start(mins, TimerKind::Focus);
+                self.set_mode(IslandMode::Collapsed, true);
+            }
+            Action::CloseTimerBar => {
+                self.set_mode(IslandMode::Collapsed, true);
             }
             Action::PilotApprove => {
                 if let PilotStatus::AwaitingApproval(plan) = self.pilot_status.clone() {
@@ -1946,18 +2101,45 @@ impl App {
 
     pub fn on_key(&mut self, vk: u32) {
         if vk == VK_ESCAPE.0 as u32 {
-            if self.any_text_field_focused() {
+            if self.ui.ai_input.focused && !self.ui.ai_slash_candidates.is_empty() {
+                self.ai_slash_dismissed = true;
+                self.refresh_ai_slash_candidates();
+                self.redraw();
+            } else if self.any_text_field_focused() {
                 self.ui.ai_input.focused = false;
                 self.ui.memory_search.focused = false;
                 self.ui.settings.focused_ai = None;
                 self.ui.settings.focused_weather_city = false;
+                self.refresh_ai_slash_candidates();
                 self.redraw();
             } else if self.ui.settings.open {
                 self.close_settings();
+            } else if self.mode == IslandMode::TimerBar {
+                if self.timer.is_finished() {
+                    self.timer.dismiss_finished();
+                }
+                self.set_mode(IslandMode::Collapsed, true);
             } else if self.mode == IslandMode::Expanded {
                 self.set_mode(IslandMode::Collapsed, true);
             }
             return;
+        }
+        if self.ui.ai_input.focused && !self.ui.ai_slash_candidates.is_empty() {
+            let len = self.ui.ai_slash_candidates.len();
+            if vk == VK_UP.0 as u32 {
+                self.ui.ai_slash_selected = (self.ui.ai_slash_selected + len - 1) % len;
+                self.redraw();
+                return;
+            }
+            if vk == VK_DOWN.0 as u32 {
+                self.ui.ai_slash_selected = (self.ui.ai_slash_selected + 1) % len;
+                self.redraw();
+                return;
+            }
+            if vk == VK_TAB.0 as u32 {
+                self.apply_slash_candidate(self.ui.ai_slash_selected);
+                return;
+            }
         }
         let is_weather_city = self.ui.settings.open && self.ui.settings.focused_weather_city;
         let is_settings_ai = self.ui.settings.open && self.ui.settings.focused_ai.is_some();
@@ -1985,6 +2167,8 @@ impl App {
                     self.reload_memories();
                 } else {
                     self.ui.ai_input.insert_str(&clean);
+                    self.ai_slash_dismissed = false;
+                    self.refresh_ai_slash_candidates();
                 }
                 self.ui.caret_visible = true;
                 self.redraw();
@@ -2022,6 +2206,9 @@ impl App {
         if is_mem && text_changed {
             self.ui.memory_scroll.set_immediate(0.0);
             self.reload_memories();
+        } else if self.ui.ai_input.focused && text_changed {
+            self.ai_slash_dismissed = false;
+            self.refresh_ai_slash_candidates();
         }
         self.ui.caret_visible = true;
         self.redraw();
@@ -2055,6 +2242,13 @@ impl App {
                     return;
                 }
                 if !is_mem && !is_settings_ai {
+                    if self.ui.ai_input.focused
+                        && !self.ui.ai_slash_candidates.is_empty()
+                        && !self.ui.ai_input.text.contains(' ')
+                    {
+                        self.apply_slash_candidate(self.ui.ai_slash_selected);
+                        return;
+                    }
                     self.submit_ai_input();
                     return;
                 }
@@ -2071,6 +2265,8 @@ impl App {
                     self.reload_memories();
                 } else {
                     self.ui.ai_input.insert_char(c);
+                    self.ai_slash_dismissed = false;
+                    self.refresh_ai_slash_candidates();
                 }
             }
             self.ui.caret_visible = true;
@@ -2390,6 +2586,7 @@ impl App {
                         self.ui
                             .ai_scroll
                             .set_immediate(self.ui.ai_scroll.max_offset() + 600.0);
+                        save_chat_history(&self.data_dir, &self.ai_messages);
                         if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Ai {
                             self.redraw();
                         }
@@ -2431,6 +2628,7 @@ impl App {
                                 });
                             }
                         }
+                        save_chat_history(&self.data_dir, &self.ai_messages);
                         if self.mode == IslandMode::Expanded && self.ui.active_tab == PanelId::Ai {
                             self.redraw();
                         }
@@ -2515,6 +2713,7 @@ impl App {
             AppCommand::ExportBackup => self.export_backup(),
             AppCommand::OpenDataFolder => self.open_data_folder(),
             AppCommand::StartSnip => self.start_snip(),
+            AppCommand::OpenTimerBar => self.set_mode(IslandMode::TimerBar, true),
             AppCommand::ToggleQuickSearch => self.toggle_quick_search(),
             AppCommand::CloseQuickLook => self.quicklook = None,
             AppCommand::Quit => unsafe { PostQuitMessage(0) },
@@ -3111,6 +3310,7 @@ impl App {
                     attachment_label: None,
                     image_jpeg_b64: None,
                 });
+                save_chat_history(&self.data_dir, &self.ai_messages);
                 self.ui
                     .ai_scroll
                     .set_immediate(self.ui.ai_scroll.max_offset() + 600.0);
@@ -3155,6 +3355,7 @@ impl App {
                     attachment_label: None,
                     image_jpeg_b64: None,
                 });
+                save_chat_history(&self.data_dir, &self.ai_messages);
                 self.ui
                     .ai_scroll
                     .set_immediate(self.ui.ai_scroll.max_offset() + 600.0);
@@ -3231,6 +3432,7 @@ impl App {
         }
 
         self.ui.ai_input.clear();
+        self.refresh_ai_slash_candidates();
         self.ai_messages.push(ChatMessage {
             role: "user".into(),
             text: prompt,
@@ -3239,6 +3441,7 @@ impl App {
             attachment_label: att_label,
             image_jpeg_b64: image_b64,
         });
+        save_chat_history(&self.data_dir, &self.ai_messages);
         self.ai_messages.push(ChatMessage {
             role: "assistant".into(),
             text: String::new(),
@@ -3309,6 +3512,7 @@ impl App {
             vitals: &self.vitals,
             weather: self.weather.as_ref(),
             weather_loading: self.weather_loading,
+            timer: &self.timer,
         };
 
         let hovered = self.ui.hovered_action;

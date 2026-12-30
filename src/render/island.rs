@@ -57,7 +57,7 @@ const BORDER_FADE_END_DIP: f32 = 22.0;
 fn uses_glass_surface(mode: IslandMode) -> bool {
     matches!(
         mode,
-        IslandMode::Collapsed | IslandMode::Osd | IslandMode::Expanded
+        IslandMode::Collapsed | IslandMode::Osd | IslandMode::TimerBar | IslandMode::Expanded
     )
 }
 
@@ -1123,6 +1123,7 @@ mod tests {
     fn uses_glass_surface_covers_collapsed_osd_and_expanded() {
         assert!(uses_glass_surface(IslandMode::Collapsed));
         assert!(uses_glass_surface(IslandMode::Osd));
+        assert!(uses_glass_surface(IslandMode::TimerBar));
         assert!(uses_glass_surface(IslandMode::Expanded));
         assert!(!uses_glass_surface(IslandMode::Slim));
         assert!(!uses_glass_surface(IslandMode::Hidden));
@@ -1131,13 +1132,15 @@ mod tests {
     #[test]
     fn notch_geometry_metrics_never_invert_across_all_modes() {
         let shapes = [
-            target_shape(IslandMode::Hidden, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Slim, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, PanelId::Home, None, true, 0, CANVAS_W),
-            target_shape(IslandMode::Osd, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, None, true, 2, CANVAS_W),
-            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W),
+            target_shape(IslandMode::Hidden, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Slim, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, false, PanelId::Home, None, true, 0, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, true, PanelId::Home, None, true, 0, CANVAS_W),
+            target_shape(IslandMode::TimerBar, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Osd, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
+            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, true, 2, CANVAS_W),
+            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W),
         ];
         for scale in [1.0f32, 1.25f32] {
             for shape in shapes {

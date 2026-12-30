@@ -1,12 +1,19 @@
 //! AI Assistant + App Pilot tab (`532×388`): Apple minimalist borderless bubbles,
 //! ghost Fluent toolbar, restrained App Pilot banners, and floating pill composer.
 
-use crate::ai::{extract_first_code_block, ChatMessage};
+use crate::ai::{parse_markdown, ChatMessage, MdBlock};
 use crate::config::{Config, Rgba, Theme};
 use crate::i18n;
 use crate::pilot::PilotStatus;
 use crate::presence::RectF;
 use crate::ui::{icons, Action, Painter, TextAlign, TextField};
+
+#[derive(Clone, Debug)]
+pub struct SlashCandidate {
+    pub command: String,
+    pub desc: String,
+    pub insert_text: String,
+}
 
 fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let k = t.clamp(0.0, 1.0);
@@ -18,21 +25,34 @@ fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
     }
 }
 
-fn estimate_wrapped_height(text: &str, width_dip: f32, font_size: f32) -> f32 {
-    if text.is_empty() {
-        return 18.0;
+fn heading_style(level: u8) -> f32 {
+    match level {
+        1 => 14.0,
+        2 => 13.0,
+        _ => 12.5,
     }
-    let avg_char_w = font_size * 0.68;
-    let chars_per_line = (width_dip / avg_char_w).max(12.0);
-    let mut lines = 0.0f32;
-    for raw in text.split('\n') {
-        let visual_len: f32 = raw
-            .chars()
-            .map(|c| if c.is_ascii() { 0.85 } else { 1.55 })
-            .sum();
-        lines += (visual_len / chars_per_line).ceil().max(1.0);
+}
+
+fn measure_md_block(p: &Painter, block: &MdBlock, text_w: f32) -> f32 {
+    match block {
+        MdBlock::Heading { level, text } => {
+            p.measure_styled_text_height(text, text_w, heading_style(*level), 700) + 2.0
+        }
+        MdBlock::Paragraph(text) => p.measure_styled_text_height(text, text_w, 12.0, 450),
+        MdBlock::BulletItem(text) => {
+            p.measure_styled_text_height(text, (text_w - 13.0).max(40.0), 12.0, 450)
+        }
+        MdBlock::NumberedItem { text, .. } => {
+            p.measure_styled_text_height(text, (text_w - 20.0).max(40.0), 12.0, 450)
+        }
+        MdBlock::Quote(text) => {
+            p.measure_styled_text_height(text, (text_w - 10.0).max(40.0), 11.5, 450) + 2.0
+        }
+        MdBlock::CodeBlock { code, .. } => {
+            let code_h = p.measure_mono_wrapped_height(code, (text_w - 16.0).max(40.0), 11.0);
+            22.0 + code_h + 14.0
+        }
     }
-    (lines * (font_size * 1.48) + 8.0).clamp(20.0, 1200.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -51,6 +71,9 @@ pub fn draw_ai_panel(
     pilot_status: &PilotStatus,
     attachment_label: Option<&str>,
     scroll_y: f32,
+    slash_candidates: &[SlashCandidate],
+    slash_selected: usize,
+    slash_t: f32,
 ) -> f32 {
     let s = i18n::strings(cfg.language);
     let white = Rgba::rgba8(245, 245, 247, 0.96);
@@ -408,14 +431,25 @@ pub fn draw_ai_panel(
         let mut y = feed_r.y - scroll_y;
         let gap = 8.0;
 
+        let code_pill_bg = Rgba::rgba8(255, 255, 255, 0.11);
+        let code_card_bg = Rgba::rgba8(0, 0, 0, 0.36);
+        let code_card_border = Rgba::rgba8(255, 255, 255, 0.10);
+        let code_fg = Rgba::rgba8(236, 240, 248, 0.94);
+
         for (idx, msg) in messages.iter().enumerate() {
             let is_user = msg.role == "user";
             let bubble_max_w = if is_user { area.w * 0.76 } else { area.w - 2.0 };
             let text_w = bubble_max_w - 26.0;
 
+            let thought_text_h = if !is_user && !msg.thought.is_empty() && msg.thought_expanded {
+                p.measure_wrapped_text_height(&msg.thought, text_w - 10.0, 10.5, 450)
+                    .max(14.0)
+            } else {
+                0.0
+            };
             let thought_h = if !is_user && !msg.thought.is_empty() {
                 if msg.thought_expanded {
-                    24.0 + estimate_wrapped_height(&msg.thought, text_w - 10.0, 10.5)
+                    24.0 + thought_text_h + 4.0
                 } else {
                     22.0
                 }
@@ -427,9 +461,35 @@ pub fn draw_ai_panel(
             } else {
                 &msg.text
             };
-            let body_h = estimate_wrapped_height(display_text, text_w, 12.0);
+
+            let (user_body_h, md_blocks) = if is_user {
+                let h = p
+                    .measure_wrapped_text_height(display_text, text_w, 12.0, 450)
+                    .max(18.0);
+                (h, Vec::new())
+            } else {
+                let blocks = parse_markdown(display_text);
+                let measured: Vec<(MdBlock, f32)> = blocks
+                    .into_iter()
+                    .map(|b| {
+                        let bh = measure_md_block(p, &b, text_w);
+                        (b, bh)
+                    })
+                    .collect();
+                (0.0, measured)
+            };
+
+            let body_h = if is_user {
+                user_body_h
+            } else if md_blocks.is_empty() {
+                18.0
+            } else {
+                let sum: f32 = md_blocks.iter().map(|(_, h)| *h).sum();
+                let gaps = (md_blocks.len().saturating_sub(1)) as f32 * 5.0;
+                sum + gaps
+            };
             let footer_h = if !is_user && !msg.text.is_empty() { 22.0 } else { 0.0 };
-            let card_h = 12.0 + thought_h + body_h + footer_h;
+            let card_h = 16.0 + thought_h + body_h + footer_h;
 
             let bx_card = if is_user {
                 area.x + area.w - bubble_max_w
@@ -448,7 +508,7 @@ pub fn draw_ai_panel(
                     },
                 );
 
-                let mut cy = cr.y + 7.0;
+                let mut cy = cr.y + 8.0;
                 if !is_user && !msg.thought.is_empty() {
                     let pill_r = RectF::new(cr.x + 12.0, cy, 96.0, 18.0);
                     let lbl = s.ai_thinking_label;
@@ -474,31 +534,157 @@ pub fn draw_ai_panel(
                     });
                     cy += 22.0;
                     if msg.thought_expanded {
-                        let th = estimate_wrapped_height(&msg.thought, text_w - 10.0, 10.5);
-                        p.text_wrap(
-                            RectF::new(cr.x + 14.0, cy, text_w - 10.0, th),
+                        p.text_wrap_top(
+                            RectF::new(cr.x + 14.0, cy, text_w - 10.0, thought_text_h),
                             &msg.thought,
                             10.5,
                             450,
                             theme.text_muted,
                             TextAlign::Left,
                         );
-                        cy += th + 2.0;
+                        cy += thought_text_h + 6.0;
                     }
                 }
 
-                p.text_wrap(
-                    RectF::new(cr.x + 13.0, cy, text_w, body_h),
-                    display_text,
-                    12.0,
-                    450,
-                    white,
-                    TextAlign::Left,
-                );
-                cy += body_h;
+                if is_user {
+                    p.text_wrap_top(
+                        RectF::new(cr.x + 13.0, cy, text_w, user_body_h),
+                        display_text,
+                        12.0,
+                        450,
+                        white,
+                        TextAlign::Left,
+                    );
+                    cy += user_body_h;
+                } else {
+                    let bx = cr.x + 13.0;
+                    for (bi, (block, bh)) in md_blocks.iter().enumerate() {
+                        match block {
+                            MdBlock::Heading { level, text } => {
+                                p.draw_styled_text(
+                                    RectF::new(bx, cy, text_w, *bh),
+                                    text,
+                                    heading_style(*level),
+                                    700,
+                                    white,
+                                    code_pill_bg,
+                                );
+                            }
+                            MdBlock::Paragraph(text) => {
+                                p.draw_styled_text(
+                                    RectF::new(bx, cy, text_w, *bh),
+                                    text,
+                                    12.0,
+                                    450,
+                                    white,
+                                    code_pill_bg,
+                                );
+                            }
+                            MdBlock::BulletItem(text) => {
+                                p.fill_ellipse(
+                                    bx + 4.0,
+                                    cy + 7.5,
+                                    2.0,
+                                    2.0,
+                                    theme.text_secondary,
+                                );
+                                p.draw_styled_text(
+                                    RectF::new(bx + 13.0, cy, (text_w - 13.0).max(40.0), *bh),
+                                    text,
+                                    12.0,
+                                    450,
+                                    white,
+                                    code_pill_bg,
+                                );
+                            }
+                            MdBlock::NumberedItem { num, text } => {
+                                p.text(
+                                    RectF::new(bx, cy, 19.0, 17.0),
+                                    num,
+                                    11.5,
+                                    550,
+                                    theme.text_secondary,
+                                    TextAlign::Left,
+                                );
+                                p.draw_styled_text(
+                                    RectF::new(bx + 20.0, cy, (text_w - 20.0).max(40.0), *bh),
+                                    text,
+                                    12.0,
+                                    450,
+                                    white,
+                                    code_pill_bg,
+                                );
+                            }
+                            MdBlock::Quote(text) => {
+                                p.fill_round_rect(
+                                    RectF::new(bx, cy + 1.0, 2.5, (*bh - 2.0).max(8.0)),
+                                    1.25,
+                                    theme.accent.with_alpha(0.70),
+                                );
+                                p.draw_styled_text(
+                                    RectF::new(bx + 10.0, cy + 1.0, (text_w - 10.0).max(40.0), *bh),
+                                    text,
+                                    11.5,
+                                    450,
+                                    theme.text_secondary,
+                                    code_pill_bg,
+                                );
+                            }
+                            MdBlock::CodeBlock {
+                                lang,
+                                code,
+                                block_idx,
+                            } => {
+                                let cb = RectF::new(bx, cy, text_w, *bh);
+                                p.fill_round_rect(cb, 10.0, code_card_bg);
+                                p.stroke_round_rect(cb, 10.0, 1.0, code_card_border);
+                                p.line(
+                                    cb.x + 8.0,
+                                    cb.y + 22.0,
+                                    cb.x + cb.w - 8.0,
+                                    cb.y + 22.0,
+                                    1.0,
+                                    Rgba::rgba8(255, 255, 255, 0.08),
+                                );
+                                let lbl = if lang.is_empty() { "code" } else { lang.as_str() };
+                                p.text(
+                                    RectF::new(cb.x + 10.0, cb.y, (cb.w - 72.0).max(40.0), 22.0),
+                                    lbl,
+                                    10.0,
+                                    500,
+                                    theme.text_muted,
+                                    TextAlign::Left,
+                                );
+                                p.pill_button(
+                                    RectF::new(cb.x + cb.w - 50.0, cb.y + 3.0, 44.0, 16.0),
+                                    s.ai_copy,
+                                    Rgba::rgba8(255, 255, 255, 0.08),
+                                    theme.text_secondary,
+                                    None,
+                                    Action::AiCopyCodeBlock(idx, *block_idx),
+                                );
+                                p.text_mono_wrap_top(
+                                    RectF::new(
+                                        cb.x + 8.0,
+                                        cb.y + 28.0,
+                                        (cb.w - 16.0).max(40.0),
+                                        (*bh - 34.0).max(14.0),
+                                    ),
+                                    code,
+                                    11.0,
+                                    code_fg,
+                                );
+                            }
+                        }
+                        cy += *bh;
+                        if bi + 1 < md_blocks.len() {
+                            cy += 5.0;
+                        }
+                    }
+                }
 
                 if !is_user && !msg.text.is_empty() {
-                    let copy_r = RectF::new(cr.x + 12.0, cy, 46.0, 18.0);
+                    let copy_r = RectF::new(cr.x + 12.0, cy + 2.0, 46.0, 18.0);
                     p.pill_button(
                         copy_r,
                         s.ai_copy,
@@ -507,17 +693,6 @@ pub fn draw_ai_panel(
                         None,
                         Action::AiCopyMessage(idx),
                     );
-                    if extract_first_code_block(&msg.text).is_some() {
-                        let code_r = RectF::new(copy_r.x + copy_r.w + 4.0, cy, 64.0, 18.0);
-                        p.pill_button(
-                            code_r,
-                            s.ai_copy_code,
-                            transparent,
-                            theme.text_secondary,
-                            None,
-                            Action::AiCopyCode(idx),
-                        );
-                    }
                 }
             }
             y += card_h + gap;
@@ -624,6 +799,52 @@ pub fn draw_ai_panel(
             Action::AiSend,
             |p, br, _| p.fluent_icon(br, icons::SEND, 13.0, obsidian),
         );
+    }
+
+    // Floating `/` hot-reloaded skill autocomplete menu above composer
+    let st = slash_t.clamp(0.0, 1.0);
+    if st > 0.01 && !slash_candidates.is_empty() {
+        let vis_count = slash_candidates.len().min(5);
+        let row_h = 28.0;
+        let pop_h = vis_count as f32 * row_h + 8.0;
+        let pop_w = (area.w - 44.0).min(380.0);
+        let base_bottom = input_y - attach_h - 6.0;
+        let pop_y = base_bottom - pop_h + (1.0 - st) * 6.0;
+        let pop_r = RectF::new(area.x, pop_y, pop_w, pop_h);
+
+        p.set_alpha(st);
+        p.fill_round_rect(pop_r, 12.0, Rgba::rgba8(14, 16, 22, 0.94));
+        p.stroke_round_rect(pop_r, 12.0, 1.0, Rgba::rgba8(255, 255, 255, 0.18));
+
+        let start_idx = slash_selected.saturating_sub(vis_count - 1);
+        for (slot, idx) in (start_idx..slash_candidates.len()).take(vis_count).enumerate() {
+            let cand = &slash_candidates[idx];
+            let row_r = RectF::new(pop_r.x + 4.0, pop_r.y + 4.0 + slot as f32 * row_h, pop_r.w - 8.0, row_h);
+            let act = Action::AiPickSlash(idx);
+            let is_sel = idx == slash_selected || p.is_hovered(act);
+            if is_sel {
+                p.fill_round_rect(row_r, 8.0, Rgba::rgba8(255, 255, 255, 0.13));
+            }
+            let cmd_w = (p.measure_text_width(&cand.command, 11.5, 600) + 12.0).clamp(64.0, 130.0);
+            p.text(
+                RectF::new(row_r.x + 8.0, row_r.y, cmd_w, row_r.h),
+                &cand.command,
+                11.5,
+                600,
+                white,
+                TextAlign::Left,
+            );
+            p.text(
+                RectF::new(row_r.x + cmd_w + 8.0, row_r.y, (row_r.w - cmd_w - 16.0).max(40.0), row_r.h),
+                &cand.desc,
+                10.5,
+                450,
+                theme.text_muted,
+                TextAlign::Right,
+            );
+            p.hit(row_r, act);
+        }
+        p.set_alpha(1.0);
     }
 
     total_h
