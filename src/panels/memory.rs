@@ -219,7 +219,7 @@ pub fn draw_memory_panel(
     );
 
     // Borderless list viewport with directional slide-fade reveal on filter switch
-    let list_r = RectF::new(area.x, fy + 30.0, area.w, (area.h - 68.0).max(40.0));
+    let list_r = RectF::new(area.x, fy + 30.0, (area.w - 8.0).max(120.0), (area.h - 68.0).max(40.0));
     let rev = list_reveal.clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - rev).powi(3);
     let x_shift = if rev < 0.999 {
@@ -624,6 +624,7 @@ pub fn draw_memory_panel(
 
     p.set_alpha(1.0);
     p.pop_clip();
+    p.draw_slim_scrollbar(area.x + area.w, list_r.y, list_r.h, total_h, scroll_y);
     total_h
 }
 

@@ -5,6 +5,7 @@
 mod ai;
 mod anim;
 mod app;
+mod app_icons;
 mod config;
 mod controls;
 mod events;
@@ -12,6 +13,7 @@ mod i18n;
 mod memory;
 mod music;
 mod net;
+mod notifications;
 mod osd;
 mod panels;
 mod pilot;
@@ -47,6 +49,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::w;
 
 fn main() {
+    // 0. Guarantee Windows native toast notifications are restored on any unexpected panic.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        controls::dnd::restore_native_toast_suppression_if_active();
+        default_hook(info);
+    }));
+
+    // 0b. One-shot upgrade guard: ensure native taskbars are visible for users migrating from Dock builds.
+    app_icons::ensure_native_taskbars_visible();
+
     // 1. Per-monitor V2 DPI awareness before creating any window.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

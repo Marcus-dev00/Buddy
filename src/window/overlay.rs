@@ -233,7 +233,14 @@ unsafe extern "system" fn overlay_wnd_proc(
                 app.on_display_change();
                 return LRESULT(0);
             }
+            windows::Win32::UI::WindowsAndMessaging::WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    crate::controls::dnd::restore_native_toast_suppression_if_active();
+                }
+                return LRESULT(0);
+            }
             windows::Win32::UI::WindowsAndMessaging::WM_DESTROY => {
+                crate::controls::dnd::restore_native_toast_suppression_if_active();
                 unsafe { PostQuitMessage(0) };
                 return LRESULT(0);
             }

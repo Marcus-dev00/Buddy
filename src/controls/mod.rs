@@ -18,15 +18,16 @@ use windows::Win32::System::Power::{
 
 use crate::events::{AppEvent, EventBus};
 
-pub use audio::AppAudioSession;
+pub use audio::{AppAudioSession, AudioDeviceInfo};
 pub use radios::RadioAvailability;
 
 #[derive(Clone, Debug, Default)]
 pub struct ControlsSnapshot {
     pub master_vol: u8,
     pub master_muted: bool,
-    #[allow(dead_code)]
     pub mic_muted: Option<bool>,
+    pub output_devices: Vec<AudioDeviceInfo>,
+    pub input_devices: Vec<AudioDeviceInfo>,
     pub brightness: Option<u8>,
     pub wifi: RadioAvailability,
     pub bluetooth: RadioAvailability,
@@ -42,6 +43,8 @@ pub enum ControlsAction {
     SetMasterVol(u8),
     ToggleMasterMute,
     ToggleMicMute,
+    SetOutputDevice(String),
+    SetInputDevice(String),
     SetBrightness(u8),
     ToggleWifi,
     ToggleBluetooth,
@@ -152,6 +155,8 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
             master_vol: vol,
             master_muted: muted,
             mic_muted: audio::get_mic_muted(),
+            output_devices: audio::list_audio_devices(false),
+            input_devices: audio::list_audio_devices(true),
             brightness: bp.get(),
             wifi,
             bluetooth,
@@ -192,6 +197,14 @@ fn worker_loop(rx: Receiver<ControlsAction>, bus: EventBus, keep_awake: Arc<Atom
             }
             ControlsAction::ToggleMicMute => {
                 audio::toggle_mic_mute();
+                send_snapshot(&mut brightness_probe);
+            }
+            ControlsAction::SetOutputDevice(id) => {
+                audio::set_default_audio_device(&id);
+                send_snapshot(&mut brightness_probe);
+            }
+            ControlsAction::SetInputDevice(id) => {
+                audio::set_default_audio_device(&id);
                 send_snapshot(&mut brightness_probe);
             }
             ControlsAction::SetBrightness(v) => {

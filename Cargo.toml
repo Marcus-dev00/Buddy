@@ -1,6 +1,6 @@
 [package]
 name = "buddy"
-version = "2.0.2"
+version = "2.0.3"
 authors = ["Marcus"]
 description = "A lightweight pure-Rust native Dynamic Island for Windows with AI and App Pilot."
 edition = "2024"
@@ -81,6 +81,7 @@ windows = { version = "0.62.2", features = [
   "Win32_System_WinRT_Composition",
   "Win32_System_WinRT_Graphics_Direct2D",
   "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_Ime",
   "Win32_UI_Input_KeyboardAndMouse",

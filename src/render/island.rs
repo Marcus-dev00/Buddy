@@ -40,22 +40,22 @@ use windows_numerics::{Vector2, Vector3};
 use crate::anim::{
     sample_morph_keyframes, sample_pill_slide_keyframes, sample_shake_keyframes, MorphSample,
 };
-use crate::config::{MotionProfile, Theme};
+use crate::config::{IslandSize, MotionProfile, Theme};
 use crate::presence::{IslandMode, IslandShape, RectF, CANVAS_W};
 use crate::render::acrylic::create_frosted_backdrop_brush;
 use crate::render::device::{to_winrt_color, RenderDevice};
 
 const EYE_TEX_W: u32 = 64;
 const EYE_TEX_H: u32 = 92;
-const EYE_BASE_W_DIP: f32 = 16.4;
-const EYE_BASE_H_DIP: f32 = 25.6;
-const EYE_GAP_DIP: f32 = 26.0;
-const EYE_NOTCH_H_DIP: f32 = 48.0;
+const EYE_BASE_W_DIP: f32 = 19.2;
+const EYE_BASE_H_DIP: f32 = 30.0;
+const EYE_GAP_DIP: f32 = 30.0;
+const EYE_NOTCH_H_DIP: f32 = 56.0;
 const BEZIER_K: f32 = 0.552_284_8;
 const EAR_H_HANDLE: f32 = 0.48;
 const EAR_V_HANDLE: f32 = 0.46;
 const EAR_Y_RATIO: f32 = 1.28;
-const BORDER_FADE_END_DIP: f32 = 22.0;
+const BORDER_FADE_END_DIP: f32 = 26.0;
 
 fn uses_glass_surface(mode: IslandMode) -> bool {
     matches!(
@@ -336,6 +336,7 @@ pub struct IslandVisual {
     _target: DesktopWindowTarget,
     _root: ContainerVisual,
     shell: ContainerVisual,
+    clip: CompositionGeometricClip,
     clip_geom: CompositionPathGeometry,
     backdrop: SpriteVisual,
     tint_brush: CompositionColorBrush,
@@ -363,6 +364,9 @@ pub struct IslandVisual {
     right_eye: SpriteVisual,
     eye_surface: CompositionDrawingSurface,
     eye_hovered: bool,
+    eye_size: IslandSize,
+    eye_base_y_px: f32,
+    eyes_shown_at: Instant,
 
     cached_blur: bool,
     slim_tint: windows::UI::Color,
@@ -563,6 +567,7 @@ impl IslandVisual {
             _target: target,
             _root: root,
             shell,
+            clip,
             clip_geom,
             backdrop,
             tint_brush,
@@ -588,6 +593,9 @@ impl IslandVisual {
             right_eye,
             eye_surface,
             eye_hovered: false,
+            eye_size: IslandSize::Normal,
+            eye_base_y_px: (EYE_NOTCH_H_DIP * 0.5) * scale - (EYE_BASE_H_DIP * scale) * 0.5,
+            eyes_shown_at: Instant::now(),
             cached_blur: false,
             slim_tint: to_winrt_color(theme.slim_tint),
             expanded_tint: to_winrt_color(theme.tint),
@@ -609,46 +617,35 @@ impl IslandVisual {
         Ok(vis)
     }
 
-    pub fn recreate_surface(&mut self, device: &RenderDevice, scale: f32) -> Result<()> {
-        self.current_scale = scale;
+    /// Updates GPU Buddy eyes & inner border fade for the active `IslandSize` tier.
+    pub fn set_island_size(&mut self, size: IslandSize, scale: f32) {
+        self.eye_size = size;
+        let (eye_w, eye_h, eye_gap, notch_h, fade_end) = size.eye_metrics();
         let w_px = (self.surface_w_dip * scale).round().max(1.0);
-        let h_px = (self.surface_h_dip * scale).round().max(1.0);
-        let sz = Vector2 { X: w_px, Y: h_px };
-        self._root.SetSize(sz)?;
-        self.shell.SetSize(sz)?;
-        self.border_visual.SetSize(sz)?;
-        self.border_brush.SetEndPoint(Vector2 {
+        let _ = self.border_brush.SetEndPoint(Vector2 {
             X: 0.0,
-            Y: BORDER_FADE_END_DIP * scale,
-        })?;
-        self.border_shape
-            .SetStrokeThickness((1.6 * scale).max(1.2))?;
-        self.surface = device.create_surface(w_px, h_px)?;
-        self.content_brush.SetSurface(&self.surface)?;
-        self.content_visual.SetSize(sz)?;
+            Y: fade_end * scale,
+        });
         let eyes_sz = Vector2 {
             X: w_px,
-            Y: (EYE_NOTCH_H_DIP * scale).round(),
+            Y: (notch_h * scale).round(),
         };
-        self.eyes_layer.SetSize(eyes_sz)?;
-        self.eyes_layer.SetCenterPoint(Vector3 {
+        let _ = self.eyes_layer.SetSize(eyes_sz);
+        let _ = self.eyes_layer.SetCenterPoint(Vector3 {
             X: eyes_sz.X * 0.5,
             Y: eyes_sz.Y * 0.5,
             Z: 0.0,
-        })?;
-        let _ = device.upload_bgra_surface(
-            &self.eye_surface,
-            EYE_TEX_W,
-            EYE_TEX_H,
-            &build_eye_core_bgra(),
-        );
+        });
         let cx_dip = self.surface_w_dip * 0.5;
+        let base_y_px = (notch_h * 0.5) * scale - (eye_h * scale) * 0.5;
+        self.eye_base_y_px = base_y_px;
         for (v, x_dip) in [
-            (&self.left_eye, cx_dip - EYE_GAP_DIP),
-            (&self.right_eye, cx_dip + EYE_GAP_DIP),
+            (&self.left_eye, cx_dip - eye_gap),
+            (&self.right_eye, cx_dip + eye_gap),
         ] {
-            let w = EYE_BASE_W_DIP * scale;
-            let h = EYE_BASE_H_DIP * scale;
+            let w = eye_w * scale;
+            let h = eye_h * scale;
+            let _ = v.StopAnimation(h!("Offset.Y"));
             let _ = v.SetSize(Vector2 { X: w, Y: h });
             let _ = v.SetCenterPoint(Vector3 {
                 X: w * 0.5,
@@ -657,10 +654,32 @@ impl IslandVisual {
             });
             let _ = v.SetOffset(Vector3 {
                 X: x_dip * scale - w * 0.5,
-                Y: (EYE_NOTCH_H_DIP * 0.5) * scale - h * 0.5,
+                Y: base_y_px,
                 Z: 0.0,
             });
         }
+    }
+
+    pub fn recreate_surface(&mut self, device: &RenderDevice, scale: f32) -> Result<()> {
+        self.current_scale = scale;
+        let w_px = (self.surface_w_dip * scale).round().max(1.0);
+        let h_px = (self.surface_h_dip * scale).round().max(1.0);
+        let sz = Vector2 { X: w_px, Y: h_px };
+        self._root.SetSize(sz)?;
+        self.shell.SetSize(sz)?;
+        self.border_visual.SetSize(sz)?;
+        self.border_shape
+            .SetStrokeThickness((1.6 * scale).max(1.2))?;
+        self.surface = device.create_surface(w_px, h_px)?;
+        self.content_brush.SetSurface(&self.surface)?;
+        self.content_visual.SetSize(sz)?;
+        let _ = device.upload_bgra_surface(
+            &self.eye_surface,
+            EYE_TEX_W,
+            EYE_TEX_H,
+            &build_eye_core_bgra(),
+        );
+        self.set_island_size(self.eye_size, scale);
         self.set_shape_immediate(device, self.current_shape, scale)?;
         Ok(())
     }
@@ -736,10 +755,12 @@ impl IslandVisual {
         self.active_morph = None;
         let path = build_notch_path(device.d2d_factory(), shape, scale)?;
         let border_path = build_notch_border_path(device.d2d_factory(), shape, scale)?;
-        let _ = self.clip_geom.StopAnimation(h!("Path"));
-        self.clip_geom.SetPath(&path)?;
-        let _ = self.border_geom.StopAnimation(h!("Path"));
-        self.border_geom.SetPath(&border_path)?;
+        let new_clip_geom = device.compositor.CreatePathGeometryWithPath(&path)?;
+        let new_border_geom = device.compositor.CreatePathGeometryWithPath(&border_path)?;
+        self.clip.SetGeometry(&new_clip_geom)?;
+        self.border_shape.SetGeometry(&new_border_geom)?;
+        self.clip_geom = new_clip_geom;
+        self.border_geom = new_border_geom;
         Ok(())
     }
 
@@ -1203,11 +1224,14 @@ impl IslandVisual {
         self.last_eyes_visible = visible;
         let c = &device.compositor;
         if visible {
+            self.eyes_shown_at = Instant::now();
             let _ = self.eyes_layer.SetIsVisible(true);
             self.eye_hovered = false;
             self.spring_eyes_offset(device, 0.0, 0.0, MotionProfile::Reduced);
             let _ = self.eyes_layer.StopAnimation(h!("Opacity"));
             let _ = self.eyes_layer.StopAnimation(h!("Scale"));
+            let _ = self.eyes_layer.StopAnimation(h!("Scale.X"));
+            let _ = self.eyes_layer.StopAnimation(h!("Scale.Y"));
             let _ = self.eyes_layer.SetOpacity(1.0);
             let _ = self.eyes_layer.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 });
             if profile != MotionProfile::Reduced {
@@ -1249,6 +1273,22 @@ impl IslandVisual {
         } else {
             let _ = self.eyes_layer.StopAnimation(h!("Opacity"));
             let _ = self.eyes_layer.StopAnimation(h!("Scale"));
+            let _ = self.eyes_layer.StopAnimation(h!("Scale.X"));
+            let _ = self.eyes_layer.StopAnimation(h!("Scale.Y"));
+            let _ = self.left_eye.StopAnimation(h!("Offset.Y"));
+            let _ = self.right_eye.StopAnimation(h!("Offset.Y"));
+            let lo = self.left_eye.Offset().unwrap_or_default();
+            let ro = self.right_eye.Offset().unwrap_or_default();
+            let _ = self.left_eye.SetOffset(Vector3 {
+                X: lo.X,
+                Y: self.eye_base_y_px,
+                Z: 0.0,
+            });
+            let _ = self.right_eye.SetOffset(Vector3 {
+                X: ro.X,
+                Y: self.eye_base_y_px,
+                Z: 0.0,
+            });
             if profile == MotionProfile::Reduced {
                 let _ = self.eyes_layer.SetOpacity(0.0);
                 let _ = self.eyes_layer.SetIsVisible(false);
@@ -1373,19 +1413,85 @@ impl IslandVisual {
         let _ = self.right_eye.StartAnimation(h!("Scale"), &kf);
     }
 
-    /// Gentle 180Hz GPU volume-preserving music rhythm bounce on pure-white eyes.
-    pub fn animate_eyes_rhythm(&self, device: &RenderDevice, level: f32) {
-        if !self.last_eyes_visible {
+    /// Natural, upright 180Hz GPU music rhythm: uniform breathing scale on `eyes_layer`
+    /// plus a subtle synchronized vertical nod on `left_eye`/`right_eye` (zero distortion,
+    /// zero seesaw tilt, and zero collision with per-eye blinks or cursor look tracking).
+    pub fn animate_eyes_rhythm(
+        &self,
+        device: &RenderDevice,
+        level: f32,
+        phase: f32,
+        playing: bool,
+        profile: MotionProfile,
+    ) {
+        if !self.last_eyes_visible || self.eyes_shown_at.elapsed().as_millis() < 260 {
             return;
         }
-        let lvl = level.clamp(0.0, 1.0);
-        let sy = 1.0 + lvl * 0.22;
-        let sx = 1.0 / sy.sqrt();
-        if let Ok(sc) = device.compositor.CreateVector3KeyFrameAnimation() {
-            let _ = sc.SetDuration(ts_ms(110));
-            let _ = sc.InsertKeyFrame(1.0, Vector3 { X: sx, Y: sy, Z: 1.0 });
-            let _ = self.left_eye.StartAnimation(h!("Scale"), &sc);
-            let _ = self.right_eye.StartAnimation(h!("Scale"), &sc);
+        let c = &device.compositor;
+        if profile == MotionProfile::Reduced {
+            let _ = self.eyes_layer.StopAnimation(h!("Scale.X"));
+            let _ = self.eyes_layer.StopAnimation(h!("Scale.Y"));
+            let _ = self.eyes_layer.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 });
+            let _ = self.left_eye.StopAnimation(h!("Offset.Y"));
+            let _ = self.right_eye.StopAnimation(h!("Offset.Y"));
+            let lo = self.left_eye.Offset().unwrap_or_default();
+            let ro = self.right_eye.Offset().unwrap_or_default();
+            let _ = self.left_eye.SetOffset(Vector3 {
+                X: lo.X,
+                Y: self.eye_base_y_px,
+                Z: 0.0,
+            });
+            let _ = self.right_eye.SetOffset(Vector3 {
+                X: ro.X,
+                Y: self.eye_base_y_px,
+                Z: 0.0,
+            });
+            return;
+        }
+
+        let damping = if profile == MotionProfile::Bouncy {
+            0.74
+        } else {
+            0.90
+        };
+        let make_spring = |target: f32| {
+            let sp = c.CreateSpringScalarAnimation().ok()?;
+            let _ = sp.SetDampingRatio(damping);
+            let _ = sp.SetPeriod(ts_ms(90));
+            let boxed = PropertyValue::CreateSingle(target).ok()?;
+            let iref = boxed.cast::<IReference<f32>>().ok()?;
+            let _ = sp.SetFinalValue(&iref);
+            Some(sp)
+        };
+
+        let (target_scale, target_y) = if !playing {
+            (1.0, self.eye_base_y_px)
+        } else {
+            let lvl = level.clamp(0.0, 1.0);
+            let breath = ((phase * 2.8).sin() * 0.5 + 0.5) * 0.025;
+            let amp = if profile == MotionProfile::Bouncy {
+                0.11
+            } else {
+                0.07
+            };
+            let s = 1.0 + lvl * amp + breath;
+            let nod_px = lvl
+                * if profile == MotionProfile::Bouncy {
+                    2.8
+                } else {
+                    1.6
+                }
+                * self.current_scale;
+            (s, self.eye_base_y_px + nod_px)
+        };
+
+        if let Some(sp) = make_spring(target_scale) {
+            let _ = self.eyes_layer.StartAnimation(h!("Scale.X"), &sp);
+            let _ = self.eyes_layer.StartAnimation(h!("Scale.Y"), &sp);
+        }
+        if let Some(sp) = make_spring(target_y) {
+            let _ = self.left_eye.StartAnimation(h!("Offset.Y"), &sp);
+            let _ = self.right_eye.StartAnimation(h!("Offset.Y"), &sp);
         }
     }
 
@@ -1439,15 +1545,15 @@ mod tests {
     #[test]
     fn notch_geometry_metrics_never_invert_across_all_modes() {
         let shapes = [
-            target_shape(IslandMode::Hidden, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Slim, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, false, PanelId::Home, None, true, 0, CANVAS_W),
-            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, true, PanelId::Home, None, true, 0, CANVAS_W),
-            target_shape(IslandMode::TimerBar, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Osd, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W),
-            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, true, 2, CANVAS_W),
-            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W),
+            target_shape(IslandMode::Hidden, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W),
+            target_shape(IslandMode::Slim, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, false, PanelId::Home, None, true, false, 0, 0, IslandSize::Normal, CANVAS_W),
+            target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, true, PanelId::Home, None, true, false, 0, 0, IslandSize::Large, CANVAS_W),
+            target_shape(IslandMode::TimerBar, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W),
+            target_shape(IslandMode::Osd, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W),
+            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, true, true, 2, 0, IslandSize::Large, CANVAS_W),
+            target_shape(IslandMode::Expanded, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::General), false, false, 0, 0, IslandSize::Compact, CANVAS_W),
         ];
         for scale in [1.0f32, 1.25f32] {
             for shape in shapes {

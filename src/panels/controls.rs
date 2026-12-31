@@ -19,11 +19,22 @@ fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioPickerKind {
+    Output,
+    Input,
+}
+
 pub struct ControlsAnimState {
     pub tile_springs: [Spring; 5],
     pub vol_spring: Spring,
     pub brightness_spring: Spring,
     pub lyrics_btn_spring: Spring,
+    pub lyrics_stage_open: bool,
+    pub lyrics_stage_spring: Spring,
+    pub audio_picker: Option<AudioPickerKind>,
+    pub last_audio_picker: AudioPickerKind,
+    pub audio_picker_spring: Spring,
     pub initialized: bool,
 }
 
@@ -34,16 +45,60 @@ impl Default for ControlsAnimState {
             vol_spring: Spring::new(0.0),
             brightness_spring: Spring::new(0.0),
             lyrics_btn_spring: Spring::new(0.0),
+            lyrics_stage_open: false,
+            lyrics_stage_spring: Spring::new(0.0),
+            audio_picker: None,
+            last_audio_picker: AudioPickerKind::Output,
+            audio_picker_spring: Spring::new(0.0),
             initialized: false,
         }
     }
 }
 
 impl ControlsAnimState {
+    pub fn set_audio_picker(&mut self, picker: Option<AudioPickerKind>, reduced: bool) {
+        if let Some(k) = picker {
+            self.last_audio_picker = k;
+            if self.lyrics_stage_open {
+                self.lyrics_stage_open = false;
+                self.lyrics_stage_spring.set_target(0.0);
+                self.lyrics_btn_spring.set_target(0.0);
+                if reduced {
+                    self.lyrics_stage_spring.snap();
+                    self.lyrics_btn_spring.snap();
+                }
+            }
+        }
+        self.audio_picker = picker;
+        self.audio_picker_spring
+            .set_target(if picker.is_some() { 1.0 } else { 0.0 });
+        if reduced {
+            self.audio_picker_spring.snap();
+        }
+    }
+
+    pub fn set_lyrics_stage(&mut self, open: bool, reduced: bool) {
+        self.lyrics_stage_open = open;
+        self.lyrics_stage_spring
+            .set_target(if open { 1.0 } else { 0.0 });
+        self.lyrics_btn_spring
+            .set_target(if open { 1.0 } else { 0.0 });
+        if open && self.audio_picker.is_some() {
+            self.audio_picker = None;
+            self.audio_picker_spring.set_target(0.0);
+            if reduced {
+                self.audio_picker_spring.snap();
+            }
+        }
+        if reduced {
+            self.lyrics_stage_spring.snap();
+            self.lyrics_btn_spring.snap();
+        }
+    }
+
     pub fn sync_targets(
         &mut self,
         snap: &ControlsSnapshot,
-        synced_lyrics: bool,
         snap_vol: bool,
         snap_brightness: bool,
         snap_all: bool,
@@ -66,7 +121,7 @@ impl ControlsAnimState {
         self.brightness_spring
             .set_target(snap.brightness.unwrap_or(0) as f32 / 100.0);
         self.lyrics_btn_spring
-            .set_target(synced_lyrics as u8 as f32);
+            .set_target(self.lyrics_stage_open as u8 as f32);
 
         if snap_all || !self.initialized {
             for sp in &mut self.tile_springs {
@@ -75,6 +130,7 @@ impl ControlsAnimState {
             self.vol_spring.snap();
             self.brightness_spring.snap();
             self.lyrics_btn_spring.snap();
+            self.lyrics_stage_spring.snap();
             self.initialized = true;
         } else {
             if snap_vol {
@@ -91,6 +147,8 @@ impl ControlsAnimState {
             || !self.vol_spring.is_settled(0.003)
             || !self.brightness_spring.is_settled(0.003)
             || !self.lyrics_btn_spring.is_settled(0.003)
+            || !self.lyrics_stage_spring.is_settled(0.004)
+            || !self.audio_picker_spring.is_settled(0.004)
     }
 
     pub fn step(&mut self, dt: f32, profile: MotionProfile) {
@@ -101,6 +159,8 @@ impl ControlsAnimState {
             self.vol_spring.snap();
             self.brightness_spring.snap();
             self.lyrics_btn_spring.snap();
+            self.lyrics_stage_spring.snap();
+            self.audio_picker_spring.snap();
             return;
         }
         let tile_zeta = if profile == MotionProfile::Bouncy {
@@ -117,6 +177,19 @@ impl ControlsAnimState {
         self.lyrics_btn_spring.step(dt, 26.0, tile_zeta);
         if self.lyrics_btn_spring.is_settled(0.003) {
             self.lyrics_btn_spring.snap();
+        }
+        let picker_zeta = if profile == MotionProfile::Bouncy {
+            0.84
+        } else {
+            0.98
+        };
+        self.lyrics_stage_spring.step(dt, 22.0, picker_zeta);
+        if self.lyrics_stage_spring.is_settled(0.004) {
+            self.lyrics_stage_spring.snap();
+        }
+        self.audio_picker_spring.step(dt, 22.0, picker_zeta);
+        if self.audio_picker_spring.is_settled(0.004) {
+            self.audio_picker_spring.snap();
         }
         self.vol_spring.step(dt, 28.0, 0.94);
         if self.vol_spring.is_settled(0.003) {
@@ -206,8 +279,228 @@ pub fn draw_controls_panel(
     p.hit(vol_r, Action::MasterVolStart);
     p.hit(mute_r, Action::ToggleMasterMute);
 
+    // 1b. Compact dual Output / Input audio device selector pills
+    let dev_gap = 8.0;
+    let dev_y = vol_r.y + pill_h + 6.0;
+    let dev_h = 28.0;
+    let dev_w = (area.w - dev_gap) * 0.5;
+    let out_r = RectF::new(area.x, dev_y, dev_w, dev_h);
+    let in_r = RectF::new(area.x + dev_w + dev_gap, dev_y, dev_w, dev_h);
+    let out_open = anim.audio_picker == Some(AudioPickerKind::Output);
+    let in_open = anim.audio_picker == Some(AudioPickerKind::Input);
+
+    let out_name = snap
+        .output_devices
+        .iter()
+        .find(|d| d.is_default)
+        .or_else(|| snap.output_devices.first())
+        .map(|d| d.name.as_str())
+        .unwrap_or(s.controls_audio_output);
+    let in_name = snap
+        .input_devices
+        .iter()
+        .find(|d| d.is_default)
+        .or_else(|| snap.input_devices.first())
+        .map(|d| d.name.as_str())
+        .unwrap_or(s.controls_audio_input);
+
+    let out_act = Action::ToggleAudioPicker(0);
+    let out_hov = p.is_hovered(out_act);
+    p.fill_round_rect(
+        out_r,
+        14.0,
+        if out_open {
+            Rgba::rgba8(255, 255, 255, 0.14)
+        } else if out_hov {
+            Rgba::rgba8(255, 255, 255, 0.10)
+        } else {
+            theme.surface_elevated
+        },
+    );
+    p.stroke_round_rect(
+        out_r,
+        14.0,
+        1.0,
+        if out_open {
+            Rgba::rgba8(255, 255, 255, 0.34)
+        } else {
+            theme.border
+        },
+    );
+    p.fluent_icon(
+        RectF::new(out_r.x + 8.0, out_r.y + 4.0, 20.0, 20.0),
+        icons::VOLUME,
+        12.0,
+        if out_open { white } else { theme.text_secondary },
+    );
+    p.text(
+        RectF::new(out_r.x + 30.0, out_r.y, out_r.w - 52.0, out_r.h),
+        out_name,
+        11.0,
+        500,
+        if out_open { white } else { theme.text_secondary },
+        TextAlign::Left,
+    );
+    p.fluent_icon(
+        RectF::new(out_r.x + out_r.w - 22.0, out_r.y + 4.0, 16.0, 20.0),
+        icons::CHEVRON_DOWN,
+        9.5,
+        if out_open { white } else { theme.text_muted },
+    );
+    p.hit(out_r, out_act);
+
+    let in_act = Action::ToggleAudioPicker(1);
+    let in_hov = p.is_hovered(in_act);
+    let mic_muted = snap.mic_muted == Some(true);
+    let mic_btn = RectF::new(in_r.x + 2.0, in_r.y + 1.0, 26.0, 26.0);
+    let mic_hov = p.is_hovered(Action::ToggleMicMute);
+    p.fill_round_rect(
+        in_r,
+        14.0,
+        if in_open {
+            Rgba::rgba8(255, 255, 255, 0.14)
+        } else if in_hov {
+            Rgba::rgba8(255, 255, 255, 0.10)
+        } else {
+            theme.surface_elevated
+        },
+    );
+    p.stroke_round_rect(
+        in_r,
+        14.0,
+        1.0,
+        if in_open {
+            Rgba::rgba8(255, 255, 255, 0.34)
+        } else {
+            theme.border
+        },
+    );
+    if mic_hov {
+        p.fill_ellipse(
+            mic_btn.x + 13.0,
+            mic_btn.y + 13.0,
+            11.0,
+            11.0,
+            Rgba::rgba8(255, 255, 255, 0.12),
+        );
+    }
+    p.fluent_icon(
+        mic_btn,
+        if mic_muted { icons::MIC_OFF } else { icons::MIC },
+        12.0,
+        if mic_muted {
+            Rgba::rgba8(251, 113, 133, 0.96)
+        } else if in_open {
+            white
+        } else {
+            theme.text_secondary
+        },
+    );
+    p.text(
+        RectF::new(in_r.x + 30.0, in_r.y, in_r.w - 52.0, in_r.h),
+        in_name,
+        11.0,
+        500,
+        if in_open { white } else { theme.text_secondary },
+        TextAlign::Left,
+    );
+    p.fluent_icon(
+        RectF::new(in_r.x + in_r.w - 22.0, in_r.y + 4.0, 16.0, 20.0),
+        icons::CHEVRON_DOWN,
+        9.5,
+        if in_open { white } else { theme.text_muted },
+    );
+    p.hit(in_r, in_act);
+    p.hit(mic_btn, Action::ToggleMicMute);
+
+    // 1c. Spring-animated expandable audio device list
+    let mut next_y = dev_y + dev_h + 8.0;
+    let picker_t = anim.audio_picker_spring.pos.clamp(0.0, 1.0);
+    if picker_t > 0.01 {
+        let active_kind = anim.audio_picker.unwrap_or(anim.last_audio_picker);
+        let devices = match active_kind {
+            AudioPickerKind::Output => &snap.output_devices,
+            AudioPickerKind::Input => &snap.input_devices,
+        };
+        let vis_rows = devices.len().clamp(1, 5);
+        let full_h = 6.0 + vis_rows as f32 * 28.0;
+        let cur_h = full_h * picker_t;
+        let list_r = RectF::new(area.x, dev_y + dev_h + 6.0, area.w, cur_h);
+        p.fill_round_rect(
+            list_r,
+            12.0,
+            Rgba::rgba8(255, 255, 255, 0.055 * picker_t),
+        );
+        p.stroke_round_rect(
+            list_r,
+            12.0,
+            1.0,
+            theme.border.with_alpha(theme.border.a * picker_t),
+        );
+        p.push_clip(list_r);
+        if devices.is_empty() {
+            p.text(
+                list_r,
+                s.controls_audio_no_devices,
+                11.0,
+                450,
+                theme.text_muted.with_alpha(theme.text_muted.a * picker_t),
+                TextAlign::Center,
+            );
+        } else {
+            for (idx, dev) in devices.iter().take(5).enumerate() {
+                let row_slide = (1.0 - picker_t) * (6.0 + idx as f32 * 2.5);
+                let rr = RectF::new(
+                    list_r.x + 5.0,
+                    list_r.y + 4.0 + idx as f32 * 28.0 + row_slide,
+                    list_r.w - 10.0,
+                    26.0,
+                );
+                let act = match active_kind {
+                    AudioPickerKind::Output => Action::SelectOutputDevice(idx),
+                    AudioPickerKind::Input => Action::SelectInputDevice(idx),
+                };
+                let hov = anim.audio_picker.is_some() && p.is_hovered(act);
+                if dev.is_default {
+                    p.fill_round_rect(
+                        rr,
+                        9.0,
+                        Rgba::rgba8(255, 255, 255, (if hov { 0.16 } else { 0.11 }) * picker_t),
+                    );
+                } else if hov {
+                    p.fill_round_rect(rr, 9.0, Rgba::rgba8(255, 255, 255, 0.08 * picker_t));
+                }
+                if dev.is_default {
+                    p.fluent_icon(
+                        RectF::new(rr.x + 6.0, rr.y + 3.0, 20.0, 20.0),
+                        icons::CHECK,
+                        11.0,
+                        white.with_alpha(picker_t),
+                    );
+                }
+                p.text(
+                    RectF::new(rr.x + 28.0, rr.y, rr.w - 36.0, rr.h),
+                    &dev.name,
+                    11.2,
+                    if dev.is_default { 600 } else { 450 },
+                    if dev.is_default {
+                        white.with_alpha(picker_t)
+                    } else {
+                        theme.text_secondary.with_alpha(theme.text_secondary.a * picker_t)
+                    },
+                    TextAlign::Left,
+                );
+                if anim.audio_picker.is_some() {
+                    p.hit(rr, act);
+                }
+            }
+        }
+        p.pop_clip();
+        next_y += cur_h + 6.0 * picker_t;
+    }
+
     // 2. Pixel-accurate full-width Brightness capsule slider
-    let br_r = RectF::new(area.x, vol_r.y + pill_h + 8.0, area.w, pill_h);
+    let br_r = RectF::new(area.x, next_y, area.w, pill_h);
     let br_avail = snap.brightness.is_some();
     let br_pct = snap.brightness.unwrap_or(0);
     let br_frac = if anim.initialized {
@@ -486,14 +779,14 @@ mod tests {
         snap.brightness = Some(40);
 
         let mut anim = ControlsAnimState::default();
-        anim.sync_targets(&snap, false, false, false, false);
+        anim.sync_targets(&snap, false, false, false);
         assert!(!anim.is_animating());
         assert_eq!(anim.vol_spring.pos, 0.5);
 
         snap.wifi.on = true;
         snap.master_vol = 80;
         snap.brightness = Some(75);
-        anim.sync_targets(&snap, true, true, false, false);
+        anim.sync_targets(&snap, true, false, false);
         // Active drag snaps volume immediately while wifi & brightness glide smoothly
         assert_eq!(anim.vol_spring.pos, 0.8);
         assert!(anim.is_animating());
@@ -504,6 +797,32 @@ mod tests {
         assert!(!anim.is_animating());
         assert_eq!(anim.tile_springs[0].pos, 1.0);
         assert_eq!(anim.brightness_spring.pos, 0.75);
+
+        // Lyrics stage opens smoothly and mutually excludes audio picker.
+        anim.set_audio_picker(Some(AudioPickerKind::Output), false);
+        assert!(anim.is_animating());
+        for _ in 0..80 {
+            anim.step(1.0 / 60.0, MotionProfile::Bouncy);
+        }
+        assert!(!anim.is_animating());
+        assert_eq!(anim.audio_picker_spring.pos, 1.0);
+
+        anim.set_lyrics_stage(true, false);
+        assert!(anim.lyrics_stage_open);
+        assert_eq!(anim.audio_picker, None);
+        for _ in 0..80 {
+            anim.step(1.0 / 60.0, MotionProfile::Bouncy);
+        }
+        assert!(!anim.is_animating());
+        assert_eq!(anim.lyrics_stage_spring.pos, 1.0);
         assert_eq!(anim.lyrics_btn_spring.pos, 1.0);
+        assert_eq!(anim.audio_picker_spring.pos, 0.0);
+
+        anim.set_audio_picker(Some(AudioPickerKind::Input), true);
+        assert!(!anim.lyrics_stage_open);
+        assert_eq!(anim.lyrics_stage_spring.pos, 0.0);
+        assert_eq!(anim.audio_picker_spring.pos, 1.0);
+        anim.set_audio_picker(None, true);
+        assert_eq!(anim.audio_picker_spring.pos, 0.0);
     }
 }

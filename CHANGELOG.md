@@ -2,6 +2,19 @@
 
 All notable changes to **Buddy** are documented in this file.
 
+## [2.0.3] - 2026-12-31
+
+### Added
+- **Native Notification Center (`Notifications` / `通知` Tab) & Dynamic Island Banner Takeover**: Real-time SQLite watcher on Windows Action Center (`wpndatabase.db`) with grouped translucent frosted-glass cards, native app icon extraction + monochrome monogram fallback, anchored stack expand/collapse, clear-all, reversible Windows Focus Assist (`Alarms Only`) native toast suppression (`notif_takeover` toggle, unconditionally restored on disable, exit, shutdown, or panic), whisper-soft native chime (`notif_sound` toggle), and 2-line Dynamic Island notification banners (`OsdKind::Notification`) while keeping the collapsed notch pure with zero badge clutter.
+- **Immersive Lyrics & Expandable 3-Line Lyrics Stage**: Upgraded the collapsed live-media pill with ambient album-color glow, larger cover art, 5-bar equalizer, smooth vertical line roll + edge-fade horizontal marquee, and rising next-line preview; added an expandable Apple Music-style 3-line lyrics stage inside **Home** (`AA` toggle) featuring drifting album-color backdrop glows, dim previous line, crisp bold current line, intro breathing dots, and soft next-line preview.
+- **In-Island Audio Device Switcher**: Built-in Windows Core Audio output & input endpoint enumeration and one-click switching directly inside **Home**.
+- **Dynamic Island Size Setting**: Added `Compact / Normal / Large` (`小 / 标准 / 大`) size selector in **Settings → General**.
+
+### Improved & Fixed
+- **Natural Buddy Eyes Music Rhythm**: Upgraded WASAPI loopback reactivity with AGC + beat onset emphasis, multi-format (`Float32` / `PCM 16/24/32` + `WAVEFORMATEXTENSIBLE`) capture, and automatic default playback device rebinding; added flanking 5-bar EQ & ambient album glow in Eyes mode with natural uniform breathing scale and upright vertical nod.
+- **100% Free-Tier AI Presets**: Replaced paid DeepSeek preset with **ModelScope (魔搭, `Qwen/Qwen3.5-27B`)**, upgraded Zhipu to **`glm-4.7-flash`** and Gemini to **`gemini-3.8-flash`**, so all 6 built-in presets are free-tier or local Ollama.
+- **Direct2D Crisp Region Snip & Unified Slim Scrollbars**: Upgraded `Alt+Shift+S` Region Snip overlay with crisp Direct2D/DirectWrite rendering, frosted hint pill, dimension badge, and refined toolbar; unified 3px slim scrollbars across Settings, Memory, AI, and Notifications.
+
 ## [2.0.2] - 2026-12-30
 
 ### Fixed & Improved (Disney 12-Principles Motion Overhaul)

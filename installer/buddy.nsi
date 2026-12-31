@@ -8,7 +8,7 @@ Unicode True
 SetCompressor /SOLID lzma
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "2.0.1"
+  !define PRODUCT_VERSION "2.0.3"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..\target\release\buddy.exe"

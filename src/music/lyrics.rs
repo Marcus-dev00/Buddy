@@ -62,6 +62,37 @@ fn parse_timestamp(tag: &str) -> Option<u64> {
     Some(mins * 60_000 + secs * 1000 + frac_ms)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LyricContext<'a> {
+    pub prev: Option<&'a str>,
+    pub current: Option<&'a str>,
+    pub next: Option<&'a str>,
+}
+
+/// Computes surrounding lyrics (`prev`, `current`, `next`) for the focused 3-line lyrics stage
+/// and next-line preview.
+pub fn compute_lyric_context<'a>(lines: &'a [LyricLine], pos_ms: u64) -> LyricContext<'a> {
+    if lines.is_empty() {
+        return LyricContext {
+            prev: None,
+            current: None,
+            next: None,
+        };
+    }
+    match active_lyric_index(lines, pos_ms) {
+        None => LyricContext {
+            prev: None,
+            current: None,
+            next: lines.first().map(|l| l.text.as_str()),
+        },
+        Some(i) => LyricContext {
+            prev: i.checked_sub(1).and_then(|p| lines.get(p)).map(|l| l.text.as_str()),
+            current: Some(lines[i].text.as_str()),
+            next: lines.get(i + 1).map(|l| l.text.as_str()),
+        },
+    }
+}
+
 /// Returns the index of the latest lyric line whose timestamp is `<= pos_ms`.
 pub fn active_lyric_index(lines: &[LyricLine], pos_ms: u64) -> Option<usize> {
     if lines.is_empty() {
@@ -242,6 +273,44 @@ mod tests {
         assert_eq!(active_lyric_index(&lines, 5000), Some(0));
         assert_eq!(active_lyric_index(&lines, 9999), Some(0));
         assert_eq!(active_lyric_index(&lines, 15000), Some(1));
+    }
+
+    #[test]
+    fn computes_lyric_context_neighbors() {
+        assert_eq!(compute_lyric_context(&[], 1000).current, None);
+
+        let lines = vec![
+            LyricLine {
+                time_ms: 5000,
+                text: "Line 1".into(),
+            },
+            LyricLine {
+                time_ms: 9000,
+                text: "Line 2".into(),
+            },
+            LyricLine {
+                time_ms: 15000,
+                text: "Line 3".into(),
+            },
+        ];
+
+        // Intro previews the very first line before its timestamp.
+        let intro = compute_lyric_context(&lines, 2000);
+        assert_eq!(intro.prev, None);
+        assert_eq!(intro.current, None);
+        assert_eq!(intro.next, Some("Line 1"));
+
+        // Mid-line reports surrounding neighbors accurately.
+        let mid = compute_lyric_context(&lines, 7000);
+        assert_eq!(mid.prev, None);
+        assert_eq!(mid.current, Some("Line 1"));
+        assert_eq!(mid.next, Some("Line 2"));
+
+        // Last line has previous line and no next line.
+        let last = compute_lyric_context(&lines, 17500);
+        assert_eq!(last.prev, Some("Line 2"));
+        assert_eq!(last.current, Some("Line 3"));
+        assert_eq!(last.next, None);
     }
 
     #[test]

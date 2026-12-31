@@ -11,7 +11,9 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::config::{AiConfig, Config};
 use crate::controls::ControlsSnapshot;
+use crate::memory::BgraImage;
 use crate::music::{LyricLine, MusicSnapshot};
+use crate::notifications::NotificationItem;
 use crate::osd::OsdKind;
 use crate::pilot::PilotStatus;
 use crate::ui::PanelId;
@@ -55,6 +57,12 @@ pub enum AppEvent {
     RhythmLevel(f32),
     ControlsUpdated(ControlsSnapshot),
     Osd(OsdKind),
+    NotificationsSynced {
+        items: Vec<NotificationItem>,
+        new_arrivals: Vec<NotificationItem>,
+        icons: Vec<(String, Option<BgraImage>)>,
+    },
+    SnipFinished,
     DragHoverStart,
     FilesDropped(Vec<PathBuf>),
     MemoryUpdated,

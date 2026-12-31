@@ -76,7 +76,7 @@ pub const AI_PRESETS: &[AiPreset] = &[
         is_free: true,
         provider: AiProvider::OpenAi,
         base_url: "https://open.bigmodel.cn/api/paas/v4",
-        model: "glm-4-flash",
+        model: "glm-4.7-flash",
         key_url: "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
         match_host: "open.bigmodel.cn",
     },
@@ -97,6 +97,21 @@ pub const AI_PRESETS: &[AiPreset] = &[
     },
     AiPreset {
         id: 2,
+        label_zh: "魔搭 ModelScope",
+        label_en: "ModelScope",
+        badge_zh: "免费·直连",
+        badge_en: "Free",
+        short_tag_zh: "免费",
+        short_tag_en: "Free",
+        is_free: true,
+        provider: AiProvider::OpenAi,
+        base_url: "https://api-inference.modelscope.cn/v1",
+        model: "Qwen/Qwen3.5-27B",
+        key_url: "https://modelscope.cn/my/myaccesstoken",
+        match_host: "api-inference.modelscope.cn",
+    },
+    AiPreset {
+        id: 3,
         label_zh: "Gemini",
         label_en: "Gemini",
         badge_zh: "免费·识图",
@@ -106,12 +121,12 @@ pub const AI_PRESETS: &[AiPreset] = &[
         is_free: true,
         provider: AiProvider::Gemini,
         base_url: "https://generativelanguage.googleapis.com",
-        model: "gemini-2.5-flash",
+        model: "gemini-3.8-flash",
         key_url: "https://aistudio.google.com/apikey",
         match_host: "generativelanguage.googleapis.com",
     },
     AiPreset {
-        id: 3,
+        id: 4,
         label_zh: "OpenRouter",
         label_en: "OpenRouter",
         badge_zh: "免费·路由",
@@ -124,21 +139,6 @@ pub const AI_PRESETS: &[AiPreset] = &[
         model: "openrouter/free",
         key_url: "https://openrouter.ai/keys",
         match_host: "openrouter.ai",
-    },
-    AiPreset {
-        id: 4,
-        label_zh: "DeepSeek",
-        label_en: "DeepSeek",
-        badge_zh: "热门",
-        badge_en: "Popular",
-        short_tag_zh: "热门",
-        short_tag_en: "Hot",
-        is_free: false,
-        provider: AiProvider::OpenAi,
-        base_url: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
-        key_url: "https://platform.deepseek.com/api_keys",
-        match_host: "api.deepseek.com",
     },
     AiPreset {
         id: 5,
@@ -692,12 +692,16 @@ mod tests {
             thinking_enabled: false,
         };
         assert_eq!(
-            chat_endpoint(&mk(AiProvider::OpenAi, "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash")),
+            chat_endpoint(&mk(AiProvider::OpenAi, "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash")),
             "https://open.bigmodel.cn/api/paas/v4/chat/completions"
         );
         assert_eq!(
             chat_endpoint(&mk(AiProvider::OpenAi, "https://api.siliconflow.cn/v1/", "Qwen/Qwen2.5-7B-Instruct")),
             "https://api.siliconflow.cn/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_endpoint(&mk(AiProvider::OpenAi, "https://api-inference.modelscope.cn/v1", "Qwen/Qwen3.5-27B")),
+            "https://api-inference.modelscope.cn/v1/chat/completions"
         );
         assert_eq!(
             chat_endpoint(&mk(AiProvider::OpenAi, "https://openrouter.ai/api/v1", "openrouter/free")),
@@ -708,19 +712,27 @@ mod tests {
             "https://example.com/v1/chat/completions"
         );
         assert_eq!(
-            chat_endpoint(&mk(AiProvider::Gemini, "https://generativelanguage.googleapis.com", "gemini-2.5-flash")),
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+            chat_endpoint(&mk(AiProvider::Gemini, "https://generativelanguage.googleapis.com", "gemini-3.8-flash")),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
         );
     }
 
     #[test]
     fn matches_curated_presets_and_key_urls() {
+        assert_eq!(AI_PRESETS.len(), 6);
+        assert!(AI_PRESETS.iter().all(|p| p.is_free));
         let zp = match_preset(AiProvider::OpenAi, "https://open.bigmodel.cn/api/paas/v4/").unwrap();
         assert_eq!(zp.id, 0);
         assert!(zp.is_free);
         assert_eq!(
             key_url_for(AiProvider::OpenAi, "https://open.bigmodel.cn/api/paas/v4"),
             "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"
+        );
+        let ms = match_preset(AiProvider::OpenAi, "https://api-inference.modelscope.cn/v1").unwrap();
+        assert_eq!(ms.id, 2);
+        assert_eq!(
+            key_url_for(AiProvider::OpenAi, "https://api-inference.modelscope.cn/v1"),
+            "https://modelscope.cn/my/myaccesstoken"
         );
         let ol = match_preset(AiProvider::Ollama, "http://127.0.0.1:11434/v1").unwrap();
         assert_eq!(ol.id, 5);

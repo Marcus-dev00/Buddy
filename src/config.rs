@@ -30,6 +30,42 @@ pub enum IdleFace {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum IslandSize {
+    Compact,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl IslandSize {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Compact => 0,
+            Self::Normal => 1,
+            Self::Large => 2,
+        }
+    }
+
+    /// Returns `(eye_w, eye_h, eye_gap, notch_h, border_fade_end)` in DIPs.
+    pub fn eye_metrics(self) -> (f32, f32, f32, f32, f32) {
+        match self {
+            Self::Compact => (16.4, 25.6, 26.0, 48.0, 22.0),
+            Self::Normal => (19.2, 30.0, 30.0, 56.0, 26.0),
+            Self::Large => (22.0, 34.4, 34.0, 64.0, 30.0),
+        }
+    }
+
+    pub fn collapsed_scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.86,
+            Self::Normal => 1.0,
+            Self::Large => 1.14,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Backdrop {
     #[default]
     Glass,
@@ -156,7 +192,7 @@ impl AiProvider {
         match self {
             Self::OpenAi => "gpt-4o-mini",
             Self::Anthropic => "claude-sonnet-4-20250514",
-            Self::Gemini => "gemini-2.5-flash",
+            Self::Gemini => "gemini-3.8-flash",
             Self::Ollama => "qwen2.5:7b",
         }
     }
@@ -206,6 +242,7 @@ impl AiConfig {
 pub struct Config {
     pub language: Lang,
     pub idle_face: IdleFace,
+    pub island_size: IslandSize,
     pub backdrop: Backdrop,
     pub accent_mode: AccentMode,
     pub opacity: u8,
@@ -223,6 +260,8 @@ pub struct Config {
     pub closed_lyrics: bool,
     pub music_rhythm: bool,
     pub osd_popups: bool,
+    pub notif_takeover: bool,
+    pub notif_sound: bool,
     pub shelf_move_mode: bool,
     pub quick_search_enabled: bool,
     pub quicklook_enabled: bool,
@@ -239,6 +278,7 @@ impl Default for Config {
                 Lang::En
             },
             idle_face: IdleFace::Tool,
+            island_size: IslandSize::Normal,
             backdrop: Backdrop::Glass,
             accent_mode: AccentMode::Cyan,
             opacity: 78,
@@ -256,6 +296,8 @@ impl Default for Config {
             closed_lyrics: true,
             music_rhythm: true,
             osd_popups: true,
+            notif_takeover: true,
+            notif_sound: true,
             shelf_move_mode: false,
             quick_search_enabled: true,
             quicklook_enabled: true,
@@ -654,6 +696,30 @@ mod tests {
         assert_eq!(PillWidget::None.cycle(-1, false), PillWidget::Network);
         assert_eq!(PillWidget::None.cycle(-1, true), PillWidget::Battery);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notif_settings_default_on_legacy_toml_and_roundtrip() {
+        let dir = temp_dir("notif_cfg");
+        fs::write(dir.join("config.toml"), "opacity = 66\n").unwrap();
+        let legacy = Config::load_from(&dir);
+        assert_eq!(legacy.opacity, 66);
+        assert!(legacy.notif_takeover);
+        assert!(legacy.notif_sound);
+        assert_eq!(legacy.island_size, IslandSize::Normal);
+
+        let custom = Config {
+            notif_takeover: false,
+            notif_sound: false,
+            island_size: IslandSize::Large,
+            ..Config::default()
+        };
+        custom.save_to(&dir).unwrap();
+        let loaded = Config::load_from(&dir);
+        assert!(!loaded.notif_takeover);
+        assert!(!loaded.notif_sound);
+        assert_eq!(loaded.island_size, IslandSize::Large);
         let _ = fs::remove_dir_all(&dir);
     }
 }

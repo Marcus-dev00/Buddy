@@ -19,6 +19,12 @@ pub enum OsdKind {
     CapsLock { on: bool },
     Bluetooth { name: String, connected: bool },
     Toast { title: String, subtitle: String },
+    Notification {
+        id: i64,
+        app_name: String,
+        title: String,
+        body: String,
+    },
 }
 
 pub fn start_osd_watcher(bus: EventBus, enabled: Arc<AtomicBool>, stop: Arc<AtomicBool>) {

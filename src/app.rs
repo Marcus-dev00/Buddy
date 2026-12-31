@@ -14,7 +14,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowRect, KillTimer, PostQuitMessage, SetForegroundWindow, SetTimer,
-    ShowWindow, SW_RESTORE, SW_SHOWNORMAL, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_LBUTTONDBLCLK,
+    WM_RBUTTONUP,
 };
 use windows_core::{w, PCWSTR};
 
@@ -45,11 +46,16 @@ use crate::music::{
     active_lyric_index, fetch_lrclib_async, start_rhythm_worker, LyricLine, MusicAction,
     MusicController, MusicSnapshot,
 };
+use crate::notifications::{
+    activate_notification_target, play_notification_chime, start_notification_watcher,
+    NotificationItem, NotificationsState,
+};
 use crate::osd::{start_osd_watcher, OsdKind};
 use crate::panels::{
-    draw_island, memory_filter_pill_canvas_rect, settings_sub_pill_canvas_rect,
-    shelf_mode_pill_canvas_rect, tab_pill_canvas_rect, IslandRenderData, IslandUiState,
-    SettingsAiField, SettingsTab, SlashCandidate, UpdateUiState,
+    draw_island, group_notifications_by_app, memory_filter_pill_canvas_rect,
+    settings_sub_pill_canvas_rect, shelf_mode_pill_canvas_rect, tab_pill_canvas_rect,
+    AudioPickerKind, IslandRenderData, IslandUiState, SettingsAiField, SettingsTab, SlashCandidate,
+    UpdateUiState,
 };
 use crate::updater::{
     check_for_update_async, download_installer_async, is_trusted_installer_url, UpdateCheckOutcome,
@@ -58,8 +64,9 @@ use crate::updater::{
 use crate::pilot::capture::encode_jpeg_b64;
 use crate::pilot::{active_external_window, parse_pilot_request, PilotController, PilotStatus};
 use crate::presence::{
-    decide_idle_mode, detect_active_game, is_foreground_maximized, primary_monitor_metrics,
-    system_idle_ms, target_shape, IslandMode, MonitorMetrics, RectF, CANVAS_H, CANVAS_W,
+    decide_idle_mode, detect_active_game, is_foreground_maximized, notif_banner_shape,
+    primary_monitor_metrics, system_idle_ms, target_shape, IslandMode, MonitorMetrics, RectF,
+    CANVAS_H, CANVAS_W,
 };
 use crate::render::{ContentTransition, IslandVisual, RenderDevice};
 use crate::shelf::dragout::start_file_drag_out;
@@ -146,6 +153,14 @@ pub struct App {
     controls: ControlsSnapshot,
     osd_enabled: Arc<AtomicBool>,
 
+    // Live Windows Toast Notifications
+    notifications: Vec<NotificationItem>,
+    notif_icons: HashMap<String, Option<BgraImage>>,
+    notif_state: NotificationsState,
+    notif_refresh_flag: Arc<AtomicBool>,
+    notif_unread_count: usize,
+    notif_last_read_id: i64,
+
     shelf: ShelfStore,
     pending_drag_out: Option<(Vec<PathBuf>, f32, f32)>,
     active_slider: Option<ActiveSlider>,
@@ -158,6 +173,7 @@ pub struct App {
     memory_thumbs: HashMap<i64, BgraImage>,
     app_index: AppIndex,
     quick_search: Option<QuickSearchWindow>,
+    quick_search_closed_at: Option<Instant>,
     quicklook_hook: QuickLookHook,
     quicklook: Option<QuickLookWindow>,
 
@@ -184,6 +200,7 @@ pub struct App {
     // On-demand 16ms UI spring animation timer (only while Settings springs are moving)
     ui_anim_timer_on: bool,
     last_ui_anim_tick: Instant,
+    snip_active: bool,
     blink_tick: u32,
 
     // Collapsed Tool Pill vitals & weather
@@ -230,7 +247,10 @@ impl App {
             PanelId::Home,
             None,
             false,
+            false,
             0,
+            0,
+            cfg.island_size,
             CANVAS_W,
         );
         let mut visual = IslandVisual::attach(
@@ -242,9 +262,13 @@ impl App {
             shape,
             &theme,
         )?;
+        visual.set_island_size(cfg.island_size, metrics.scale());
         visual.set_eyes_visible(&device, cfg.idle_face == IdleFace::Eyes, MotionProfile::Reduced, false);
         let tray = TrayIcon::add(hwnd);
         let _ = register_drop_target(hwnd, bus.clone());
+
+        // Apply reversible Windows native toast takeover (silences duplicate bottom-right popups).
+        crate::controls::dnd::set_native_toast_suppression(cfg.notif_takeover);
 
         let workers_stop = Arc::new(AtomicBool::new(false));
         let rhythm_active = Arc::new(AtomicBool::new(false));
@@ -255,6 +279,20 @@ impl App {
         controls_svc.send(ControlsAction::Refresh);
         start_rhythm_worker(bus.clone(), rhythm_active.clone(), workers_stop.clone());
         start_osd_watcher(bus.clone(), osd_enabled.clone(), workers_stop.clone());
+
+        let app_index = AppIndex::default();
+        app_index.build_async();
+        let own_pid = std::process::id();
+
+        let notif_state = NotificationsState::load(&data_dir);
+        let notif_refresh_flag = Arc::new(AtomicBool::new(false));
+        start_notification_watcher(
+            bus.clone(),
+            notif_refresh_flag.clone(),
+            workers_stop.clone(),
+            app_index.clone(),
+            own_pid,
+        );
 
         let shelf = ShelfStore::load(&data_dir);
         ensure_default_prompts(&data_dir);
@@ -271,8 +309,6 @@ impl App {
         );
         start_screenshot_folder_watcher(memory_db.clone(), bus.clone(), workers_stop.clone());
 
-        let app_index = AppIndex::default();
-        app_index.build_async();
         register_hotkeys(hwnd, cfg.quick_search_enabled);
         let quicklook_hook = QuickLookHook::start(bus.clone(), cfg.quicklook_enabled);
         let memory_items = memory_db
@@ -306,6 +342,12 @@ impl App {
             controls_svc,
             controls: ControlsSnapshot::default(),
             osd_enabled,
+            notifications: Vec::new(),
+            notif_icons: HashMap::new(),
+            notif_state,
+            notif_refresh_flag,
+            notif_unread_count: 0,
+            notif_last_read_id: 0,
             shelf,
             pending_drag_out: None,
             active_slider: None,
@@ -316,6 +358,7 @@ impl App {
             memory_thumbs: HashMap::new(),
             app_index,
             quick_search: None,
+            quick_search_closed_at: None,
             quicklook_hook,
             quicklook: None,
             ai_messages,
@@ -335,6 +378,7 @@ impl App {
             last_ambient_tick: Instant::now(),
             ui_anim_timer_on: false,
             last_ui_anim_tick: Instant::now(),
+            snip_active: false,
             blink_tick: 0,
             vitals_sampler,
             vitals,
@@ -347,7 +391,7 @@ impl App {
             hits: Vec::new(),
             caret_rect: None,
             pending_surrogate: None,
-            own_pid: std::process::id(),
+            own_pid,
             in_game: false,
             maximized_fg: false,
             cursor_near_top: false,
@@ -371,10 +415,29 @@ impl App {
     }
 
     fn has_live_media_pill(&self) -> bool {
-        self.cfg.closed_lyrics && self.music.playing && self.music.has_track()
+        if !self.music.playing || !self.music.has_track() {
+            return false;
+        }
+        match self.cfg.idle_face {
+            IdleFace::Tool => self.cfg.closed_lyrics,
+            IdleFace::Eyes => self.cfg.music_rhythm && !self.ui.is_sleeping,
+        }
+    }
+
+    fn home_audio_picker_rows(&self) -> usize {
+        match self.ui.controls_anim.audio_picker {
+            Some(AudioPickerKind::Output) => self.controls.output_devices.len().clamp(1, 5),
+            Some(AudioPickerKind::Input) => self.controls.input_devices.len().clamp(1, 5),
+            None => 0,
+        }
     }
 
     fn current_shape(&self) -> crate::presence::IslandShape {
+        if self.mode == IslandMode::Osd
+            && matches!(self.ui.active_osd, Some(OsdKind::Notification { .. }))
+        {
+            return notif_banner_shape(self.cfg.island_size, CANVAS_W);
+        }
         target_shape(
             self.mode,
             self.cfg.idle_face,
@@ -390,7 +453,10 @@ impl App {
                 None
             },
             self.music.has_track(),
+            self.ui.controls_anim.lyrics_stage_open && self.music.has_track(),
             self.controls.apps.len().min(3),
+            self.home_audio_picker_rows(),
+            self.cfg.island_size,
             CANVAS_W,
         )
     }
@@ -464,7 +530,11 @@ impl App {
             } else {
                 artist
             };
-            if self.ui.home_lyric_roll.sync(home_txt) {
+            if self
+                .ui
+                .home_lyric_roll
+                .sync_with_duration(home_txt, line_dur_s)
+            {
                 changed = true;
             }
         } else {
@@ -477,10 +547,12 @@ impl App {
     fn sync_rhythm_flag(&self) {
         let on = self.cfg.music_rhythm
             && self.music.playing
-            && self.cfg.idle_face == IdleFace::Eyes
-            && self.mode == IslandMode::Collapsed
             && !self.ui.is_sleeping
-            && !self.in_game;
+            && !self.in_game
+            && (self.mode == IslandMode::Collapsed
+                || (self.mode == IslandMode::Expanded
+                    && !self.ui.settings.open
+                    && self.ui.active_tab == PanelId::Home));
         self.rhythm_active.store(on, Ordering::Release);
     }
 
@@ -503,8 +575,10 @@ impl App {
         let eq_visible = self.music.playing
             && self.music.has_track()
             && ((self.mode == IslandMode::Collapsed
-                && self.cfg.idle_face == IdleFace::Tool
-                && self.cfg.closed_lyrics)
+                && ((self.cfg.idle_face == IdleFace::Tool && self.cfg.closed_lyrics)
+                    || (self.cfg.idle_face == IdleFace::Eyes
+                        && self.cfg.music_rhythm
+                        && !self.ui.is_sleeping)))
                 || (self.mode == IslandMode::Expanded
                     && !self.ui.settings.open
                     && self.ui.active_tab == PanelId::Home));
@@ -519,7 +593,9 @@ impl App {
             && self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Tool
             && self.cfg.closed_lyrics)
-            || (self.ui.home_lyric_roll.is_animating()
+            || ((self.ui.home_lyric_roll.is_animating()
+                || (self.ui.home_lyric_roll.marquee_active
+                    && self.ui.controls_anim.lyrics_stage_open))
                 && self.mode == IslandMode::Expanded
                 && !self.ui.settings.open
                 && self.ui.active_tab == PanelId::Home);
@@ -563,6 +639,21 @@ impl App {
         self.sync_lyric_rolls();
         self.ui.pill_lyric_roll.step(dt);
         self.ui.home_lyric_roll.step(dt);
+        if self.mode == IslandMode::Collapsed
+            && self.cfg.idle_face == IdleFace::Eyes
+            && !self.ui.is_sleeping
+            && self.cfg.music_rhythm
+            && self.music.playing
+            && self.music.has_track()
+        {
+            self.visual.animate_eyes_rhythm(
+                &self.device,
+                self.ui.rhythm_level,
+                self.ui.ambient_phase,
+                true,
+                self.cfg.motion,
+            );
+        }
         self.redraw();
         self.sync_ambient_timer();
     }
@@ -571,7 +662,6 @@ impl App {
         let reduced = self.cfg.motion == MotionProfile::Reduced;
         self.ui.controls_anim.sync_targets(
             &self.controls,
-            self.cfg.synced_lyrics,
             matches!(self.active_slider, Some(ActiveSlider::MasterVol)),
             matches!(self.active_slider, Some(ActiveSlider::Brightness)),
             snap_all || reduced,
@@ -692,10 +782,19 @@ impl App {
                 }
             }
             TIMER_OSD => {
+                if self.ui.osd_hovered
+                    && matches!(self.ui.active_osd, Some(OsdKind::Notification { .. }))
+                {
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_OSD, 600, None);
+                    }
+                    return;
+                }
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), TIMER_OSD);
                 }
                 self.ui.active_osd = None;
+                self.ui.osd_hovered = false;
                 if self.mode == IslandMode::Osd {
                     self.sync_idle_mode(true);
                 }
@@ -720,7 +819,14 @@ impl App {
         }
     }
 
+    fn overlay_blocking_island(&self) -> bool {
+        self.snip_active
+    }
+
     fn poll_cursor(&mut self) {
+        if self.overlay_blocking_island() {
+            return;
+        }
         let mut pt = POINT::default();
         let mut wr = RECT::default();
         unsafe {
@@ -732,8 +838,8 @@ impl App {
         let lx = (pt.x - wr.left) as f32 / scale;
         let ly = (pt.y - wr.top) as f32 / scale;
         let near_top = pt.y <= self.metrics.origin_y + (10.0 * scale) as i32
-            && lx >= (CANVAS_W * 0.5 - 160.0)
-            && lx <= (CANVAS_W * 0.5 + 160.0);
+            && lx >= (CANVAS_W * 0.5 - 196.0)
+            && lx <= (CANVAS_W * 0.5 + 196.0);
 
         let shape = self.current_shape();
         let hit_rect = match self.mode {
@@ -757,6 +863,18 @@ impl App {
 
         let prev_hover = self.ui.is_hovered;
         self.ui.is_hovered = inside;
+
+        if self.mode == IslandMode::Osd {
+            if self.ui.osd_hovered != inside {
+                self.ui.osd_hovered = inside;
+                if !inside {
+                    self.ui.hovered_action = None;
+                }
+                self.redraw();
+            }
+        } else if self.ui.osd_hovered {
+            self.ui.osd_hovered = false;
+        }
 
         if self.mode == IslandMode::Collapsed
             && self.cfg.idle_face == IdleFace::Tool
@@ -803,7 +921,10 @@ impl App {
         }
 
         if self.cfg.open_trigger == OpenTrigger::Hover && self.active_slider.is_none() {
-            if matches!(self.mode, IslandMode::Collapsed | IslandMode::Slim | IslandMode::Osd) {
+            let allow_hover_open = matches!(self.mode, IslandMode::Collapsed | IslandMode::Slim)
+                || (self.mode == IslandMode::Osd
+                    && !matches!(self.ui.active_osd, Some(OsdKind::Notification { .. })));
+            if allow_hover_open {
                 if inside {
                     self.hover_open_ticks = self.hover_open_ticks.saturating_add(1);
                     if self.hover_open_ticks >= 5 {
@@ -830,6 +951,13 @@ impl App {
     fn poll_presence(&mut self) {
         self.in_game = detect_active_game(self.own_pid);
         self.maximized_fg = is_foreground_maximized(self.own_pid);
+        if self.snip_active {
+            if !snip::is_snip_active() {
+                self.on_snip_finished();
+            } else {
+                return;
+            }
+        }
 
         if !self.in_game {
             ensure_topmost(self.hwnd);
@@ -972,6 +1100,8 @@ impl App {
             self.ui.memory_search.focused = false;
             self.ui.settings.open = false;
             self.ui.settings.focused_ai = None;
+            self.ui.controls_anim.set_audio_picker(None, true);
+            self.ui.controls_anim.set_lyrics_stage(false, true);
             set_activatable(self.hwnd, false);
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
@@ -979,6 +1109,11 @@ impl App {
             }
         }
         self.sync_rhythm_flag();
+        if !self.music.playing || !self.cfg.music_rhythm {
+            self.ui.rhythm_level = 0.0;
+            self.visual
+                .animate_eyes_rhythm(&self.device, 0.0, 0.0, false, self.cfg.motion);
+        }
         self.sync_lyrics_timer();
         self.sync_eyes_visibility_ex(prev_mode == IslandMode::Expanded);
         if next == IslandMode::Expanded {
@@ -1028,7 +1163,24 @@ impl App {
     }
 
     fn show_osd(&mut self, kind: OsdKind) {
-        if !self.cfg.osd_popups || self.in_game || self.mode == IslandMode::Expanded {
+        let is_notif = matches!(&kind, OsdKind::Notification { .. });
+        if !self.cfg.osd_popups
+            || self.in_game
+            || self.mode == IslandMode::Expanded
+            || (is_notif && self.controls.dnd == Some(true))
+        {
+            return;
+        }
+        let duration_ms = if is_notif { 4200 } else { OSD_DURATION_MS };
+        if is_notif
+            && self.mode == IslandMode::Osd
+            && matches!(self.ui.active_osd, Some(OsdKind::Notification { .. }))
+        {
+            self.ui.active_osd = Some(kind);
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_OSD, duration_ms, None);
+            }
+            self.redraw();
             return;
         }
         let should_shake = matches!(
@@ -1042,7 +1194,7 @@ impl App {
                 .trigger_shake(&self.device, self.metrics.scale(), self.cfg.motion);
         }
         unsafe {
-            let _ = SetTimer(Some(self.hwnd), TIMER_OSD, OSD_DURATION_MS, None);
+            let _ = SetTimer(Some(self.hwnd), TIMER_OSD, duration_ms, None);
         }
     }
 
@@ -1113,6 +1265,20 @@ impl App {
             return;
         }
 
+        if self.mode == IslandMode::Osd {
+            let new_hover = self
+                .hits
+                .iter()
+                .rev()
+                .find(|h| h.rect.contains(x, y))
+                .map(|h| h.action);
+            if new_hover != self.ui.hovered_action {
+                self.ui.hovered_action = new_hover;
+                self.redraw();
+            }
+            return;
+        }
+
         if self.mode == IslandMode::Expanded {
             let new_hover = self
                 .hits
@@ -1123,6 +1289,15 @@ impl App {
             let new_mem_hov = if self.ui.active_tab == PanelId::Memory {
                 self.ui
                     .memory_row_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(x, y))
+                    .map(|(id, _)| *id)
+            } else {
+                None
+            };
+            let new_notif_hov = if self.ui.active_tab == PanelId::Notifications {
+                self.ui
+                    .notif_row_rects
                     .iter()
                     .find(|(_, r)| r.contains(x, y))
                     .map(|(id, _)| *id)
@@ -1140,10 +1315,12 @@ impl App {
             };
             if new_hover != self.ui.hovered_action
                 || new_mem_hov != self.ui.hovered_memory_id
+                || new_notif_hov != self.ui.hovered_notif_id
                 || new_shelf_hov != self.ui.hovered_shelf_idx
             {
                 self.ui.hovered_action = new_hover;
                 self.ui.hovered_memory_id = new_mem_hov;
+                self.ui.hovered_notif_id = new_notif_hov;
                 self.ui.hovered_shelf_idx = new_shelf_hov;
                 self.redraw();
             }
@@ -1339,6 +1516,8 @@ impl App {
                 self.ui.settings.open = false;
                 self.ui.settings.focused_ai = None;
                 self.ui.settings.focused_weather_city = false;
+                self.ui.controls_anim.set_audio_picker(None, true);
+                self.ui.controls_anim.set_lyrics_stage(false, true);
                 self.ui.active_tab = tab;
                 let new_tab_idx = self.active_tab_index();
                 let slide_dir = if was_settings {
@@ -1369,6 +1548,15 @@ impl App {
                 } else if tab == PanelId::Memory {
                     self.ui.memory_list_reveal = 1.0;
                     self.reload_memories();
+                } else if tab == PanelId::Notifications {
+                    let had_unread = self.notif_unread_count > 0;
+                    self.notif_unread_count = 0;
+                    if let Some(top) = self.notifications.first() {
+                        self.notif_last_read_id = self.notif_last_read_id.max(top.id);
+                    }
+                    self.ui.notif_list_reveal = 0.0;
+                    self.notif_refresh_flag.store(true, Ordering::Release);
+                    let _ = had_unread;
                 }
                 self.sync_panel_anim_targets(false);
                 self.sync_ambient_timer();
@@ -1527,6 +1715,25 @@ impl App {
                 next.idle_face = f;
                 self.apply_config(next);
             }
+            Action::SetIslandSize(size) => {
+                if self.cfg.island_size != size {
+                    let mut next = self.cfg.clone();
+                    next.island_size = size;
+                    self.visual.set_island_size(size, self.metrics.scale());
+                    self.apply_config(next);
+                }
+            }
+            Action::DismissOsdBanner => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_OSD);
+                }
+                self.ui.active_osd = None;
+                self.ui.osd_hovered = false;
+                self.ui.hovered_action = None;
+                if self.mode == IslandMode::Osd {
+                    self.sync_idle_mode(true);
+                }
+            }
             Action::SetBackdrop(b) => {
                 let mut next = self.cfg.clone();
                 next.backdrop = b;
@@ -1631,6 +1838,16 @@ impl App {
             Action::ToggleOsdPopups => {
                 let mut next = self.cfg.clone();
                 next.osd_popups = !next.osd_popups;
+                self.apply_config(next);
+            }
+            Action::ToggleNotifTakeover => {
+                let mut next = self.cfg.clone();
+                next.notif_takeover = !next.notif_takeover;
+                self.apply_config(next);
+            }
+            Action::ToggleNotifSound => {
+                let mut next = self.cfg.clone();
+                next.notif_sound = !next.notif_sound;
                 self.apply_config(next);
             }
             Action::ToggleQuickSearch => {
@@ -2026,6 +2243,33 @@ impl App {
                 }
                 self.apply_slider_at(ActiveSlider::MusicSeek, x);
             }
+            Action::ToggleMusicLyricsStage => {
+                let next = !self.ui.controls_anim.lyrics_stage_open;
+                let reduced = self.cfg.motion == MotionProfile::Reduced;
+                self.ui.controls_anim.set_lyrics_stage(next, reduced);
+                if next
+                    && self.music.has_track()
+                    && self.lyrics.is_empty()
+                    && !self.lyrics_loading
+                {
+                    self.trigger_lyrics_fetch();
+                }
+                self.sync_panel_anim_targets(false);
+                self.sync_ui_anim_timer();
+                self.sync_ambient_timer();
+                self.redraw();
+                let _ = self.visual.animate_to_shape(
+                    &self.device,
+                    self.current_shape(),
+                    self.mode,
+                    &self.theme,
+                    self.metrics.scale(),
+                    self.cfg.motion,
+                    true,
+                    false,
+                    ContentTransition::None,
+                );
+            }
             Action::ToggleSyncedLyrics => {
                 let mut next = self.cfg.clone();
                 next.synced_lyrics = !next.synced_lyrics;
@@ -2045,6 +2289,87 @@ impl App {
                 self.apply_slider_at(ActiveSlider::MasterVol, x);
             }
             Action::ToggleMasterMute => self.controls_svc.send(ControlsAction::ToggleMasterMute),
+            Action::ToggleMicMute => self.controls_svc.send(ControlsAction::ToggleMicMute),
+            Action::ToggleAudioPicker(code) => {
+                let kind = if code == 0 {
+                    AudioPickerKind::Output
+                } else {
+                    AudioPickerKind::Input
+                };
+                let next = if self.ui.controls_anim.audio_picker == Some(kind) {
+                    None
+                } else {
+                    Some(kind)
+                };
+                self.ui
+                    .controls_anim
+                    .set_audio_picker(next, self.cfg.motion == MotionProfile::Reduced);
+                if next.is_some() {
+                    self.controls_svc.send(ControlsAction::Refresh);
+                }
+                self.sync_ui_anim_timer();
+                self.sync_ambient_timer();
+                self.redraw();
+                let _ = self.visual.animate_to_shape(
+                    &self.device,
+                    self.current_shape(),
+                    self.mode,
+                    &self.theme,
+                    self.metrics.scale(),
+                    self.cfg.motion,
+                    true,
+                    false,
+                    ContentTransition::None,
+                );
+            }
+            Action::SelectOutputDevice(idx) => {
+                if let Some(id) = self.controls.output_devices.get(idx).map(|d| d.id.clone()) {
+                    for d in &mut self.controls.output_devices {
+                        d.is_default = d.id == id;
+                    }
+                    self.ui
+                        .controls_anim
+                        .set_audio_picker(None, self.cfg.motion == MotionProfile::Reduced);
+                    self.controls_svc.send(ControlsAction::SetOutputDevice(id));
+                    self.sync_ui_anim_timer();
+                    self.redraw();
+                    let _ = self.visual.animate_to_shape(
+                        &self.device,
+                        self.current_shape(),
+                        self.mode,
+                        &self.theme,
+                        self.metrics.scale(),
+                        self.cfg.motion,
+                        true,
+                        false,
+                        ContentTransition::None,
+                    );
+                }
+            }
+            Action::SelectInputDevice(idx) => {
+                if let Some(id) = self.controls.input_devices.get(idx).map(|d| d.id.clone()) {
+                    for d in &mut self.controls.input_devices {
+                        d.is_default = d.id == id;
+                    }
+                    self.ui
+                        .controls_anim
+                        .set_audio_picker(None, self.cfg.motion == MotionProfile::Reduced);
+                    self.controls_svc.send(ControlsAction::SetInputDevice(id));
+                    self.sync_ui_anim_timer();
+                    self.redraw();
+                    let _ = self.visual.animate_to_shape(
+                        &self.device,
+                        self.current_shape(),
+                        self.mode,
+                        &self.theme,
+                        self.metrics.scale(),
+                        self.cfg.motion,
+                        true,
+                        false,
+                        ContentTransition::None,
+                    );
+                }
+            }
             Action::BrightnessStart => {
                 self.active_slider = Some(ActiveSlider::Brightness);
                 unsafe {
@@ -2073,6 +2398,151 @@ impl App {
                 self.apply_slider_at(ActiveSlider::AppVol(pid), x);
             }
             Action::ToggleAppMute(pid) => self.controls_svc.send(ControlsAction::ToggleAppMute(pid)),
+
+            Action::ActivateOsdNotification(id) => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_OSD);
+                }
+                self.ui.active_osd = None;
+                self.ui.osd_hovered = false;
+                self.ui.hovered_action = None;
+                self.notif_last_read_id = self.notif_last_read_id.max(id);
+                self.notif_unread_count = self
+                    .notifications
+                    .iter()
+                    .filter(|n| n.id > self.notif_last_read_id)
+                    .count();
+                let activated = self
+                    .notifications
+                    .iter()
+                    .find(|n| n.id == id)
+                    .cloned()
+                    .is_some_and(|item| activate_notification_target(&item, self.own_pid));
+                if activated {
+                    self.collapse_to_idle(true);
+                } else {
+                    self.ui.settings.open = false;
+                    self.ui.settings.focused_ai = None;
+                    self.ui.settings.focused_weather_city = false;
+                    self.ui.controls_anim.set_audio_picker(None, true);
+                    self.ui.controls_anim.set_lyrics_stage(false, true);
+                    self.ui.active_tab = PanelId::Notifications;
+                    self.notif_unread_count = 0;
+                    if let Some(top) = self.notifications.first() {
+                        self.notif_last_read_id = self.notif_last_read_id.max(top.id);
+                    }
+                    self.ui.notif_list_reveal = 0.0;
+                    self.notif_refresh_flag.store(true, Ordering::Release);
+                    self.set_mode(IslandMode::Expanded, true);
+                }
+            }
+            Action::OpenNotificationsTab => {
+                self.ui.settings.open = false;
+                self.ui.settings.focused_ai = None;
+                self.ui.settings.focused_weather_city = false;
+                self.ui.controls_anim.set_audio_picker(None, true);
+                self.ui.controls_anim.set_lyrics_stage(false, true);
+                self.ui.active_tab = PanelId::Notifications;
+                self.notif_unread_count = 0;
+                if let Some(top) = self.notifications.first() {
+                    self.notif_last_read_id = self.notif_last_read_id.max(top.id);
+                }
+                self.ui.notif_list_reveal = 0.0;
+                self.notif_refresh_flag.store(true, Ordering::Release);
+                self.set_mode(IslandMode::Expanded, true);
+            }
+            Action::NotifToggleStack(stack_idx) => {
+                let target_key = group_notifications_by_app(&self.notifications, self.notif_last_read_id)
+                    .get(stack_idx)
+                    .map(|st| st.app_key.clone());
+                if let Some(key) = target_key {
+                    let reduced = self.cfg.motion == MotionProfile::Reduced;
+                    if self.ui.expanded_notif_app.as_deref() == Some(key.as_str()) {
+                        self.ui.expanded_notif_app = None;
+                        self.ui.notif_stack_spring.set_target(0.0);
+                        if reduced {
+                            self.ui.last_expanded_notif_app = None;
+                            self.ui.notif_stack_spring.snap();
+                        }
+                    } else {
+                        self.ui.last_expanded_notif_app = Some(key.clone());
+                        self.ui.expanded_notif_app = Some(key);
+                        self.ui.notif_stack_spring.pos = 0.0;
+                        self.ui.notif_stack_spring.vel = 0.0;
+                        self.ui.notif_stack_spring.set_target(1.0);
+                        if reduced {
+                            self.ui.notif_stack_spring.snap();
+                        }
+                    }
+                    self.sync_ui_anim_timer();
+                    self.redraw();
+                }
+            }
+            Action::NotifDismissApp(stack_idx) => {
+                let target = group_notifications_by_app(&self.notifications, self.notif_last_read_id)
+                    .get(stack_idx)
+                    .map(|st| {
+                        let ids: Vec<i64> = st.items.iter().map(|i| i.id).collect();
+                        (st.app_key.clone(), ids)
+                    });
+                if let Some((key, ids)) = target {
+                    self.notif_state.dismiss_many(&ids);
+                    self.notifications.retain(|n| !ids.contains(&n.id));
+                    if self.ui.expanded_notif_app.as_deref() == Some(key.as_str()) {
+                        self.ui.expanded_notif_app = None;
+                        self.ui.last_expanded_notif_app = None;
+                        self.ui.notif_stack_spring.pos = 0.0;
+                        self.ui.notif_stack_spring.set_target(0.0);
+                    }
+                    self.ui.hovered_notif_id = None;
+                    self.redraw();
+                }
+            }
+            Action::NotifRefresh => {
+                self.notif_refresh_flag.store(true, Ordering::Release);
+            }
+            Action::NotifClearAll => {
+                if let Some(max_id) = self.notifications.iter().map(|n| n.id).max() {
+                    self.notif_state.clear_up_to(max_id);
+                    self.notif_last_read_id = self.notif_last_read_id.max(max_id);
+                }
+                self.notifications.clear();
+                self.notif_unread_count = 0;
+                self.ui.hovered_notif_id = None;
+                self.redraw();
+            }
+            Action::NotifDismiss(id) => {
+                self.notif_state.dismiss(id);
+                self.notifications.retain(|n| n.id != id);
+                if self.ui.hovered_notif_id == Some(id) {
+                    self.ui.hovered_notif_id = None;
+                }
+                self.redraw();
+            }
+            Action::NotifCopy(id) => {
+                if let Some(item) = self.notifications.iter().find(|n| n.id == id) {
+                    let text = if item.body.trim().is_empty() {
+                        item.title.clone()
+                    } else {
+                        format!("{}\n{}", item.title, item.body)
+                    };
+                    let _ = write_text_to_clipboard(&text, &self.self_copy_guard);
+                }
+            }
+            Action::NotifOpen(id) => {
+                if let Some(item) = self.notifications.iter().find(|n| n.id == id).cloned() {
+                    if activate_notification_target(&item, self.own_pid) {
+                        self.collapse_to_idle(true);
+                    } else {
+                        let text = if item.body.trim().is_empty() {
+                            item.title
+                        } else {
+                            format!("{}\n{}", item.title, item.body)
+                        };
+                        let _ = write_text_to_clipboard(&text, &self.self_copy_guard);
+                    }
+                }
+            }
 
             // Shelf
             Action::SetShelfMoveMode(move_mode) => {
@@ -2232,6 +2702,10 @@ impl App {
                 self.redraw();
             } else if self.ui.active_tab == PanelId::Ai {
                 self.ui.ai_scroll.wheel_smooth(delta * 0.45, self.cfg.motion);
+                self.sync_ui_anim_timer();
+                self.redraw();
+            } else if self.ui.active_tab == PanelId::Notifications {
+                self.ui.notif_scroll.wheel_smooth(delta * 0.45, self.cfg.motion);
                 self.sync_ui_anim_timer();
                 self.redraw();
             }
@@ -2437,8 +2911,11 @@ impl App {
     pub fn on_tray(&mut self, mouse_msg: u32) {
         match mouse_msg {
             WM_RBUTTONUP => {
-                self._tray
-                    .show_menu(&self.bus, self.cfg.language, self.mode == IslandMode::Expanded);
+                self._tray.show_menu(
+                    &self.bus,
+                    self.cfg.language,
+                    self.mode == IslandMode::Expanded,
+                );
             }
             WM_LBUTTONDBLCLK => {
                 if self.mode == IslandMode::Expanded {
@@ -2494,7 +2971,18 @@ impl App {
                             Rgba::rgba8(r, g, b, 1.0)
                         });
                     }
+                    if !self.music.has_track() && self.ui.controls_anim.lyrics_stage_open {
+                        self.ui.controls_anim.set_lyrics_stage(
+                            false,
+                            self.cfg.motion == MotionProfile::Reduced,
+                        );
+                    }
                     self.sync_rhythm_flag();
+                    if !self.music.playing || !self.cfg.music_rhythm {
+                        self.ui.rhythm_level = 0.0;
+                        self.visual
+                            .animate_eyes_rhythm(&self.device, 0.0, 0.0, false, self.cfg.motion);
+                    }
                     self.sync_lyrics_timer();
                     self.sync_lyric_rolls();
                     let new_shape = self.current_shape();
@@ -2535,7 +3023,13 @@ impl App {
                         && self.cfg.idle_face == IdleFace::Eyes
                         && !self.ui.is_sleeping
                     {
-                        self.visual.animate_eyes_rhythm(&self.device, lvl);
+                        self.visual.animate_eyes_rhythm(
+                            &self.device,
+                            lvl,
+                            self.ui.ambient_phase,
+                            self.music.playing && self.cfg.music_rhythm,
+                            self.cfg.motion,
+                        );
                     }
                 }
                 AppEvent::ControlsUpdated(mut snap) => {
@@ -2605,6 +3099,67 @@ impl App {
                     }
                     self.show_osd(kind);
                 }
+                AppEvent::NotificationsSynced {
+                    items,
+                    new_arrivals,
+                    icons,
+                } => {
+                    if self.notif_icons.len() > 128 {
+                        self.notif_icons.clear();
+                    }
+                    for (k, v) in icons {
+                        self.notif_icons.insert(k, v);
+                    }
+                    let visible: Vec<NotificationItem> = items
+                        .into_iter()
+                        .filter(|n| !self.notif_state.is_hidden(n.id))
+                        .collect();
+                    let was_empty_cursor = self.notif_last_read_id == 0;
+                    if was_empty_cursor && new_arrivals.is_empty() {
+                        if let Some(top) = visible.first() {
+                            self.notif_last_read_id = top.id;
+                        }
+                    }
+                    self.notifications = visible;
+
+                    let fresh: Vec<NotificationItem> = new_arrivals
+                        .into_iter()
+                        .filter(|n| !self.notif_state.is_hidden(n.id))
+                        .collect();
+                    let viewing_notifs = self.mode == IslandMode::Expanded
+                        && !self.ui.settings.open
+                        && self.ui.active_tab == PanelId::Notifications;
+                    if !fresh.is_empty() {
+                        if viewing_notifs {
+                            if let Some(top) = fresh.first() {
+                                self.notif_last_read_id = self.notif_last_read_id.max(top.id);
+                            }
+                            self.notif_unread_count = 0;
+                        } else {
+                            self.notif_unread_count =
+                                self.notif_unread_count.saturating_add(fresh.len());
+                            if !self.in_game
+                                && !self.overlay_blocking_island()
+                                && self.controls.dnd != Some(true)
+                            {
+                                let top = &fresh[0];
+                                if self.cfg.notif_sound {
+                                    play_notification_chime();
+                                }
+                                self.show_osd(OsdKind::Notification {
+                                    id: top.id,
+                                    app_name: top.app_name.clone(),
+                                    title: top.title.clone(),
+                                    body: top.body.clone(),
+                                });
+                            }
+                        }
+                    }
+                    if self.mode == IslandMode::Expanded && !self.ui.settings.open {
+                        self.redraw();
+                    }
+                }
+                AppEvent::SnipFinished => self.on_snip_finished(),
                 AppEvent::DragHoverStart => {
                     self.ui.active_tab = PanelId::Shelf;
                     let shape = self.current_shape();
@@ -2690,6 +3245,7 @@ impl App {
                 }
                 AppEvent::QuickSearchClosed => {
                     self.quick_search = None;
+                    self.quick_search_closed_at = Some(Instant::now());
                 }
                 AppEvent::QuickSearchAskAi(q) => {
                     self.quick_search = None;
@@ -2957,8 +3513,13 @@ impl App {
         let lang_changed = next.language != self.cfg.language;
         let qs_changed = next.quick_search_enabled != self.cfg.quick_search_enabled;
         let ql_changed = next.quicklook_enabled != self.cfg.quicklook_enabled;
+        let takeover_changed = next.notif_takeover != self.cfg.notif_takeover;
         self.cfg = next;
         self.osd_enabled.store(self.cfg.osd_popups, Ordering::Release);
+        if takeover_changed {
+            crate::controls::dnd::set_native_toast_suppression(self.cfg.notif_takeover);
+            self.controls_svc.send(ControlsAction::Refresh);
+        }
         let _ = self.cfg.save_to(&self.data_dir);
         if autostart_changed {
             config::sync_autostart(self.cfg.autostart);
@@ -2976,6 +3537,11 @@ impl App {
             self.accent_rgb = resolve_accent(&self.cfg);
         }
         self.sync_rhythm_flag();
+        if !self.music.playing || !self.cfg.music_rhythm {
+            self.ui.rhythm_level = 0.0;
+            self.visual
+                .animate_eyes_rhythm(&self.device, 0.0, 0.0, false, self.cfg.motion);
+        }
         self.sync_lyrics_timer();
         self.refresh_theme();
         self.sync_eyes_visibility();
@@ -3025,6 +3591,8 @@ impl App {
             self.ui.settings.tab = tab;
         }
         self.ui.settings.open = true;
+        self.ui.controls_anim.set_audio_picker(None, true);
+        self.ui.controls_anim.set_lyrics_stage(false, true);
         self.ui.settings.scroll.offset = 0.0;
         self.ui.settings.scroll_target = 0.0;
         self.ui.settings.backup_note = false;
@@ -3200,6 +3768,14 @@ impl App {
     fn toggle_quick_search(&mut self) {
         if self.quick_search.is_some() {
             self.quick_search = None;
+            self.quick_search_closed_at = None;
+            return;
+        }
+        if self
+            .quick_search_closed_at
+            .take()
+            .is_some_and(|t| t.elapsed().as_millis() < 320)
+        {
             return;
         }
         if self.mode == IslandMode::Expanded {
@@ -3220,16 +3796,38 @@ impl App {
     }
 
     fn start_snip(&mut self) {
+        if self.snip_active || snip::is_snip_active() {
+            return;
+        }
         if self.mode == IslandMode::Expanded {
             self.collapse_to_idle(false);
         }
         self.quick_search = None;
+        self.quicklook = None;
+        self.snip_active = true;
+        set_click_through(self.hwnd, true);
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
         snip::start_region_snip(
             self.memory_db.clone(),
             self.self_copy_guard.clone(),
             self.bus.clone(),
             self.cfg.language,
         );
+    }
+
+    fn on_snip_finished(&mut self) {
+        if !self.snip_active {
+            return;
+        }
+        self.snip_active = false;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        if !self.in_game {
+            ensure_topmost(self.hwnd);
+        }
     }
 
     fn reload_memories(&mut self) {
@@ -3790,6 +4388,10 @@ impl App {
             weather: self.weather.as_ref(),
             weather_loading: self.weather_loading,
             timer: &self.timer,
+            notifications: &self.notifications,
+            notif_icons: &self.notif_icons,
+            notif_unread_count: self.notif_unread_count,
+            notif_last_read_id: self.notif_last_read_id,
         };
 
         let hovered = self.ui.hovered_action;
@@ -3818,6 +4420,7 @@ impl Drop for App {
         pin::close_all_pins();
         self.quicklook = None;
         self.quick_search = None;
+        crate::controls::dnd::restore_native_toast_suppression_if_active();
         self.workers_stop.store(true, Ordering::Release);
         revoke_drop_target(self.hwnd);
     }

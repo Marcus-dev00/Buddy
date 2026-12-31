@@ -400,7 +400,7 @@ pub fn draw_ai_panel(
     let input_y = area.y + area.h - input_h;
     let attach_h = if attachment_label.is_some() { 26.0 } else { 0.0 };
     let feed_h = (input_y - attach_h - 8.0 - feed_top).max(40.0);
-    let feed_r = RectF::new(area.x, feed_top, area.w, feed_h);
+    let feed_r = RectF::new(area.x, feed_top, (area.w - 8.0).max(120.0), feed_h);
 
     let mut total_h = 0.0f32;
     if messages.is_empty() && !cfg.ai.is_ready() {
@@ -604,7 +604,7 @@ pub fn draw_ai_panel(
 
         for (idx, msg) in messages.iter().enumerate() {
             let is_user = msg.role == "user";
-            let bubble_max_w = if is_user { area.w * 0.76 } else { area.w - 2.0 };
+            let bubble_max_w = if is_user { feed_r.w * 0.76 } else { feed_r.w - 2.0 };
             let text_w = bubble_max_w - 26.0;
 
             let thought_text_h = if !is_user && !msg.thought.is_empty() && msg.thought_expanded {
@@ -658,9 +658,9 @@ pub fn draw_ai_panel(
             let card_h = 16.0 + thought_h + body_h + footer_h;
 
             let bx_card = if is_user {
-                area.x + area.w - bubble_max_w
+                feed_r.x + feed_r.w - bubble_max_w
             } else {
-                area.x
+                feed_r.x
             };
             let cr = RectF::new(bx_card, y, bubble_max_w, card_h);
             if cr.y + cr.h >= feed_r.y && cr.y <= feed_r.y + feed_r.h {
@@ -865,6 +865,7 @@ pub fn draw_ai_panel(
             total_h += card_h + gap;
         }
         p.pop_clip();
+        p.draw_slim_scrollbar(area.x + area.w, feed_r.y, feed_r.h, total_h, scroll_y);
     }
 
     // Attachment chip

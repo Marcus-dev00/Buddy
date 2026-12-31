@@ -16,14 +16,16 @@ pub enum PanelId {
     Ai,
     Memory,
     Shelf,
+    Notifications,
 }
 
 impl PanelId {
-    pub const ALL: [PanelId; 4] = [
+    pub const ALL: [PanelId; 5] = [
         PanelId::Home,
         PanelId::Ai,
         PanelId::Memory,
         PanelId::Shelf,
+        PanelId::Notifications,
     ];
 
     pub fn label(self, s: &Strings) -> &'static str {
@@ -32,6 +34,7 @@ impl PanelId {
             PanelId::Ai => s.tab_ai,
             PanelId::Memory => s.tab_memory,
             PanelId::Shelf => s.tab_shelf,
+            PanelId::Notifications => s.tab_notifications,
         }
     }
 }

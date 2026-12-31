@@ -366,7 +366,10 @@ mod tests {
             PanelId::Home,
             None,
             false,
+            false,
             0,
+            0,
+            crate::config::IslandSize::Normal,
             CANVAS_W,
         );
         let expanded = target_shape(
@@ -380,7 +383,10 @@ mod tests {
             PanelId::Ai,
             None,
             false,
+            false,
             0,
+            0,
+            crate::config::IslandSize::Normal,
             CANVAS_W,
         );
 
@@ -446,7 +452,10 @@ mod tests {
             PanelId::Home,
             None,
             false,
+            false,
             0,
+            0,
+            crate::config::IslandSize::Normal,
             CANVAS_W,
         );
         let slim = target_shape(
@@ -460,7 +469,10 @@ mod tests {
             PanelId::Home,
             None,
             false,
+            false,
             0,
+            0,
+            crate::config::IslandSize::Normal,
             CANVAS_W,
         );
 
@@ -494,7 +506,10 @@ mod tests {
             PanelId::Home,
             None,
             false,
+            false,
             0,
+            0,
+            crate::config::IslandSize::Normal,
             CANVAS_W,
         );
         let collapsed = target_shape(
@@ -508,7 +523,10 @@ mod tests {
             PanelId::Home,
             None,
             false,
+            false,
             0,
+            0,
+            crate::config::IslandSize::Normal,
             CANVAS_W,
         );
         let expanded = target_shape(
@@ -522,7 +540,10 @@ mod tests {
             PanelId::Ai,
             None,
             false,
+            false,
             0,
+            0,
+            crate::config::IslandSize::Normal,
             CANVAS_W,
         );
 

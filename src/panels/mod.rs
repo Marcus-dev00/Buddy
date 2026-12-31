@@ -5,6 +5,7 @@ mod ai;
 mod controls;
 mod memory;
 mod music;
+mod notifications;
 mod settings;
 mod shelf;
 
@@ -17,7 +18,8 @@ use crate::config::{ClockFont, Config, IdleFace, Lang, MotionProfile, PillWidget
 use crate::controls::ControlsSnapshot;
 use crate::i18n;
 use crate::memory::{BgraImage, MemoryFilter, MemoryItem};
-use crate::music::{active_lyric_index, LyricLine, MusicSnapshot};
+use crate::music::{compute_lyric_context, LyricLine, MusicSnapshot};
+use crate::notifications::NotificationItem;
 use crate::osd::OsdKind;
 use crate::pilot::PilotStatus;
 use crate::presence::{IslandMode, IslandShape, RectF};
@@ -27,8 +29,9 @@ use crate::ui::{icons, Action, Painter, PanelId, ScrollView, TextAlign, TextFiel
 use crate::vitals::{format_speed, map_wmo_code, SystemVitals, WeatherKind, WeatherSnapshot};
 
 pub use ai::SlashCandidate;
-pub use controls::{ControlsAnimState, ControlsHitRects};
+pub use controls::{AudioPickerKind, ControlsAnimState, ControlsHitRects};
 pub use music::MusicHitRects;
+pub use notifications::group_notifications_by_app;
 pub use settings::{InlineSettingsState, SettingsAiField, SettingsTab, UpdateUiState};
 
 // All header constants are multiples of 4 DIPs -> exact integer physical pixels at 125% DPI!
@@ -193,7 +196,7 @@ pub fn compute_marquee_offset(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_rolling_marquee_text(
+pub fn draw_rolling_marquee_text(
     p: &Painter,
     r: RectF,
     roll: &mut LyricRollState,
@@ -239,7 +242,7 @@ fn draw_rolling_marquee_text(
     p.with_horizontal_fade_mask(clip, fade_left, fade_right, || {
         if t < 1.0 && !roll.outgoing.is_empty() {
             let out_a = color.a * (1.0 - t).powf(1.6);
-            let out_y = clip.y - ease * 13.0;
+            let out_y = clip.y - ease * 14.0;
             if roll.outgoing_scroll_x > 0.5 || out_w + 12.0 > clip.w {
                 p.text_untrimmed(
                     RectF::new(clip.x + 6.0 - roll.outgoing_scroll_x, out_y, out_w + 20.0, clip.h),
@@ -263,29 +266,28 @@ fn draw_rolling_marquee_text(
             }
         }
 
-        let in_a = color.a * if t >= 0.999 { 1.0 } else { t.powf(0.85) };
+        let in_mul = if t >= 0.999 { 1.0 } else { t.powf(0.85) };
+        let in_a = color.a * in_mul;
         let in_y = clip.y + (1.0 - ease) * 14.0;
-        if max_scroll > 0.0 {
-            p.text_untrimmed(
-                RectF::new(clip.x + 6.0 - scroll_x, in_y, text_w + 20.0, clip.h),
-                active,
-                size,
-                weight,
-                color.with_alpha(in_a),
-                TextAlign::Left,
-                is_moving,
-            );
+        let draw_r = if max_scroll > 0.0 {
+            RectF::new(clip.x + 6.0 - scroll_x, in_y, text_w + 20.0, clip.h)
         } else {
-            p.text_untrimmed(
-                RectF::new(clip.x, in_y, clip.w, clip.h),
-                active,
-                size,
-                weight,
-                color.with_alpha(in_a),
-                TextAlign::Center,
-                is_moving,
-            );
-        }
+            RectF::new(clip.x, in_y, clip.w, clip.h)
+        };
+        let align = if max_scroll > 0.0 {
+            TextAlign::Left
+        } else {
+            TextAlign::Center
+        };
+        p.text_untrimmed(
+            draw_r,
+            active,
+            size,
+            weight,
+            color.with_alpha(in_a),
+            align,
+            is_moving,
+        );
     });
     p.pop_clip();
 
@@ -328,6 +330,7 @@ pub struct IslandUiState {
     pub active_tab: PanelId,
     pub hovered_action: Option<Action>,
     pub hovered_memory_id: Option<i64>,
+    pub hovered_notif_id: Option<i64>,
     pub expanded_memory_id: Option<i64>,
     pub hovered_shelf_idx: Option<usize>,
     pub ai_input: TextField,
@@ -336,6 +339,12 @@ pub struct IslandUiState {
     pub memory_search: TextField,
     pub memory_scroll: ScrollView,
     pub shelf_scroll: ScrollView,
+    pub notif_scroll: ScrollView,
+    pub notif_list_reveal: f32,
+    pub expanded_notif_app: Option<String>,
+    pub last_expanded_notif_app: Option<String>,
+    pub notif_stack_spring: Spring,
+    pub osd_hovered: bool,
     pub hover_dx: f32,
     pub hover_dy: f32,
     pub hover_x: f32,
@@ -350,6 +359,7 @@ pub struct IslandUiState {
     pub music_rects: MusicHitRects,
     pub controls_rects: ControlsHitRects,
     pub memory_row_rects: Vec<(i64, RectF)>,
+    pub notif_row_rects: Vec<(i64, RectF)>,
     pub shelf_tile_rects: Vec<(usize, RectF)>,
     pub settings: InlineSettingsState,
     pub controls_anim: ControlsAnimState,
@@ -371,6 +381,7 @@ impl Default for IslandUiState {
             active_tab: PanelId::Home,
             hovered_action: None,
             hovered_memory_id: None,
+            hovered_notif_id: None,
             expanded_memory_id: None,
             hovered_shelf_idx: None,
             ai_input: TextField::default(),
@@ -379,6 +390,12 @@ impl Default for IslandUiState {
             memory_search: TextField::default(),
             memory_scroll: ScrollView::default(),
             shelf_scroll: ScrollView::default(),
+            notif_scroll: ScrollView::default(),
+            notif_list_reveal: 1.0,
+            expanded_notif_app: None,
+            last_expanded_notif_app: None,
+            notif_stack_spring: Spring::new(0.0),
+            osd_hovered: false,
             hover_dx: 0.0,
             hover_dy: 0.0,
             hover_x: 0.0,
@@ -393,6 +410,7 @@ impl Default for IslandUiState {
             music_rects: MusicHitRects::default(),
             controls_rects: ControlsHitRects::default(),
             memory_row_rects: Vec::new(),
+            notif_row_rects: Vec::new(),
             shelf_tile_rects: Vec::new(),
             settings: InlineSettingsState::default(),
             controls_anim: ControlsAnimState::default(),
@@ -429,6 +447,11 @@ impl IslandUiState {
                     || !self.memory_expand_spring.is_settled(0.004)
             }
             PanelId::Shelf => self.shelf_scroll.is_animating(),
+            PanelId::Notifications => {
+                self.notif_scroll.is_animating()
+                    || self.notif_list_reveal < 0.999
+                    || !self.notif_stack_spring.is_settled(0.004)
+            }
         }
     }
 
@@ -499,6 +522,31 @@ impl IslandUiState {
             PanelId::Shelf => {
                 self.shelf_scroll.step_smooth(dt, profile);
             }
+            PanelId::Notifications => {
+                self.notif_scroll.step_smooth(dt, profile);
+                if profile == MotionProfile::Reduced {
+                    self.notif_list_reveal = 1.0;
+                    self.notif_stack_spring.snap();
+                } else {
+                    if self.notif_list_reveal < 1.0 {
+                        self.notif_list_reveal = (self.notif_list_reveal + dt / 0.18).min(1.0);
+                    }
+                    let zeta = if profile == MotionProfile::Bouncy {
+                        0.82
+                    } else {
+                        0.98
+                    };
+                    self.notif_stack_spring.step(dt, 23.0, zeta);
+                    if self.notif_stack_spring.is_settled(0.004) {
+                        self.notif_stack_spring.snap();
+                        if self.expanded_notif_app.is_none()
+                            && self.notif_stack_spring.pos <= 0.004
+                        {
+                            self.last_expanded_notif_app = None;
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -523,6 +571,10 @@ pub struct IslandRenderData<'a> {
     pub weather: Option<&'a WeatherSnapshot>,
     pub weather_loading: bool,
     pub timer: &'a FocusTimer,
+    pub notifications: &'a [NotificationItem],
+    pub notif_icons: &'a HashMap<String, Option<BgraImage>>,
+    pub notif_unread_count: usize,
+    pub notif_last_read_id: i64,
 }
 
 pub fn draw_island(
@@ -535,6 +587,7 @@ pub fn draw_island(
     data: &IslandRenderData<'_>,
 ) {
     ui.memory_row_rects.clear();
+    ui.notif_row_rects.clear();
     ui.shelf_tile_rects.clear();
     let r = shape.rect;
     match mode {
@@ -547,21 +600,26 @@ pub fn draw_island(
             );
         }
         IslandMode::Osd => {
+            let hit_action = match &ui.active_osd {
+                Some(OsdKind::Notification { id, .. }) => Action::ActivateOsdNotification(*id),
+                _ => Action::OpenIsland,
+            };
+            // Register base banner hit first so the hover close `×` button wins on top.
+            p.hit(r, hit_action);
             if let Some(osd) = &ui.active_osd {
-                draw_osd_pill(p, r, cfg, theme, osd);
+                draw_osd_pill(p, r, cfg, theme, osd, ui.osd_hovered, data.notif_icons);
             }
-            p.hit(r, Action::OpenIsland);
         }
         IslandMode::TimerBar => {
             draw_timer_bar(p, r, cfg, theme, data.timer, ui.ambient_phase);
         }
         IslandMode::Collapsed => {
+            p.hit(r, Action::OpenIsland);
             if data.timer.is_live() || cfg.idle_face == IdleFace::Tool {
                 draw_tool_pill(p, r, cfg, theme, ui, data);
             } else {
-                draw_buddy_eyes_pill(p, r, theme, ui);
+                draw_buddy_eyes_pill(p, r, cfg, theme, ui, data);
             }
-            p.hit(r, Action::OpenIsland);
         }
         IslandMode::Expanded => {
             draw_expanded(p, shape, cfg, theme, ui, data);
@@ -569,16 +627,24 @@ pub fn draw_island(
     }
 }
 
-fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &OsdKind) {
+fn draw_osd_pill(
+    p: &mut Painter,
+    r: RectF,
+    cfg: &Config,
+    theme: &Theme,
+    osd: &OsdKind,
+    osd_hovered: bool,
+    notif_icons: &HashMap<String, Option<BgraImage>>,
+) {
     let s = i18n::strings(cfg.language);
     let cy = r.y + r.h * 0.5;
     let white = Rgba::rgba8(245, 245, 247, 0.96);
     match osd {
         OsdKind::Volume { percent, muted } => {
             p.fluent_icon(
-                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                RectF::new(r.x + 16.0, cy - 11.0, 22.0, 22.0),
                 if *muted { icons::MUTE } else { icons::VOLUME },
-                14.5,
+                16.0,
                 if *muted { theme.text_muted } else { white },
             );
             let label = if *muted {
@@ -586,7 +652,7 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
             } else {
                 format!("{percent}%")
             };
-            let bar = RectF::new(r.x + 42.0, cy - 2.5, r.w - 98.0, 5.0);
+            let bar = RectF::new(r.x + 48.0, cy - 3.0, r.w - 110.0, 6.0);
             p.progress_bar(
                 bar,
                 if *muted { 0.0 } else { *percent as f32 / 100.0 },
@@ -595,9 +661,9 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
                 false,
             );
             p.text(
-                RectF::new(r.x + r.w - 50.0, r.y, 36.0, r.h),
+                RectF::new(r.x + r.w - 56.0, r.y, 40.0, r.h),
                 &label,
-                11.5,
+                12.5,
                 600,
                 if *muted { theme.text_secondary } else { white },
                 TextAlign::Right,
@@ -606,12 +672,12 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
         OsdKind::Brightness { percent } => {
             let warm = Rgba::rgba8(255, 244, 214, 0.96);
             p.fluent_icon(
-                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                RectF::new(r.x + 16.0, cy - 11.0, 22.0, 22.0),
                 icons::BRIGHTNESS,
-                14.5,
+                16.0,
                 warm,
             );
-            let bar = RectF::new(r.x + 42.0, cy - 2.5, r.w - 98.0, 5.0);
+            let bar = RectF::new(r.x + 48.0, cy - 3.0, r.w - 110.0, 6.0);
             p.progress_bar(
                 bar,
                 *percent as f32 / 100.0,
@@ -620,9 +686,9 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
                 false,
             );
             p.text(
-                RectF::new(r.x + r.w - 50.0, r.y, 36.0, r.h),
+                RectF::new(r.x + r.w - 56.0, r.y, 40.0, r.h),
                 &format!("{percent}%"),
-                11.5,
+                12.5,
                 600,
                 white,
                 TextAlign::Right,
@@ -630,9 +696,9 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
         }
         OsdKind::Mic { muted } => {
             p.fluent_icon(
-                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                RectF::new(r.x + 16.0, cy - 11.0, 22.0, 22.0),
                 icons::MIC_OFF,
-                14.0,
+                16.0,
                 if *muted {
                     Rgba::rgba8(251, 113, 133, 0.96)
                 } else {
@@ -640,9 +706,9 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
                 },
             );
             p.text(
-                RectF::new(r.x + 40.0, r.y, r.w - 54.0, r.h),
+                RectF::new(r.x + 46.0, r.y, r.w - 62.0, r.h),
                 if *muted { s.osd_mic_muted } else { s.osd_mic_on },
-                12.0,
+                13.0,
                 550,
                 white,
                 TextAlign::Left,
@@ -650,15 +716,15 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
         }
         OsdKind::CapsLock { on } => {
             p.fluent_icon(
-                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                RectF::new(r.x + 16.0, cy - 11.0, 22.0, 22.0),
                 icons::KEEP_AWAKE,
-                13.5,
+                15.5,
                 if *on { white } else { theme.text_muted },
             );
             p.text(
-                RectF::new(r.x + 40.0, r.y, r.w - 54.0, r.h),
+                RectF::new(r.x + 46.0, r.y, r.w - 62.0, r.h),
                 if *on { s.osd_caps_on } else { s.osd_caps_off },
-                12.0,
+                13.0,
                 550,
                 white,
                 TextAlign::Left,
@@ -666,9 +732,9 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
         }
         OsdKind::Bluetooth { name, connected } => {
             p.fluent_icon(
-                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                RectF::new(r.x + 16.0, cy - 11.0, 22.0, 22.0),
                 icons::BLUETOOTH,
-                14.0,
+                16.0,
                 if *connected { white } else { theme.text_muted },
             );
             let txt = format!(
@@ -680,9 +746,9 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
                 }
             );
             p.text(
-                RectF::new(r.x + 40.0, r.y, r.w - 54.0, r.h),
+                RectF::new(r.x + 46.0, r.y, r.w - 62.0, r.h),
                 &txt,
-                12.0,
+                13.0,
                 550,
                 white,
                 TextAlign::Left,
@@ -690,36 +756,103 @@ fn draw_osd_pill(p: &mut Painter, r: RectF, cfg: &Config, theme: &Theme, osd: &O
         }
         OsdKind::Toast { title, subtitle } => {
             p.fluent_icon(
-                RectF::new(r.x + 14.0, cy - 10.0, 20.0, 20.0),
+                RectF::new(r.x + 16.0, cy - 11.0, 22.0, 22.0),
                 icons::SPARKLE,
-                13.5,
+                15.5,
                 white,
             );
             if subtitle.is_empty() {
                 p.text(
-                    RectF::new(r.x + 38.0, r.y, r.w - 52.0, r.h),
+                    RectF::new(r.x + 44.0, r.y, r.w - 60.0, r.h),
                     title,
-                    12.0,
+                    13.0,
                     550,
                     white,
                     TextAlign::Left,
                 );
             } else {
                 p.text(
-                    RectF::new(r.x + 38.0, r.y + 4.0, r.w - 52.0, 17.0),
+                    RectF::new(r.x + 44.0, r.y + 11.0, r.w - 60.0, 19.0),
                     title,
-                    11.5,
+                    12.5,
                     600,
                     white,
                     TextAlign::Left,
                 );
                 p.text(
-                    RectF::new(r.x + 38.0, r.y + 20.0, r.w - 52.0, 16.0),
+                    RectF::new(r.x + 44.0, r.y + 31.0, r.w - 60.0, 17.0),
                     subtitle,
-                    10.5,
+                    11.0,
                     450,
                     theme.text_secondary,
                     TextAlign::Left,
+                );
+            }
+        }
+        OsdKind::Notification {
+            app_name,
+            title,
+            body,
+            ..
+        } => {
+            let av_sz = (r.h - 20.0).clamp(34.0, 44.0);
+            let av_rad = av_sz * 0.24;
+            let av_r = RectF::new(r.x + 14.0, cy - av_sz * 0.5, av_sz, av_sz);
+            let app_key = app_name.trim().to_ascii_lowercase();
+            let real_icon = notif_icons.get(&app_key).and_then(|o| o.as_ref());
+            p.radial_soft_glow(
+                av_r.x + av_sz * 0.5,
+                av_r.y + av_sz * 0.5,
+                av_sz * 0.65,
+                av_sz * 0.65,
+                theme
+                    .accent
+                    .with_alpha(if real_icon.is_some() { 0.10 } else { 0.14 }),
+            );
+            notifications::draw_app_avatar(p, av_r, av_rad, app_name, real_icon, 1.0, theme);
+
+            let right_pad = if osd_hovered { 44.0 } else { 18.0 };
+            let tx = av_r.x + av_sz + 12.0;
+            let tw = (r.x + r.w - right_pad - tx).max(80.0);
+            let sub_line = if body.trim().is_empty() {
+                app_name.clone()
+            } else {
+                format!("{app_name} · {}", body.trim())
+            };
+            p.text(
+                RectF::new(tx, cy - 18.0, tw, 19.0),
+                title,
+                13.0,
+                650,
+                white,
+                TextAlign::Left,
+            );
+            p.text(
+                RectF::new(tx, cy + 1.0, tw, 17.0),
+                &sub_line,
+                11.2,
+                450,
+                theme.text_secondary,
+                TextAlign::Left,
+            );
+
+            if osd_hovered {
+                let close_r = RectF::new(r.x + r.w - 34.0, cy - 11.0, 22.0, 22.0);
+                p.icon_button(
+                    close_r,
+                    11.0,
+                    Rgba::rgba8(255, 255, 255, 0.10),
+                    Rgba::rgba8(255, 255, 255, 0.22),
+                    None,
+                    Action::DismissOsdBanner,
+                    |p, br, hov| {
+                        p.fluent_icon(
+                            br,
+                            icons::CLOSE,
+                            9.5,
+                            if hov { white } else { theme.text_secondary },
+                        );
+                    },
                 );
             }
         }
@@ -781,23 +914,23 @@ fn draw_compact_date_block(
     lang: Lang,
     theme: &Theme,
 ) {
-    if max_w < 34.0 {
+    if max_w < 36.0 {
         return;
     }
     let wd = localized_weekday(now.weekday(), lang);
     let md = format!("{}/{}", now.month(), now.day());
     p.text(
-        RectF::new(x, r.y + 9.0, max_w, 13.0),
+        RectF::new(x, r.y + 11.0, max_w, 15.0),
         wd,
-        9.0,
+        10.5,
         500,
         theme.text_muted,
         TextAlign::Left,
     );
     p.text(
-        RectF::new(x, r.y + 22.0, max_w, 16.0),
+        RectF::new(x, r.y + 26.0, max_w, 18.0),
         &md,
-        11.0,
+        12.5,
         550,
         theme.text_secondary,
         TextAlign::Left,
@@ -817,45 +950,102 @@ fn draw_tool_pill(
     let pure_white = Rgba::rgba8(248, 248, 252, 0.96);
     let live_media = cfg.closed_lyrics && data.music.playing && data.music.has_track();
     let live_timer = data.timer.is_live();
+    let s_sz = cfg.island_size.collapsed_scale();
+    let content_r = r;
 
     if live_media && live_timer {
         let wave_col = data.album_color.unwrap_or(pure_white);
         let luminous_wave = lerp_rgba(wave_col, pure_white, 0.25);
+        let cov_sz = (r.h - 16.0).clamp(40.0, 52.0);
+        let cov = RectF::new(r.x + 14.0, cy - cov_sz * 0.5, cov_sz, cov_sz);
+        let eq_r = RectF::new(content_r.x + content_r.w - 138.0, cy - 11.0, 24.0, 22.0);
 
-        let cov = RectF::new(r.x + 14.0, cy - 19.0, 38.0, 38.0);
+        p.push_clip(r);
+        p.radial_soft_glow(
+            cov.x + cov_sz * 0.5,
+            cy,
+            cov_sz * 1.4,
+            r.h * 0.85,
+            wave_col.with_alpha(0.16 + ui.rhythm_level * 0.14),
+        );
+        p.radial_soft_glow(
+            eq_r.x + eq_r.w * 0.5,
+            cy,
+            42.0,
+            r.h * 0.72,
+            wave_col.with_alpha(0.09 + ui.rhythm_level * 0.12),
+        );
+        p.pop_clip();
+
         if let Some(bm) = &data.music.cover {
-            p.draw_rounded_bgra_bitmap(cov, 10.0, bm.width, bm.height, &bm.bgra);
+            p.draw_rounded_bgra_bitmap(cov, (cov_sz * 0.24).clamp(10.0, 12.0), bm.width, bm.height, &bm.bgra);
         } else {
-            p.fill_round_rect(cov, 10.0, Rgba::rgba8(255, 255, 255, 0.12));
-            p.fluent_icon(cov, icons::MUSIC, 16.0, pure_white);
+            p.fill_round_rect(cov, (cov_sz * 0.24).clamp(10.0, 12.0), Rgba::rgba8(255, 255, 255, 0.12));
+            p.fluent_icon(cov, icons::MUSIC, 18.0, pure_white);
         }
 
-        let lyric = active_lyric_index(data.lyrics, data.music_pos_ms)
-            .and_then(|i| data.lyrics.get(i))
-            .map(|l| l.text.as_str());
-        let fallback_txt = lyric.unwrap_or(data.music.title.as_str());
-        let text_r = RectF::new(r.x + 60.0, r.y + 4.0, r.w - 192.0, r.h - 8.0);
-        draw_rolling_marquee_text(
-            p,
-            text_r,
-            &mut ui.pill_lyric_roll,
-            fallback_txt,
-            13.5,
-            550,
-            pure_white,
-        );
+        let lctx = compute_lyric_context(data.lyrics, data.music_pos_ms);
+        let (fallback_txt, next_preview) = if cfg.synced_lyrics && lctx.current.is_some() {
+            (lctx.current.unwrap_or(data.music.title.as_str()), lctx.next)
+        } else if cfg.synced_lyrics && !data.lyrics.is_empty() {
+            (data.music.title.as_str(), lctx.next)
+        } else {
+            let art = data.music.artist.trim();
+            (data.music.title.as_str(), (!art.is_empty()).then_some(art))
+        };
+
+        let text_x = cov.x + cov_sz + 10.0;
+        let text_w = (eq_r.x - 8.0 - text_x).max(60.0);
+        if let Some(next_txt) = next_preview {
+            draw_rolling_marquee_text(
+                p,
+                RectF::new(text_x, r.y + 6.0, text_w, (r.h * 0.52).round()),
+                &mut ui.pill_lyric_roll,
+                fallback_txt,
+                (14.5 * s_sz).clamp(13.0, 16.5),
+                600,
+                pure_white,
+            );
+            let t = ui.pill_lyric_roll.progress.clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let y_off = (1.0 - ease) * 6.0;
+            let p_a = 0.36 * (0.25 + 0.75 * ease);
+            p.text(
+                RectF::new(
+                    text_x + 4.0,
+                    r.y + (r.h * 0.56).round() + y_off,
+                    (text_w - 8.0).max(40.0),
+                    (r.h * 0.34).round(),
+                ),
+                next_txt,
+                (10.4 * s_sz).clamp(9.6, 11.6),
+                450,
+                Rgba::rgba8(245, 245, 250, p_a),
+                TextAlign::Center,
+            );
+        } else {
+            draw_rolling_marquee_text(
+                p,
+                RectF::new(text_x, r.y + 6.0, text_w, (r.h - 12.0).max(20.0)),
+                &mut ui.pill_lyric_roll,
+                fallback_txt,
+                (14.5 * s_sz).clamp(13.0, 16.5),
+                600,
+                pure_white,
+            );
+        }
 
         p.equalizer_bars_5(
-            RectF::new(r.x + r.w - 124.0, cy - 9.0, 20.0, 18.0),
+            eq_r,
             ui.ambient_phase,
-            0.55 + ui.rhythm_level * 0.45,
+            0.30 + ui.rhythm_level * 0.70,
             luminous_wave,
         );
         p.line(
-            r.x + r.w - 96.0,
-            cy - 10.0,
-            r.x + r.w - 96.0,
-            cy + 10.0,
+            content_r.x + content_r.w - 106.0,
+            cy - 12.0,
+            content_r.x + content_r.w - 106.0,
+            cy + 12.0,
             1.0,
             theme.border,
         );
@@ -869,19 +1059,19 @@ fn draw_tool_pill(
             Rgba::rgba8(245, 158, 11, 0.98)
         };
         p.progress_ring(
-            r.x + r.w - 79.0,
+            content_r.x + content_r.w - 86.0,
             cy,
-            8.0,
-            2.2,
+            9.0,
+            2.4,
             data.timer.progress(),
             Rgba::rgba8(255, 255, 255, 0.16),
             ring_col,
         );
         p.clock_text(
-            RectF::new(r.x + r.w - 66.0, r.y, 52.0, r.h),
+            RectF::new(content_r.x + content_r.w - 72.0, content_r.y, 56.0, content_r.h),
             &data.timer.format_remaining(),
             cfg.clock_font,
-            13.5,
+            (14.5 * s_sz).clamp(12.5, 16.5),
             650,
             if is_paused {
                 theme.text_secondary
@@ -915,13 +1105,13 @@ fn draw_tool_pill(
         };
         let ring_col = if is_paused { theme.text_muted } else { accent };
         if !is_paused {
-            p.radial_soft_glow(r.x + 26.0, cy, 18.0, 18.0, accent.with_alpha(0.24));
+            p.radial_soft_glow(r.x + 30.0, cy, 20.0, 20.0, accent.with_alpha(0.24));
         }
         p.progress_ring(
-            r.x + 26.0,
+            r.x + 30.0,
             cy,
-            10.5,
-            2.6,
+            12.0,
+            2.8,
             data.timer.progress(),
             Rgba::rgba8(255, 255, 255, 0.16),
             ring_col,
@@ -934,9 +1124,9 @@ fn draw_tool_pill(
             s.timer_focus
         };
         p.text(
-            RectF::new(r.x + 46.0, r.y, 92.0, r.h),
+            RectF::new(r.x + 52.0, r.y, 102.0, r.h),
             lbl,
-            12.0,
+            13.0,
             550,
             if is_paused {
                 theme.text_muted
@@ -946,10 +1136,10 @@ fn draw_tool_pill(
             TextAlign::Left,
         );
         p.clock_text(
-            RectF::new(r.x + r.w - 124.0, r.y, 106.0, r.h),
+            RectF::new(content_r.x + content_r.w - 134.0, content_r.y, 112.0, content_r.h),
             &data.timer.format_remaining(),
             cfg.clock_font,
-            21.0,
+            (24.0 * s_sz).clamp(20.0, 28.0),
             700,
             if is_paused {
                 theme.text_secondary
@@ -964,38 +1154,93 @@ fn draw_tool_pill(
     if live_media {
         let wave_col = data.album_color.unwrap_or(pure_white);
         let luminous_wave = lerp_rgba(wave_col, pure_white, 0.25);
+        let cov_sz = (r.h - 16.0).clamp(40.0, 52.0);
+        let cov = RectF::new(r.x + 14.0, cy - cov_sz * 0.5, cov_sz, cov_sz);
+        let eq_r = RectF::new(content_r.x + content_r.w - 48.0, cy - 13.0, 32.0, 26.0);
 
-        // Left: enlarged 38×38 rounded album cover (14px margin matching the right equalizer).
-        let cov = RectF::new(r.x + 14.0, cy - 19.0, 38.0, 38.0);
+        p.push_clip(r);
+        p.radial_soft_glow(
+            cov.x + cov_sz * 0.5,
+            cy,
+            cov_sz * 1.4,
+            r.h * 0.85,
+            wave_col.with_alpha(0.16 + ui.rhythm_level * 0.14),
+        );
+        p.radial_soft_glow(
+            eq_r.x + eq_r.w * 0.5,
+            cy,
+            46.0,
+            r.h * 0.72,
+            wave_col.with_alpha(0.09 + ui.rhythm_level * 0.12),
+        );
+        p.pop_clip();
+
+        // Left: album cover sized comfortably to pill height.
         if let Some(bm) = &data.music.cover {
-            p.draw_rounded_bgra_bitmap(cov, 10.0, bm.width, bm.height, &bm.bgra);
+            p.draw_rounded_bgra_bitmap(cov, (cov_sz * 0.24).clamp(10.0, 12.0), bm.width, bm.height, &bm.bgra);
         } else {
-            p.fill_round_rect(cov, 10.0, Rgba::rgba8(255, 255, 255, 0.12));
-            p.fluent_icon(cov, icons::MUSIC, 16.0, pure_white);
+            p.fill_round_rect(cov, (cov_sz * 0.24).clamp(10.0, 12.0), Rgba::rgba8(255, 255, 255, 0.12));
+            p.fluent_icon(cov, icons::MUSIC, 18.0, pure_white);
         }
 
-        // Right: larger luminous 28×24 5-bar animated waveform.
+        // Right: luminous 32×26 5-bar animated waveform.
         p.equalizer_bars_5(
-            RectF::new(r.x + r.w - 42.0, cy - 12.0, 28.0, 24.0),
+            eq_r,
             ui.ambient_phase,
-            0.55 + ui.rhythm_level * 0.45,
+            0.30 + ui.rhythm_level * 0.70,
             luminous_wave,
         );
 
-        let lyric = active_lyric_index(data.lyrics, data.music_pos_ms)
-            .and_then(|i| data.lyrics.get(i))
-            .map(|l| l.text.as_str());
-        let fallback_txt = lyric.unwrap_or(data.music.title.as_str());
-        let text_r = RectF::new(r.x + 60.0, r.y + 4.0, r.w - 110.0, r.h - 8.0);
-        draw_rolling_marquee_text(
-            p,
-            text_r,
-            &mut ui.pill_lyric_roll,
-            fallback_txt,
-            14.5,
-            550,
-            pure_white,
-        );
+        let lctx = compute_lyric_context(data.lyrics, data.music_pos_ms);
+        let (fallback_txt, next_preview) = if cfg.synced_lyrics && lctx.current.is_some() {
+            (lctx.current.unwrap_or(data.music.title.as_str()), lctx.next)
+        } else if cfg.synced_lyrics && !data.lyrics.is_empty() {
+            (data.music.title.as_str(), lctx.next)
+        } else {
+            let art = data.music.artist.trim();
+            (data.music.title.as_str(), (!art.is_empty()).then_some(art))
+        };
+
+        let text_x = cov.x + cov_sz + 12.0;
+        let text_w = (eq_r.x - 10.0 - text_x).max(60.0);
+        if let Some(next_txt) = next_preview {
+            draw_rolling_marquee_text(
+                p,
+                RectF::new(text_x, r.y + 6.0, text_w, (r.h * 0.52).round()),
+                &mut ui.pill_lyric_roll,
+                fallback_txt,
+                (15.0 * s_sz).clamp(13.5, 17.0),
+                600,
+                pure_white,
+            );
+            let t = ui.pill_lyric_roll.progress.clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let y_off = (1.0 - ease) * 6.0;
+            let p_a = 0.36 * (0.25 + 0.75 * ease);
+            p.text(
+                RectF::new(
+                    text_x + 4.0,
+                    r.y + (r.h * 0.56).round() + y_off,
+                    (text_w - 8.0).max(40.0),
+                    (r.h * 0.34).round(),
+                ),
+                next_txt,
+                (10.6 * s_sz).clamp(9.8, 11.8),
+                450,
+                Rgba::rgba8(245, 245, 250, p_a),
+                TextAlign::Center,
+            );
+        } else {
+            draw_rolling_marquee_text(
+                p,
+                RectF::new(text_x, r.y + 6.0, text_w, (r.h - 12.0).max(20.0)),
+                &mut ui.pill_lyric_roll,
+                fallback_txt,
+                (15.0 * s_sz).clamp(13.5, 17.0),
+                600,
+                pure_white,
+            );
+        }
         return;
     }
 
@@ -1006,8 +1251,8 @@ fn draw_tool_pill(
         p.radial_soft_glow(
             sheen_x,
             r.y + r.h,
-            72.0,
-            30.0,
+            80.0,
+            34.0,
             Rgba::rgba8(255, 255, 255, 0.08),
         );
         p.pop_clip();
@@ -1019,18 +1264,20 @@ fn draw_tool_pill(
         let pulse = (ui.ambient_phase * 3.2).sin() * 0.5 + 0.5;
         let em = Rgba::rgba8(52, 211, 153, 1.0);
         p.fill_ellipse(
-            r.x + r.w - 14.0,
+            r.x + r.w - 16.0,
             cy,
-            4.0 + pulse * 2.5,
-            4.0 + pulse * 2.5,
+            4.2 + pulse * 2.5,
+            4.2 + pulse * 2.5,
             em.with_alpha(0.28 * (1.0 - pulse * 0.55)),
         );
-        p.fill_ellipse(r.x + r.w - 14.0, cy, 2.8, 2.8, em);
+        p.fill_ellipse(r.x + r.w - 16.0, cy, 3.0, 3.0, em);
     }
 
     // Right Zone: Hero display clock with tabular figures & 1Hz breathing colon.
     let font = cfg.clock_font;
-    let main_size = 22.5;
+    let main_size = (26.0 * s_sz).clamp(21.5, 30.0);
+    let colon_size = (24.0 * s_sz).clamp(20.0, 27.5);
+    let sec_size = (13.0 * s_sz).clamp(11.0, 15.0);
     let main_weight = if font == ClockFont::Mono { 600 } else { 700 };
     let hh = format!("{:02}", now.hour());
     let mm = format!("{:02}", now.minute());
@@ -1041,15 +1288,15 @@ fn draw_tool_pill(
     };
 
     let hh_w = p.measure_clock_text_width(&hh, font, main_size, main_weight);
-    let colon_w = p.measure_clock_text_width(":", font, 21.0, 600) + 2.0;
+    let colon_w = p.measure_clock_text_width(":", font, colon_size, 600) + 2.0;
     let mm_w = p.measure_clock_text_width(&mm, font, main_size, main_weight);
     let ss_w = ss
         .as_deref()
-        .map(|s| p.measure_clock_text_width(s, font, 11.5, 500) + 4.0)
+        .map(|s| p.measure_clock_text_width(s, font, sec_size, 500) + 4.0)
         .unwrap_or(0.0);
 
     let total_clock_w = hh_w + colon_w + mm_w + ss_w;
-    let right_x = r.x + r.w - 18.0 - pilot_pad;
+    let right_x = content_r.x + content_r.w - 22.0 - pilot_pad;
     let clock_left_x = right_x - total_clock_w;
 
     p.clock_text(
@@ -1066,7 +1313,7 @@ fn draw_tool_pill(
         RectF::new(clock_left_x + hh_w, r.y - 1.5, colon_w, r.h),
         ":",
         font,
-        21.0,
+        colon_size,
         600,
         pure_white.with_alpha(colon_alpha),
         TextAlign::Center,
@@ -1082,10 +1329,15 @@ fn draw_tool_pill(
     );
     if let Some(sec_str) = ss.as_deref() {
         p.clock_text(
-            RectF::new(clock_left_x + hh_w + colon_w + mm_w + 3.0, r.y + 18.0, ss_w, 18.0),
+            RectF::new(
+                clock_left_x + hh_w + colon_w + mm_w + 3.0,
+                r.y + r.h * 0.37,
+                ss_w,
+                20.0,
+            ),
             sec_str,
             font,
-            11.5,
+            sec_size,
             500,
             theme.text_muted,
             TextAlign::Left,
@@ -1093,31 +1345,31 @@ fn draw_tool_pill(
     }
 
     // Left Zone: Celestial calendar OR selected micro-widget (clipped safely left of clock).
-    let left_limit = (clock_left_x - 10.0).max(r.x + 20.0);
+    let left_limit = (clock_left_x - 12.0).max(r.x + 22.0);
     let left_clip = RectF::new(r.x + 6.0, r.y, (left_limit - (r.x + 6.0)).max(0.0), r.h);
     let s = i18n::strings(cfg.language);
     p.push_clip(left_clip);
 
     match cfg.pill_widget {
         PillWidget::None => {
-            p.celestial_icon(r.x + 26.0, cy, now.hour());
+            p.celestial_icon(r.x + 30.0, cy, now.hour());
             if cfg.clock_show_date {
-                let text_x = r.x + 44.0;
+                let text_x = r.x + 50.0;
                 let max_w = (left_limit - text_x).max(0.0);
                 let wd = localized_weekday(now.weekday(), cfg.language);
                 let date_str = localized_date_full(now, cfg.language);
                 p.text(
-                    RectF::new(text_x, r.y + 8.0, max_w, 14.0),
+                    RectF::new(text_x, r.y + 10.0, max_w, 15.0),
                     wd,
-                    9.5,
+                    10.5,
                     500,
                     theme.text_muted,
                     TextAlign::Left,
                 );
                 p.text(
-                    RectF::new(text_x, r.y + 21.0, max_w, 18.0),
+                    RectF::new(text_x, r.y + 25.0, max_w, 20.0),
                     &date_str,
-                    12.0,
+                    13.5,
                     550,
                     theme.text_secondary.with_alpha((theme.text_secondary.a + 0.08).min(0.95)),
                     TextAlign::Left,
@@ -1125,7 +1377,7 @@ fn draw_tool_pill(
             }
         }
         PillWidget::Weather => {
-            let mut next_x = r.x + 92.0;
+            let mut next_x = r.x + 102.0;
             if let Some(w) = data.weather {
                 let (_, zh_desc, en_desc) = map_wmo_code(w.wmo_code, w.kind != WeatherKind::ClearNight);
                 let top_lbl = if !w.city.is_empty() && w.city.chars().count() <= 5 {
@@ -1135,55 +1387,55 @@ fn draw_tool_pill(
                 } else {
                     en_desc
                 };
-                p.weather_icon(r.x + 25.0, cy, w.kind);
+                p.weather_icon(r.x + 28.0, cy, w.kind);
                 p.text(
-                    RectF::new(r.x + 42.0, r.y + 8.0, 56.0, 14.0),
+                    RectF::new(r.x + 48.0, r.y + 10.0, 60.0, 15.0),
                     top_lbl,
-                    9.5,
+                    10.5,
                     500,
                     theme.text_muted,
                     TextAlign::Left,
                 );
                 p.clock_text(
-                    RectF::new(r.x + 42.0, r.y + 20.0, 56.0, 20.0),
+                    RectF::new(r.x + 48.0, r.y + 24.0, 60.0, 22.0),
                     &format!("{}°", w.temp_c),
                     font,
-                    13.5,
+                    15.5,
                     650,
                     pure_white,
                     TextAlign::Left,
                 );
-                next_x = r.x + 96.0;
+                next_x = r.x + 106.0;
             } else {
-                p.weather_icon(r.x + 25.0, cy, WeatherKind::PartlyCloudy);
+                p.weather_icon(r.x + 28.0, cy, WeatherKind::PartlyCloudy);
                 let status_txt = if data.weather_loading {
                     s.weather_loading
                 } else {
                     "--°"
                 };
                 p.text(
-                    RectF::new(r.x + 42.0, r.y, 58.0, r.h),
+                    RectF::new(r.x + 48.0, r.y, 60.0, r.h),
                     status_txt,
-                    10.5,
+                    11.5,
                     500,
                     theme.text_muted,
                     TextAlign::Left,
                 );
             }
-            if cfg.clock_show_date && next_x + 42.0 <= left_limit {
+            if cfg.clock_show_date && next_x + 44.0 <= left_limit {
                 p.line(
                     next_x,
-                    cy - 10.0,
+                    cy - 12.0,
                     next_x,
-                    cy + 10.0,
+                    cy + 12.0,
                     1.0,
                     theme.border,
                 );
                 draw_compact_date_block(
                     p,
-                    next_x + 10.0,
+                    next_x + 12.0,
                     r,
-                    left_limit - (next_x + 10.0),
+                    left_limit - (next_x + 12.0),
                     now,
                     cfg.language,
                     theme,
@@ -1191,65 +1443,65 @@ fn draw_tool_pill(
             }
         }
         PillWidget::System => {
-            let x0 = r.x + 18.0;
-            let bar_x = x0 + 68.0;
-            let bar_w = 28.0;
+            let x0 = r.x + 22.0;
+            let bar_x = x0 + 76.0;
+            let bar_w = 34.0;
             let rows = [
                 (
-                    r.y + 10.0,
+                    r.y + 12.0,
                     "CPU",
                     data.vitals.cpu_percent,
                     metric_tint(data.vitals.cpu_percent, Rgba::rgba8(56, 189, 248, 0.95)),
                 ),
                 (
-                    r.y + 25.0,
+                    r.y + 29.0,
                     "RAM",
                     data.vitals.ram_percent,
                     metric_tint(data.vitals.ram_percent, Rgba::rgba8(167, 139, 250, 0.95)),
                 ),
             ];
             for (ry, label, pct, col) in rows {
-                p.fill_ellipse(x0 + 3.0, ry + 6.5, 2.5, 2.5, col);
+                p.fill_ellipse(x0 + 3.0, ry + 7.5, 2.8, 2.8, col);
                 p.text(
-                    RectF::new(x0 + 9.0, ry, 28.0, 13.0),
+                    RectF::new(x0 + 10.0, ry, 30.0, 15.0),
                     label,
-                    9.0,
+                    10.0,
                     500,
                     theme.text_muted,
                     TextAlign::Left,
                 );
                 p.clock_text(
-                    RectF::new(x0 + 34.0, ry, 31.0, 13.0),
+                    RectF::new(x0 + 38.0, ry, 34.0, 15.0),
                     &format!("{pct:>2}%"),
                     font,
-                    10.5,
+                    11.5,
                     600,
                     pure_white,
                     TextAlign::Right,
                 );
                 p.progress_bar(
-                    RectF::new(bar_x, ry + 4.75, bar_w, 3.5),
+                    RectF::new(bar_x, ry + 5.5, bar_w, 4.0),
                     pct as f32 / 100.0,
                     Rgba::rgba8(255, 255, 255, 0.14),
                     col,
                     false,
                 );
             }
-            let div_x = x0 + 106.0;
-            if cfg.clock_show_date && div_x + 42.0 <= left_limit {
+            let div_x = x0 + 118.0;
+            if cfg.clock_show_date && div_x + 44.0 <= left_limit {
                 p.line(
                     div_x,
-                    cy - 10.0,
+                    cy - 12.0,
                     div_x,
-                    cy + 10.0,
+                    cy + 12.0,
                     1.0,
                     theme.border,
                 );
                 draw_compact_date_block(
                     p,
-                    div_x + 10.0,
+                    div_x + 12.0,
                     r,
-                    left_limit - (div_x + 10.0),
+                    left_limit - (div_x + 12.0),
                     now,
                     cfg.language,
                     theme,
@@ -1257,60 +1509,60 @@ fn draw_tool_pill(
             }
         }
         PillWidget::Network => {
-            let x0 = r.x + 18.0;
+            let x0 = r.x + 22.0;
             let down_s = format_speed(data.vitals.net_down_bps);
             let up_s = format_speed(data.vitals.net_up_bps);
 
             p.text(
-                RectF::new(x0, r.y + 10.0, 12.0, 13.0),
+                RectF::new(x0, r.y + 12.0, 13.0, 15.0),
                 "↓",
-                10.5,
+                11.5,
                 600,
                 Rgba::rgba8(52, 211, 153, 0.96),
                 TextAlign::Left,
             );
             p.clock_text(
-                RectF::new(x0 + 13.0, r.y + 10.0, 74.0, 13.0),
+                RectF::new(x0 + 15.0, r.y + 12.0, 82.0, 15.0),
                 &down_s,
                 font,
-                11.0,
+                12.0,
                 600,
                 pure_white,
                 TextAlign::Left,
             );
             p.text(
-                RectF::new(x0, r.y + 25.0, 12.0, 13.0),
+                RectF::new(x0, r.y + 29.0, 13.0, 15.0),
                 "↑",
-                10.5,
+                11.5,
                 550,
                 Rgba::rgba8(56, 189, 248, 0.92),
                 TextAlign::Left,
             );
             p.clock_text(
-                RectF::new(x0 + 13.0, r.y + 25.0, 74.0, 13.0),
+                RectF::new(x0 + 15.0, r.y + 29.0, 82.0, 15.0),
                 &up_s,
                 font,
-                10.5,
+                11.5,
                 500,
                 theme.text_secondary,
                 TextAlign::Left,
             );
 
-            let div_x = x0 + 92.0;
-            if cfg.clock_show_date && div_x + 42.0 <= left_limit {
+            let div_x = x0 + 104.0;
+            if cfg.clock_show_date && div_x + 44.0 <= left_limit {
                 p.line(
                     div_x,
-                    cy - 10.0,
+                    cy - 12.0,
                     div_x,
-                    cy + 10.0,
+                    cy + 12.0,
                     1.0,
                     theme.border,
                 );
                 draw_compact_date_block(
                     p,
-                    div_x + 10.0,
+                    div_x + 12.0,
                     r,
-                    left_limit - (div_x + 10.0),
+                    left_limit - (div_x + 12.0),
                     now,
                     cfg.language,
                     theme,
@@ -1319,7 +1571,7 @@ fn draw_tool_pill(
         }
         PillWidget::Battery => {
             p.battery_icon(
-                RectF::new(r.x + 18.0, cy - 6.5, 24.0, 13.0),
+                RectF::new(r.x + 22.0, cy - 7.5, 28.0, 15.0),
                 data.vitals.battery_percent,
                 data.vitals.battery_charging,
             );
@@ -1342,37 +1594,37 @@ fn draw_tool_pill(
                 ),
             };
             p.text(
-                RectF::new(r.x + 48.0, r.y + 8.0, 56.0, 14.0),
+                RectF::new(r.x + 56.0, r.y + 10.0, 58.0, 15.0),
                 status_lbl,
-                9.0,
+                10.0,
                 500,
                 theme.text_muted,
                 TextAlign::Left,
             );
             p.clock_text(
-                RectF::new(r.x + 48.0, r.y + 21.0, 56.0, 18.0),
+                RectF::new(r.x + 56.0, r.y + 25.0, 58.0, 20.0),
                 &val_str,
                 font,
-                12.5,
+                14.0,
                 650,
                 val_col,
                 TextAlign::Left,
             );
-            let div_x = r.x + 104.0;
-            if cfg.clock_show_date && div_x + 42.0 <= left_limit {
+            let div_x = r.x + 116.0;
+            if cfg.clock_show_date && div_x + 44.0 <= left_limit {
                 p.line(
                     div_x,
-                    cy - 10.0,
+                    cy - 12.0,
                     div_x,
-                    cy + 10.0,
+                    cy + 12.0,
                     1.0,
                     theme.border,
                 );
                 draw_compact_date_block(
                     p,
-                    div_x + 10.0,
+                    div_x + 12.0,
                     r,
-                    left_limit - (div_x + 10.0),
+                    left_limit - (div_x + 12.0),
                     now,
                     cfg.language,
                     theme,
@@ -1686,18 +1938,57 @@ fn draw_timer_bar(
     }
 }
 
-fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiState) {
+fn draw_buddy_eyes_pill(
+    p: &mut Painter,
+    r: RectF,
+    cfg: &Config,
+    theme: &Theme,
+    ui: &IslandUiState,
+    data: &IslandRenderData<'_>,
+) {
+    let cy = r.y + r.h * 0.5;
     // When awake, pure luminous white SDF capsule eyes are rendered at 180Hz on GPU
     // inside `IslandVisual` with native spring velocity tracking.
+    // While music is playing, add a pulsing album cover + luminous 5-bar equalizer flanking the eyes.
     if !ui.is_sleeping {
+        if cfg.music_rhythm && data.music.playing && data.music.has_track() {
+            let pure_white = Rgba::rgba8(248, 248, 252, 0.96);
+            let wave_col = data.album_color.unwrap_or(pure_white);
+            let luminous_wave = lerp_rgba(wave_col, pure_white, 0.25);
+
+            let cov_sz = (r.h - 16.0).clamp(32.0, 46.0);
+            let cov = RectF::new(r.x + 14.0, cy - cov_sz * 0.5, cov_sz, cov_sz);
+            p.radial_soft_glow(
+                cov.x + cov_sz * 0.5,
+                cy,
+                cov_sz * 0.85,
+                cov_sz * 0.85,
+                wave_col.with_alpha(0.14 + ui.rhythm_level * 0.22),
+            );
+            if let Some(bm) = &data.music.cover {
+                p.draw_rounded_bgra_bitmap(cov, cov_sz * 0.24, bm.width, bm.height, &bm.bgra);
+            } else {
+                p.fill_round_rect(cov, cov_sz * 0.24, Rgba::rgba8(255, 255, 255, 0.12));
+                p.fluent_icon(cov, icons::MUSIC, (cov_sz * 0.46).clamp(14.0, 20.0), pure_white);
+            }
+
+            let eq_w = (r.h * 0.52).clamp(24.0, 34.0);
+            let eq_h = (r.h * 0.42).clamp(20.0, 26.0);
+            p.equalizer_bars_5(
+                RectF::new(r.x + r.w - 14.0 - eq_w, cy - eq_h * 0.5, eq_w, eq_h),
+                ui.ambient_phase,
+                0.28 + ui.rhythm_level * 0.72,
+                luminous_wave,
+            );
+        }
         return;
     }
 
     let cx = r.x + r.w * 0.5;
     let cy = r.y + r.h * 0.5;
     let arc_col = theme.text_secondary.with_alpha(theme.text_secondary.a.max(0.82));
-    p.sleep_eye_arc(cx - 26.0, cy - 1.0, 20.0, arc_col);
-    p.sleep_eye_arc(cx + 26.0, cy - 1.0, 20.0, arc_col);
+    p.sleep_eye_arc(cx - 30.0, cy - 1.0, 23.0, arc_col);
+    p.sleep_eye_arc(cx + 30.0, cy - 1.0, 23.0, arc_col);
 
     let z1_t = (ui.ambient_phase * 0.85) % 1.0;
     let z2_t = ((ui.ambient_phase * 0.85) + 0.5) % 1.0;
@@ -1705,26 +1996,26 @@ fn draw_buddy_eyes_pill(p: &mut Painter, r: RectF, theme: &Theme, ui: &IslandUiS
     let z2_a = (1.0 - (z2_t * 2.0 - 1.0).abs()).clamp(0.0, 1.0) * 0.70;
     p.text(
         RectF::new(
-            cx + 36.0 + (z1_t * 4.2).sin() * 2.0,
-            r.y + 11.0 - z1_t * 8.5,
+            cx + 42.0 + (z1_t * 4.2).sin() * 2.0,
+            r.y + 13.0 - z1_t * 9.0,
             14.0,
             14.0,
         ),
         "z",
-        10.5,
+        11.0,
         500,
         theme.text_secondary.with_alpha(z1_a),
         TextAlign::Left,
     );
     p.text(
         RectF::new(
-            cx + 44.0 + (z2_t * 4.2).cos() * 2.0,
-            r.y + 8.0 - z2_t * 10.0,
+            cx + 50.0 + (z2_t * 4.2).cos() * 2.0,
+            r.y + 9.0 - z2_t * 10.0,
             16.0,
             16.0,
         ),
         "Z",
-        12.5,
+        13.0,
         550,
         theme.text_secondary.with_alpha(z2_a),
         TextAlign::Left,
@@ -1772,6 +2063,15 @@ fn draw_expanded(
             },
             TextAlign::Center,
         );
+        if *tab == PanelId::Notifications && data.notif_unread_count > 0 && !active {
+            p.fill_ellipse(
+                pill_r.x + pill_r.w - 5.0,
+                pill_r.y + 6.0,
+                2.4,
+                2.4,
+                theme.accent.with_alpha(0.92),
+            );
+        }
         p.hit(slot_r, act);
     }
 
@@ -1881,6 +2181,11 @@ fn draw_expanded(
                 } else {
                     cfg.synced_lyrics as u8 as f32
                 };
+                let stage_t = if ui.controls_anim.initialized {
+                    ui.controls_anim.lyrics_stage_spring.pos
+                } else {
+                    ui.controls_anim.lyrics_stage_open as u8 as f32
+                };
                 let music_h = music::draw_compact_music_strip(
                     p,
                     content,
@@ -1891,8 +2196,10 @@ fn draw_expanded(
                     data.album_color,
                     data.lyrics,
                     data.lyrics_loading,
-                    &ui.home_lyric_roll,
+                    &mut ui.home_lyric_roll,
                     lyrics_btn_t,
+                    stage_t,
+                    ui.rhythm_level,
                     ui.ambient_phase,
                     &mut ui.music_rects,
                 );
@@ -1984,6 +2291,27 @@ fn draw_expanded(
                 ui.shelf_scroll.view_h = content.w;
                 ui.shelf_scroll.content_h = total_w;
                 ui.shelf_scroll.clamp_bounds();
+            }
+            PanelId::Notifications => {
+                ui.notif_scroll.view_h = (content.h - 30.0).max(40.0);
+                let total_h = notifications::draw_notifications_panel(
+                    p,
+                    content,
+                    cfg,
+                    theme,
+                    data.notifications,
+                    data.notif_icons,
+                    ui.hovered_notif_id,
+                    data.notif_last_read_id,
+                    ui.expanded_notif_app.as_deref(),
+                    ui.last_expanded_notif_app.as_deref(),
+                    ui.notif_stack_spring.pos,
+                    ui.notif_scroll.offset,
+                    ui.notif_list_reveal,
+                    &mut ui.notif_row_rects,
+                );
+                ui.notif_scroll.content_h = total_h;
+                ui.notif_scroll.clamp_bounds();
             }
         }
     }

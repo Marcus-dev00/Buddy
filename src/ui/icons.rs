@@ -17,7 +17,11 @@ pub const DND: &str = "\u{E7ED}";
 pub const KEEP_AWAKE: &str = "\u{E945}";
 pub const EYES: &str = "\u{E7B3}";
 pub const CLOCK: &str = "\u{E823}";
+pub const MIC: &str = "\u{E720}";
 pub const MIC_OFF: &str = "\u{EC54}";
+pub const CHECK: &str = "\u{E73E}";
+pub const BELL: &str = "\u{EA8F}";
+pub const REFRESH: &str = "\u{E72C}";
 
 pub const SETTINGS: &str = "\u{E713}";
 pub const CLOSE: &str = "\u{E711}";

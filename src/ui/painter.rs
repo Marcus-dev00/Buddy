@@ -29,8 +29,8 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::ai::{InlineStyle, StyledText};
 
 use crate::config::{
-    AccentMode, AiProvider, Backdrop, ClockFont, IdleFace, Lang, MotionProfile, OpenTrigger,
-    PillWidget, Rgba,
+    AccentMode, AiProvider, Backdrop, ClockFont, IdleFace, IslandSize, Lang, MotionProfile,
+    OpenTrigger, PillWidget, Rgba,
 };
 use crate::presence::RectF;
 use crate::render::device::{to_d2d_color, RenderDevice};
@@ -46,6 +46,7 @@ pub enum Action {
     SwitchTab(PanelId),
     ToggleIdleFace,
     SetIdleFace(IdleFace),
+    SetIslandSize(IslandSize),
     SetBackdrop(Backdrop),
     SetAccent(AccentMode),
     SetOpacity(u8),
@@ -65,6 +66,8 @@ pub enum Action {
     ToggleClosedLyrics,
     ToggleMusicRhythm,
     ToggleOsdPopups,
+    ToggleNotifTakeover,
+    ToggleNotifSound,
     ToggleQuickSearch,
     ToggleQuickLook,
     ToggleAutostart,
@@ -95,9 +98,14 @@ pub enum Action {
     MusicNext,
     MusicSelectSession(usize),
     MusicSeekStart,
+    ToggleMusicLyricsStage,
     // Controls
     MasterVolStart,
     ToggleMasterMute,
+    ToggleMicMute,
+    ToggleAudioPicker(u8),
+    SelectOutputDevice(usize),
+    SelectInputDevice(usize),
     BrightnessStart,
     ToggleWifi,
     ToggleBluetooth,
@@ -114,6 +122,17 @@ pub enum Action {
     ShelfClear,
     ShelfDragAll,
     ShelfSendToAi(usize),
+    // Notifications
+    DismissOsdBanner,
+    ActivateOsdNotification(i64),
+    OpenNotificationsTab,
+    NotifRefresh,
+    NotifClearAll,
+    NotifOpen(i64),
+    NotifCopy(i64),
+    NotifDismiss(i64),
+    NotifToggleStack(usize),
+    NotifDismissApp(usize),
     // Memory
     FocusMemorySearch,
     ClearMemorySearch,
@@ -337,6 +356,28 @@ impl<'a> Painter<'a> {
             self.dc
                 .DrawRoundedRectangle(&rr, b, width, Some(self.device.dashed_stroke()));
         }
+    }
+
+    pub fn draw_slim_scrollbar(
+        &self,
+        track_right_x: f32,
+        viewport_y: f32,
+        viewport_h: f32,
+        content_h: f32,
+        scroll_offset: f32,
+    ) {
+        if content_h <= viewport_h + 2.0 || viewport_h <= 1.0 {
+            return;
+        }
+        let thumb_h = (viewport_h * (viewport_h / content_h)).clamp(28.0, viewport_h);
+        let max_off = (content_h - viewport_h).max(1.0);
+        let frac = (scroll_offset / max_off).clamp(0.0, 1.0);
+        let thumb_y = viewport_y + (viewport_h - thumb_h) * frac;
+        self.fill_round_rect(
+            RectF::new(track_right_x - 4.0, thumb_y, 3.0, thumb_h),
+            1.5,
+            Rgba::rgba8(255, 255, 255, 0.22),
+        );
     }
 
     pub fn fill_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba) {

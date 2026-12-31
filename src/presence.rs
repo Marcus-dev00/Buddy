@@ -2,10 +2,10 @@
 //! and accurate game-only fullscreen detection (ported from Buddy v1).
 
 use std::path::Path;
-use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
@@ -20,14 +20,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PWSTR;
 
-use crate::config::{IdleFace, PillWidget};
+use crate::config::{IdleFace, IslandSize, PillWidget};
 use crate::panels::SettingsTab;
 use crate::ui::PanelId;
 
 /// Fixed overlay window logical size (DIPs). Multiples of 4 so canvas width/height
 /// and centered coordinates are exact integer physical pixels at 100%/125%/150%/175% DPI.
-pub const CANVAS_W: f32 = 640.0;
-pub const CANVAS_H: f32 = 448.0;
+pub const CANVAS_W: f32 = 720.0;
+pub const CANVAS_H: f32 = 620.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandMode {
@@ -66,16 +66,42 @@ pub struct IslandShape {
 
 /// Computes the dynamic expanded height for the unified `Home` panel
 /// (always multiples of 4 DIPs for crisp 125% DPI rendering).
-pub fn home_expanded_height(has_music_strip: bool, mixer_apps: usize) -> f32 {
-    let mut h = 256.0;
+pub fn home_expanded_height(
+    has_music_strip: bool,
+    has_lyrics_stage: bool,
+    mixer_apps: usize,
+    audio_picker_rows: usize,
+) -> f32 {
+    let mut h = 292.0;
     if has_music_strip {
         h += 88.0;
+        if has_lyrics_stage {
+            h += 112.0;
+        }
+    }
+    if audio_picker_rows > 0 {
+        let rows = audio_picker_rows.min(5);
+        h += 12.0 + rows as f32 * 28.0;
     }
     let apps = mixer_apps.min(3);
     if apps > 0 {
         h += 8.0 + apps as f32 * 24.0;
     }
-    h
+    h.min(CANVAS_H - 8.0)
+}
+
+/// Centered top notification banner geometry scaled to `IslandSize` (multiples of 4 DIPs).
+pub fn notif_banner_shape(size: IslandSize, canvas_w: f32) -> IslandShape {
+    let (w, h, r, ear) = match size {
+        IslandSize::Compact => (396.0, 56.0, 24.0, 10.0),
+        IslandSize::Normal => (436.0, 64.0, 26.0, 11.0),
+        IslandSize::Large => (476.0, 72.0, 28.0, 12.0),
+    };
+    IslandShape {
+        rect: RectF::new(((canvas_w - w) * 0.5).round(), 0.0, w, h),
+        radius: r,
+        ear_radius: ear,
+    }
 }
 
 /// Computes the centered flush-top macOS notch geometry in canvas DIP coordinates.
@@ -92,55 +118,131 @@ pub fn target_shape(
     active_tab: PanelId,
     settings_tab: Option<SettingsTab>,
     home_has_music: bool,
+    home_lyrics_stage: bool,
     home_mixer_apps: usize,
+    home_audio_picker_rows: usize,
+    island_size: IslandSize,
     canvas_w: f32,
 ) -> IslandShape {
     let (w, h, r, ear) = match mode {
         IslandMode::Hidden => (160.0, 2.0, 2.0, 0.0),
-        IslandMode::Slim => (144.0, 6.0, 3.0, 2.0),
-        IslandMode::Osd => (348.0, 52.0, 22.0, 9.0),
-        IslandMode::TimerBar => (384.0, 96.0, 24.0, 10.0),
+        IslandMode::Slim => match island_size {
+            IslandSize::Compact => (144.0, 6.0, 3.0, 2.0),
+            IslandSize::Normal => (164.0, 6.0, 3.0, 2.0),
+            IslandSize::Large => (184.0, 6.0, 3.0, 2.0),
+        },
+        IslandMode::Osd => match island_size {
+            IslandSize::Compact => (348.0, 52.0, 22.0, 9.0),
+            IslandSize::Normal => (392.0, 60.0, 26.0, 11.0),
+            IslandSize::Large => (436.0, 68.0, 28.0, 12.0),
+        },
+        IslandMode::TimerBar => match island_size {
+            IslandSize::Compact => (384.0, 96.0, 24.0, 10.0),
+            IslandSize::Normal => (416.0, 100.0, 26.0, 11.0),
+            IslandSize::Large => (448.0, 104.0, 28.0, 12.0),
+        },
         IslandMode::Collapsed => {
             if has_live_media && has_live_timer {
-                (488.0, 52.0, 24.0, 9.0)
+                match island_size {
+                    IslandSize::Compact => (496.0, 56.0, 24.0, 10.0),
+                    IslandSize::Normal => (552.0, 64.0, 26.0, 11.0),
+                    IslandSize::Large => (604.0, 72.0, 28.0, 12.0),
+                }
             } else if has_live_timer {
-                (272.0, 48.0, 22.0, 9.0)
+                match island_size {
+                    IslandSize::Compact => (272.0, 48.0, 22.0, 9.0),
+                    IslandSize::Normal => (324.0, 56.0, 24.0, 10.0),
+                    IslandSize::Large => (372.0, 64.0, 26.0, 11.0),
+                }
             } else {
                 match face {
-                    IdleFace::Tool if has_live_media => (420.0, 52.0, 24.0, 9.0),
+                    IdleFace::Tool if has_live_media => match island_size {
+                        IslandSize::Compact => (432.0, 56.0, 24.0, 10.0),
+                        IslandSize::Normal => (496.0, 64.0, 26.0, 11.0),
+                        IslandSize::Large => (552.0, 72.0, 28.0, 12.0),
+                    },
                     IdleFace::Tool => {
-                        let width = match (pill_widget != PillWidget::None, show_date, show_seconds) {
-                            (false, false, false) => 248.0,
-                            (false, false, true) => 276.0,
-                            (false, true, false) => 308.0,
-                            (false, true, true) => 336.0,
-                            (true, false, false) => 320.0,
-                            (true, false, true) => 344.0,
-                            (true, true, false) => 384.0,
-                            (true, true, true) => 408.0,
-                        };
-                        (width, 48.0, 22.0, 9.0)
+                        match (
+                            island_size,
+                            pill_widget != PillWidget::None,
+                            show_date,
+                            show_seconds,
+                        ) {
+                            (IslandSize::Compact, false, false, false) => (248.0, 48.0, 22.0, 9.0),
+                            (IslandSize::Compact, false, false, true) => (276.0, 48.0, 22.0, 9.0),
+                            (IslandSize::Compact, false, true, false) => (308.0, 48.0, 22.0, 9.0),
+                            (IslandSize::Compact, false, true, true) => (336.0, 48.0, 22.0, 9.0),
+                            (IslandSize::Compact, true, false, false) => (320.0, 48.0, 22.0, 9.0),
+                            (IslandSize::Compact, true, false, true) => (344.0, 48.0, 22.0, 9.0),
+                            (IslandSize::Compact, true, true, false) => (384.0, 48.0, 22.0, 9.0),
+                            (IslandSize::Compact, true, true, true) => (408.0, 48.0, 22.0, 9.0),
+
+                            (IslandSize::Normal, false, false, false) => (296.0, 56.0, 24.0, 10.0),
+                            (IslandSize::Normal, false, false, true) => (328.0, 56.0, 24.0, 10.0),
+                            (IslandSize::Normal, false, true, false) => (360.0, 56.0, 24.0, 10.0),
+                            (IslandSize::Normal, false, true, true) => (392.0, 56.0, 24.0, 10.0),
+                            (IslandSize::Normal, true, false, false) => (376.0, 56.0, 24.0, 10.0),
+                            (IslandSize::Normal, true, false, true) => (404.0, 56.0, 24.0, 10.0),
+                            (IslandSize::Normal, true, true, false) => (448.0, 56.0, 24.0, 10.0),
+                            (IslandSize::Normal, true, true, true) => (476.0, 56.0, 24.0, 10.0),
+
+                            (IslandSize::Large, false, false, false) => (344.0, 64.0, 26.0, 11.0),
+                            (IslandSize::Large, false, false, true) => (380.0, 64.0, 26.0, 11.0),
+                            (IslandSize::Large, false, true, false) => (412.0, 64.0, 26.0, 11.0),
+                            (IslandSize::Large, false, true, true) => (448.0, 64.0, 26.0, 11.0),
+                            (IslandSize::Large, true, false, false) => (432.0, 64.0, 26.0, 11.0),
+                            (IslandSize::Large, true, false, true) => (464.0, 64.0, 26.0, 11.0),
+                            (IslandSize::Large, true, true, false) => (508.0, 64.0, 26.0, 11.0),
+                            (IslandSize::Large, true, true, true) => (540.0, 64.0, 26.0, 11.0),
+                        }
                     }
-                    IdleFace::Eyes => (248.0, 48.0, 22.0, 9.0),
+                    IdleFace::Eyes => {
+                        if has_live_media {
+                            match island_size {
+                                IslandSize::Compact => (280.0, 48.0, 22.0, 9.0),
+                                IslandSize::Normal => (332.0, 56.0, 24.0, 10.0),
+                                IslandSize::Large => (384.0, 64.0, 26.0, 11.0),
+                            }
+                        } else {
+                            match island_size {
+                                IslandSize::Compact => (248.0, 48.0, 22.0, 9.0),
+                                IslandSize::Normal => (296.0, 56.0, 24.0, 10.0),
+                                IslandSize::Large => (344.0, 64.0, 26.0, 11.0),
+                            }
+                        }
+                    }
                 }
             }
         }
-        // Unified expanded width (536px) keeps header tabs anchored at exact pixel X = 52!
-        IslandMode::Expanded => match settings_tab {
-            Some(SettingsTab::General) => (536.0, 416.0, 26.0, 11.0),
-            Some(SettingsTab::Ai) => (536.0, 392.0, 26.0, 11.0),
-            None => match active_tab {
-                PanelId::Home => (
-                    536.0,
-                    home_expanded_height(home_has_music, home_mixer_apps),
-                    26.0,
-                    11.0,
-                ),
-                PanelId::Shelf => (536.0, 216.0, 26.0, 11.0),
-                PanelId::Memory => (536.0, 388.0, 26.0, 11.0),
-                PanelId::Ai => (536.0, 392.0, 26.0, 11.0),
-            },
-        },
+        // Unified expanded width per size tier keeps header tabs anchored cleanly!
+        IslandMode::Expanded => {
+            let (ew, er, eear) = match island_size {
+                IslandSize::Compact => (536.0, 26.0, 11.0),
+                IslandSize::Normal => (568.0, 28.0, 12.0),
+                IslandSize::Large => (600.0, 28.0, 12.0),
+            };
+            match settings_tab {
+                Some(SettingsTab::General) => (ew, 424.0, er, eear),
+                Some(SettingsTab::Ai) => (ew, 400.0, er, eear),
+                None => match active_tab {
+                    PanelId::Home => (
+                        ew,
+                        home_expanded_height(
+                            home_has_music,
+                            home_lyrics_stage,
+                            home_mixer_apps,
+                            home_audio_picker_rows,
+                        ),
+                        er,
+                        eear,
+                    ),
+                    PanelId::Shelf => (ew, 224.0, er, eear),
+                    PanelId::Memory => (ew, 400.0, er, eear),
+                    PanelId::Ai => (ew, 404.0, er, eear),
+                    PanelId::Notifications => (ew, 400.0, er, eear),
+                },
+            }
+        }
     };
     let x = ((canvas_w - w) * 0.5).round();
     IslandShape {
@@ -171,16 +273,18 @@ pub fn decide_idle_mode(
     IslandMode::Collapsed
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MonitorMetrics {
     pub origin_x: i32,
     pub origin_y: i32,
     pub width_px: i32,
+    pub height_px: i32,
     pub work_x: i32,
     pub work_y: i32,
     pub work_w: i32,
     pub work_h: i32,
     pub dpi: u32,
+    pub hmon_raw: isize,
 }
 
 impl MonitorMetrics {
@@ -189,10 +293,8 @@ impl MonitorMetrics {
     }
 }
 
-pub fn primary_monitor_metrics() -> MonitorMetrics {
+fn monitor_metrics_from_hmonitor(hmon: HMONITOR) -> MonitorMetrics {
     unsafe {
-        let pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
-        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -205,13 +307,28 @@ pub fn primary_monitor_metrics() -> MonitorMetrics {
             origin_x: mi.rcMonitor.left,
             origin_y: mi.rcMonitor.top,
             width_px: mi.rcMonitor.right - mi.rcMonitor.left,
+            height_px: mi.rcMonitor.bottom - mi.rcMonitor.top,
             work_x: mi.rcWork.left,
             work_y: mi.rcWork.top,
             work_w: mi.rcWork.right - mi.rcWork.left,
             work_h: mi.rcWork.bottom - mi.rcWork.top,
             dpi: dpi_x.max(96),
+            hmon_raw: hmon.0 as isize,
         }
     }
+}
+
+pub fn primary_monitor_metrics() -> MonitorMetrics {
+    let pt = POINT { x: 0, y: 0 };
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
+    monitor_metrics_from_hmonitor(hmon)
+}
+
+#[allow(dead_code)]
+pub fn monitor_metrics_at_point(x: i32, y: i32) -> MonitorMetrics {
+    let pt = POINT { x, y };
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    monitor_metrics_from_hmonitor(hmon)
 }
 
 /// Returns milliseconds elapsed since the last keyboard or mouse input.
@@ -293,7 +410,7 @@ fn query_process_image_path_lower(pid: u32) -> Option<String> {
     None
 }
 
-fn is_shell_or_desktop_class(cls: &str) -> bool {
+pub(crate) fn is_shell_or_desktop_class(cls: &str) -> bool {
     matches!(
         cls,
         "Progman"
@@ -487,68 +604,94 @@ mod tests {
 
     #[test]
     fn target_shape_centers_horizontally() {
-        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
+        let s = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
         assert_eq!(s.rect.x, (CANVAS_W - s.rect.w) * 0.5);
         assert_eq!(s.rect.y, 0.0);
-        assert_eq!(s.rect.w, 248.0);
-        assert_eq!(s.rect.h, 48.0);
-        assert_eq!(s.ear_radius, 9.0);
-        let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-        assert_eq!(date.rect.w, 308.0);
-        assert_eq!(date.rect.h, 48.0);
-        let date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-        assert_eq!(date_sec.rect.w, 336.0);
-        let w_only = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::System, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-        assert_eq!(w_only.rect.w, 320.0);
-        let w_date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::Weather, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-        assert_eq!(w_date_sec.rect.w, 408.0);
-        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-        assert_eq!(eyes.rect.w, 248.0);
-        assert_eq!(eyes.rect.h, 48.0);
-        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, false, PanelId::Home, None, true, 0, CANVAS_W);
-        assert_eq!(live.rect.w, 420.0);
-        assert_eq!(live.rect.h, 52.0);
+        assert_eq!(s.rect.w, 296.0);
+        assert_eq!(s.rect.h, 56.0);
+        assert_eq!(s.ear_radius, 10.0);
+        let date = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(date.rect.w, 360.0);
+        assert_eq!(date.rect.h, 56.0);
+        let date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(date_sec.rect.w, 392.0);
+        let w_only = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::System, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(w_only.rect.w, 376.0);
+        let w_date_sec = target_shape(IslandMode::Collapsed, IdleFace::Tool, true, true, PillWidget::Weather, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(w_date_sec.rect.w, 476.0);
+        let eyes = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(eyes.rect.w, 296.0);
+        assert_eq!(eyes.rect.h, 56.0);
+        let eyes_music = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, true, false, PanelId::Home, None, true, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(eyes_music.rect.w, 332.0);
+        assert_eq!(eyes_music.rect.h, 56.0);
+        for sz in [IslandSize::Compact, IslandSize::Normal, IslandSize::Large] {
+            let em = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, true, false, PanelId::Home, None, true, false, 0, 0, sz, CANVAS_W);
+            assert_eq!((em.rect.w as i32) % 4, 0);
+        }
+        let live = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, false, PanelId::Home, None, true, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(live.rect.w, 496.0);
+        assert_eq!(live.rect.h, 64.0);
         assert!(live.rect.w > date.rect.w);
 
-        let timer_only = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, false, true, PanelId::Home, None, false, 0, CANVAS_W);
-        assert_eq!(timer_only.rect.w, 272.0);
-        assert_eq!(timer_only.rect.h, 48.0);
-        let timer_media = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, true, PanelId::Home, None, true, 0, CANVAS_W);
-        assert_eq!(timer_media.rect.w, 488.0);
-        assert_eq!(timer_media.rect.h, 52.0);
-        let timer_bar = target_shape(IslandMode::TimerBar, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-        assert_eq!(timer_bar.rect.w, 384.0);
-        assert_eq!(timer_bar.rect.h, 96.0);
+        let timer_only = target_shape(IslandMode::Collapsed, IdleFace::Eyes, false, false, PillWidget::None, false, true, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(timer_only.rect.w, 324.0);
+        assert_eq!(timer_only.rect.h, 56.0);
+        let timer_media = target_shape(IslandMode::Collapsed, IdleFace::Tool, false, false, PillWidget::None, true, true, PanelId::Home, None, true, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(timer_media.rect.w, 552.0);
+        assert_eq!(timer_media.rect.h, 64.0);
+        let timer_bar = target_shape(IslandMode::TimerBar, IdleFace::Tool, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(timer_bar.rect.w, 416.0);
+        assert_eq!(timer_bar.rect.h, 100.0);
 
-        // Verify all collapsed widths are whole multiples of 4 DIPs for crisp 125% DPI.
-        for show_date in [false, true] {
-            for show_sec in [false, true] {
-                for w in PillWidget::ALL {
-                    let sh = target_shape(IslandMode::Collapsed, IdleFace::Tool, show_date, show_sec, w, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-                    assert_eq!((sh.rect.w as i32) % 4, 0);
-                    assert_eq!((sh.rect.h as i32) % 4, 0);
+        // Verify all collapsed widths across all 3 sizes are whole multiples of 4 DIPs for crisp 125% DPI.
+        for size in [IslandSize::Compact, IslandSize::Normal, IslandSize::Large] {
+            for show_date in [false, true] {
+                for show_sec in [false, true] {
+                    for w in PillWidget::ALL {
+                        let sh = target_shape(IslandMode::Collapsed, IdleFace::Tool, show_date, show_sec, w, false, false, PanelId::Home, None, false, false, 0, 0, size, CANVAS_W);
+                        assert_eq!((sh.rect.w as i32) % 4, 0);
+                        assert_eq!((sh.rect.h as i32) % 4, 0);
+                    }
                 }
             }
         }
 
-        assert_eq!(home_expanded_height(false, 0), 256.0);
-        assert_eq!(home_expanded_height(true, 0), 344.0);
-        assert_eq!(home_expanded_height(false, 2), 312.0);
-        assert_eq!(home_expanded_height(true, 3), 424.0);
-        assert_eq!(home_expanded_height(true, 8), 424.0);
+        assert_eq!(home_expanded_height(false, false, 0, 0), 292.0);
+        assert_eq!(home_expanded_height(true, false, 0, 0), 380.0);
+        assert_eq!(home_expanded_height(true, true, 0, 0), 492.0);
+        assert_eq!(home_expanded_height(false, false, 2, 0), 348.0);
+        assert_eq!(home_expanded_height(true, false, 3, 0), 460.0);
+        assert_eq!(home_expanded_height(true, true, 3, 0), 572.0);
+        assert_eq!(home_expanded_height(true, false, 8, 0), 460.0);
+        assert_eq!(home_expanded_height(true, false, 3, 5), 612.0);
+        assert!(home_expanded_height(true, true, 3, 8) <= CANVAS_H);
 
-        let exp_h0 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, 0, CANVAS_W);
-        let exp_h1 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, true, 3, CANVAS_W);
-        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Ai, None, false, 0, CANVAS_W);
-        let exp_set_g = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::General), false, 0, CANVAS_W);
-        let exp_set_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::Ai), false, 0, CANVAS_W);
-        assert_eq!(exp_h0.rect.w, 536.0);
-        assert_eq!(exp_h0.rect.h, 256.0);
-        assert_eq!(exp_h1.rect.h, 424.0);
-        assert_eq!(exp_ai.rect.h, 392.0);
-        assert_eq!(exp_set_g.rect.h, 416.0);
-        assert_eq!(exp_set_ai.rect.h, 392.0);
-        assert_eq!(exp_h0.ear_radius, 11.0);
+        let exp_h0 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        let exp_h1 = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, true, false, 3, 0, IslandSize::Normal, CANVAS_W);
+        let exp_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Ai, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        let exp_set_g = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::General), false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        let exp_set_ai = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, Some(SettingsTab::Ai), false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(exp_h0.rect.w, 568.0);
+        assert_eq!(exp_h0.rect.h, 292.0);
+        assert_eq!(exp_h1.rect.h, 460.0);
+        assert_eq!(exp_ai.rect.h, 404.0);
+        assert_eq!(exp_set_g.rect.h, 424.0);
+        assert_eq!(exp_set_ai.rect.h, 400.0);
+        assert_eq!(exp_h0.ear_radius, 12.0);
+        let exp_notif = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Notifications, None, false, false, 0, 0, IslandSize::Normal, CANVAS_W);
+        assert_eq!(exp_notif.rect.w, 568.0);
+        assert_eq!(exp_notif.rect.h, 400.0);
+        let exp_large = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Large, CANVAS_W);
+        assert_eq!(exp_large.rect.w, 600.0);
+        let exp_compact = target_shape(IslandMode::Expanded, IdleFace::Eyes, false, false, PillWidget::None, false, false, PanelId::Home, None, false, false, 0, 0, IslandSize::Compact, CANVAS_W);
+        assert_eq!(exp_compact.rect.w, 536.0);
+        for sz in [IslandSize::Compact, IslandSize::Normal, IslandSize::Large] {
+            let nb = notif_banner_shape(sz, CANVAS_W);
+            assert_eq!((nb.rect.w as i32) % 4, 0);
+            assert_eq!((nb.rect.h as i32) % 4, 0);
+            assert_eq!((nb.rect.x as i32) % 2, 0);
+        }
     }
 
     #[test]

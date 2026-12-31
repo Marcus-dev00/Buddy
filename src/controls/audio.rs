@@ -1,17 +1,39 @@
-//! Windows Core Audio control: master output, microphone mute, and per-app session mixer.
+//! Windows Core Audio control: master output, microphone mute, per-app session mixer,
+//! and active output/input endpoint enumeration & switching.
 
+use std::ffi::c_void;
 use std::path::Path;
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, DEVICE_STATE_ACTIVE,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+    MMDeviceEnumerator,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::core::{Interface, PWSTR};
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::core::{IUnknown, Interface, GUID, HRESULT, PCWSTR, PWSTR};
+
+const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 14,
+};
+
+const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+const IID_IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppAudioSession {
@@ -19,6 +41,124 @@ pub struct AppAudioSession {
     pub name: String,
     pub volume: u8,
     pub muted: bool,
+}
+
+pub fn clean_audio_device_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(stripped) = trimmed.strip_suffix(" (High Definition Audio Device)") {
+        let s = stripped.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+unsafe fn pwstr_to_string_and_free(ptr: PWSTR) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let s = unsafe { ptr.to_string().unwrap_or_default() };
+    unsafe {
+        CoTaskMemFree(Some(ptr.0 as *const c_void));
+    }
+    s
+}
+
+pub fn list_audio_devices(capture: bool) -> Vec<AudioDeviceInfo> {
+    let mut out = Vec::new();
+    let flow = if capture { eCapture } else { eRender };
+    unsafe {
+        let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return out;
+        };
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(flow, eConsole)
+            .ok()
+            .and_then(|d| d.GetId().ok())
+            .map(|p| pwstr_to_string_and_free(p))
+            .unwrap_or_default();
+
+        let Ok(coll) = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else {
+            return out;
+        };
+        let count = coll.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(dev) = coll.Item(i) else {
+                continue;
+            };
+            let Ok(id_pwstr) = dev.GetId() else {
+                continue;
+            };
+            let id = pwstr_to_string_and_free(id_pwstr);
+            if id.is_empty() {
+                continue;
+            }
+            let raw_name = dev
+                .OpenPropertyStore(STGM_READ)
+                .ok()
+                .and_then(|store| store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok())
+                .and_then(|prop| {
+                    PropVariantToStringAlloc(&prop)
+                        .ok()
+                        .map(|p| pwstr_to_string_and_free(p))
+                })
+                .unwrap_or_default();
+            let name = clean_audio_device_name(&raw_name);
+            if name.is_empty() {
+                continue;
+            }
+            let is_default = !default_id.is_empty() && id.eq_ignore_ascii_case(&default_id);
+            out.push(AudioDeviceInfo {
+                id,
+                name,
+                is_default,
+            });
+        }
+    }
+    out
+}
+
+#[repr(C)]
+struct PolicyConfigVtbl {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    _slots_3_to_12: [usize; 10],
+    set_default_endpoint: unsafe extern "system" fn(*mut c_void, PCWSTR, u32) -> HRESULT,
+}
+
+/// Switches the system default audio endpoint across Console, Multimedia, and
+/// Communications roles using the standard Windows COM `IPolicyConfig` interface.
+pub fn set_default_audio_device(device_id: &str) -> bool {
+    if device_id.is_empty() {
+        return false;
+    }
+    let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let Ok(unk): windows::core::Result<IUnknown> =
+            CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
+        else {
+            return false;
+        };
+        let mut policy_ptr: *mut c_void = std::ptr::null_mut();
+        let hr = unk.query(&IID_IPOLICY_CONFIG, &mut policy_ptr);
+        if hr.is_err() || policy_ptr.is_null() {
+            return false;
+        }
+        let vtbl = &*(*(policy_ptr as *const *const PolicyConfigVtbl));
+        let mut ok = true;
+        for role in [eConsole.0 as u32, eMultimedia.0 as u32, eCommunications.0 as u32] {
+            let r = (vtbl.set_default_endpoint)(policy_ptr, PCWSTR(wide.as_ptr()), role);
+            if r.is_err() {
+                ok = false;
+            }
+        }
+        (vtbl.release)(policy_ptr);
+        ok
+    }
 }
 
 fn master_endpoint(capture: bool) -> Option<IAudioEndpointVolume> {
@@ -201,5 +341,26 @@ pub fn toggle_app_mute(target_pid: u32) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_noisy_audio_device_suffixes() {
+        assert_eq!(
+            clean_audio_device_name("Speakers (High Definition Audio Device)"),
+            "Speakers"
+        );
+        assert_eq!(
+            clean_audio_device_name("  耳机 (AirPods Pro)  "),
+            "耳机 (AirPods Pro)"
+        );
+        assert_eq!(
+            clean_audio_device_name("扬声器 (Realtek(R) Audio)"),
+            "扬声器 (Realtek(R) Audio)"
+        );
     }
 }
